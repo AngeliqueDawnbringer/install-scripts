@@ -1,0 +1,26 @@
+name: Dawn checks
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dawn-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate
+        shell: bash
+        run: |
+          sha256sum --strict -c SHA256SUMS
+          for script in *.sh; do bash -n "$script"; done
+          if grep -Eq 'BEGIN .*PRIVATE KEY|hooks[.]office[.]com/|github_pat_[a-zA-Z0-9_]{20,}' *.sh README.md; then exit 1; fi
