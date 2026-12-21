@@ -4,7 +4,7 @@ Only launchers live here. Review the scripts before running them. Use a trusted 
 
 ## Debian host inventory
 
-Before installing, review preflight.sh and verify its checksum. Run `sudo bash preflight.sh`. The report stays in your terminal and may include private infrastructure names. Review and redact it before sharing. Exit 1 indicates an incomplete check or an ID conflict. Exit 2 requires root. Always review port usage, capacity and existing services manually.
+Before installing, review preflight.sh and verify its checksum. Run `sudo bash preflight.sh`. The script reports Docker storage, Swarm state and manager services, checks LVM, lists package candidates and simulates installing docker-compose without installing it. Redirected output also captures command errors and the nginx version. The report stays in your terminal and may include private infrastructure names. Review and redact it before sharing. Exit 1 indicates an incomplete check or an ID conflict. Exit 2 requires root. Always review port usage, capacity and existing services manually.
 
 ## Debian API on an existing Docker and nginx host
 
