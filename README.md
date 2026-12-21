@@ -24,3 +24,7 @@ Arguments follow the private installer documentation. Pass file paths for sensit
 The worker bootstrap enables daily Ubuntu security updates and weekly package upgrades across configured repositories, including Docker. Services can restart. It schedules required reboots at 04:00 UTC and checks worker health after boot. It may add 1 GiB of swap on small hosts. Weekly Docker rebuilds retain the previous image. Failures are logged locally and sent as signed events to the registration relay unless --no-notify is used. Existing workers need one rerun of the latest bootstrap, which recreates the container.
 
 Workers also support temporary accelerated checks via an optional expiring DNS hint. See the private worker documentation for record syntax.
+
+## Optional signed management releases
+
+Bootstrap once and verify your administrator's dedicated Ed25519 public signing key fingerprint. Then run `sudo bash install-worker.sh --trust-release-key ./dawn-release.pub`. Only transfer the public key. This replaces the existing trust pin. The manager remains inactive without a pin. It checks hourly and during accelerated DNS checks. Signed management releases can change host services and run as root. The independent recovery component and trust pin are maintained manually. Application code still follows private main separately. See the private worker README for signing and recovery.

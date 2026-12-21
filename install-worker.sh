@@ -122,6 +122,25 @@ bootstrap() {
     echo 'Use sudo systemctl start dawn-worker-update.service to check for updates.'
 }
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    if [[ ${1:-} == --trust-release-key ]]; then
+        (( EUID == 0 )) || { echo 'Run with sudo.' >&2; exit 1; }
+        [[ $# == 2 && -d /var/lib/dawn-manager ]] || { echo 'Bootstrap first, then supply one trusted Ed25519 public key file.' >&2; exit 2; }
+        /usr/bin/python3 -I - "$2" <<'PY'
+from pathlib import Path
+import os, re, subprocess, sys, tempfile
+root=Path('/var/lib/dawn-manager')
+fields=Path(sys.argv[1]).read_text().strip().split()
+if len(fields)<2 or fields[0]!='ssh-ed25519' or not re.fullmatch('[a-zA-Z0-9+/]{68}',fields[1]):
+    sys.exit('Expected an Ed25519 public key')
+key='ssh-ed25519 '+fields[1]+'\n'
+subprocess.run(['/usr/bin/ssh-keygen','-lf','-'],input=key,text=True,check=True)
+with tempfile.NamedTemporaryFile(mode='w',dir=root,delete=False) as out:
+    out.write('release '+key)
+os.replace(out.name,root/'allowed_signers')
+PY
+        systemctl start dawn-worker-manager.service
+        exit
+    fi
     if [[ ${1:-} == --bootstrap ]]; then
         shift
         bootstrap "$@"
