@@ -2,6 +2,10 @@
 
 Only launchers live here. Review the scripts before running them. Use a trusted private repository with a protected main branch. Its code runs with installation privileges.
 
+## Debian host inventory
+
+Before installing, review preflight.sh and verify its checksum. Run `sudo bash preflight.sh`. The report stays in your terminal and may include private infrastructure names. Review and redact it before sharing. Exit 1 indicates an incomplete check or an ID conflict. Exit 2 requires root. Always review port usage, capacity and existing services manually.
+
 ## Debian API on an existing Docker and nginx host
 
 Download install-api.sh. Run `sudo bash install-api.sh --check` to see nginx hostname matches and Docker prerequisites. Run `sudo bash install-api.sh --prepare` to create a dedicated deploy key, fetch the private repository and prepare the local services. Grant read-only access after verifying the fingerprint. This does not publish ports or edit nginx sites. Read debian/README.md in the private repository for activation. The older run-installer.sh api role is for a separate native Ubuntu installation.
