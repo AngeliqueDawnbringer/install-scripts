@@ -1,0 +1,20 @@
+# Ubuntu installers
+
+Only launchers live here. Review the scripts before running them. Use a trusted private repository with a protected main branch. Its code runs with installation privileges.
+
+## First worker
+
+Download install-worker.sh from this repository and run `sudo bash install-worker.sh --bootstrap`. Enter the private GitHub owner/name when prompted. Add the displayed SSH public key as a read-only deploy key after verifying the fingerprint on the host. Keep the terminal open while GitHub access is pending.
+
+The worker sends its short hostname, public key and signed registration event to the public registration relay by default, even if DNS TXT discovery fails. Append `--no-notify` to skip this. The terminal and /var/log/dawn-worker-bootstrap.log show the public key when approval is needed. The private key stays on the host.
+
+After approval the worker installs in standby. A certificate and reachable broker are needed to go online. Use `sudo bash install-worker.sh --status` to check it.
+
+## Other roles
+
+Run `bash run-installer.sh OWNER/REPO ROLE [arguments...]` as a regular user with Git, SSH access and a verified GitHub host key in known_hosts. Use the site repository for website and the API repository for the remaining roles.
+
+- website, api, broker, observer, notify and verify use sudo.
+- create-worker-ca, sign-worker, revoke-worker and refresh-crl run as the calling user on the CA host.
+
+Arguments follow the private installer documentation. Pass file paths for sensitive inputs. Never put tokens, private keys, webhook URLs or configuration files in this repository. The temporary checkout is removed on exit.
