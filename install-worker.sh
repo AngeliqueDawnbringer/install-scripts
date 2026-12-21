@@ -116,7 +116,7 @@ bootstrap() {
     local checkout=/opt/dawn-worker-bootstrap/current
     if [[ -e $checkout ]]; then mv "$checkout" "$work/previous"; fi
     mv "$work/repo" "$checkout"
-    bash "$checkout/worker/install-ubuntu.sh" --standby
+    DAWN_ALERTS="$teams" bash "$checkout/worker/install-ubuntu.sh" --standby
     log_notice "Standby installation completed for $worker. Online status requires a certificate and broker."
     if ((notified)); then notify installed || log_notice 'Completion notification unavailable.'; fi
     echo 'Use sudo systemctl start dawn-worker-update.service to check for updates.'

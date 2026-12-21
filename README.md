@@ -18,3 +18,9 @@ Run `bash run-installer.sh OWNER/REPO ROLE [arguments...]` as a regular user wit
 - create-worker-ca, sign-worker, revoke-worker and refresh-crl run as the calling user on the CA host.
 
 Arguments follow the private installer documentation. Pass file paths for sensitive inputs. Never put tokens, private keys, webhook URLs or configuration files in this repository. The temporary checkout is removed on exit.
+
+## Dedicated worker host maintenance
+
+The worker bootstrap enables daily Ubuntu security updates and weekly package upgrades across configured repositories, including Docker. Services can restart. It schedules required reboots at 04:00 UTC and checks worker health after boot. It may add 1 GiB of swap on small hosts. Weekly Docker rebuilds retain the previous image. Failures are logged locally and sent as signed events to the registration relay unless --no-notify is used. Existing workers need one rerun of the latest bootstrap, which recreates the container.
+
+Workers also support temporary accelerated checks via an optional expiring DNS hint. See the private worker documentation for record syntax.
