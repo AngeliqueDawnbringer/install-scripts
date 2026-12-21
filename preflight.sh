@@ -6,6 +6,8 @@ if (( EUID != 0 )); then
   echo 'Run with sudo bash preflight.sh for nginx and Docker access.' >&2
   exit 2
 fi
+# Keep diagnostics (including nginx -v and Compose errors) in redirected reports.
+exec 2>&1
 warn=0
 section(){ printf '\n=== %s ===\n' "$1"; }
 check(){ "$@" || { printf 'Unavailable or failed: %s\n' "$1"; warn=1; }; }
@@ -15,15 +17,35 @@ check uname -m
 check nproc
 check free -h
 check df -h / /var /opt
+section 'LVM volume groups and logical volumes'
+check vgs
+check lvs
+section 'Docker package candidates'
+check apt-cache policy docker.io docker-ce docker-cli docker-compose docker-compose-plugin
+section 'Docker Compose installation simulation only'
+check apt-get -s install docker-compose
 section 'Docker'
 if command -v docker >/dev/null; then
+  unset DOCKER_CONTEXT DOCKER_HOST
   check docker --version
   check docker compose version
   check docker context show
   if [[ -S /var/run/docker.sock ]]; then
     # Never follow a remote Docker context.
     local_docker(){ docker --host unix:///var/run/docker.sock "$@"; }
-    check local_docker info --format 'Security options: {{json .SecurityOptions}}'
+    check local_docker info --format 'Security options: {{json .SecurityOptions}}
+Swarm: {{.Swarm.LocalNodeState}}
+Storage: {{.DockerRootDir}}
+Driver: {{.Driver}}'
+    section 'Docker Swarm services'
+    case "$(local_docker info --format '{{.Swarm.LocalNodeState}}/{{.Swarm.ControlAvailable}}')" in
+      active/true) check local_docker service ls ;;
+      active/false) echo 'Worker node. Service listing requires a Swarm manager.' ;;
+      inactive/*) echo 'Swarm inactive. No Swarm services to list.' ;;
+      *) echo 'Unable to confirm Swarm manager status.'; warn=1 ;;
+    esac
+    section 'Docker disk usage'
+    check local_docker system df
     section 'Existing containers'
     check local_docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
     section 'Docker projects'
