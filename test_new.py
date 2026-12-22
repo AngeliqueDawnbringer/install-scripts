@@ -43,7 +43,7 @@ server { listen 80; listen 443 ssl; listen [::]:80; listen [::]:443 ssl; }
         def check():
             if 'previous' in new.SITE.read_text(): return self.cfg
             return self.config()
-        with patch.dict(os.environ), patch.object(os,'geteuid',return_value=0), patch.object(os,'umask'),patch('builtins.open',return_value=(self.root/'lock').open('w')) as lock,patch.object(new,'checkout'),patch.object(new,'prepare'),patch.object(new,'config',check),patch.object(new,'run'),patch.object(new,'read',return_value='default'),patch.object(new.socket,'getaddrinfo',return_value=[(0,0,0,0,('192.0.2.1',443))]),patch('builtins.input',return_value='PUBLIC'),patch.object(new.time,'sleep'),patch.object(new,'probe',side_effect=RuntimeError('test')):
+        with patch.dict(os.environ), patch.object(os,'geteuid',return_value=0), patch.object(os,'umask'),patch('builtins.open',return_value=(self.root/'lock').open('w')) as lock,patch.object(new,'checkout'),patch.object(new,'prepare'),patch.object(new,'config',check),patch.object(new,'run'),patch.object(new,'read',side_effect=['default','  --wait  Wait for services']),patch.object(new.socket,'getaddrinfo',return_value=[(0,0,0,0,('192.0.2.1',443))]),patch('builtins.input',return_value='PUBLIC'),patch.object(new.time,'sleep'),patch.object(new,'probe',side_effect=RuntimeError('test')):
             with self.assertRaisesRegex(RuntimeError,'test'): new.main()
             lock.return_value.close()
         self.assertEqual(new.SITE.read_text(),new.MARK+'previous')
