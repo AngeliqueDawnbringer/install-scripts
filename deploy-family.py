@@ -148,33 +148,18 @@ def renewal_status():
         print('Could not inspect certbot.timer:',e,flush=True)
     print('WARNING: Verify that your existing renewal job covers both certificates and reloads nginx.',flush=True)
 
-BOUNDARY='# End of preserved nginx configuration. Managed Jeanie servers follow.\n'
+BOUNDARY='# Disabled previous Jeanie nginx configuration follows.\n'
 
 def split_jeanie(raw):
     if raw.startswith(TAG):
-        return raw[len(TAG):].partition(BOUNDARY)[0] if BOUNDARY in raw else ''
-    host='jeanie.dawnbringer.net'
-    found=0
-    def move(match):
-        nonlocal found
-        body=match['names']
-        # Skip comments, preserve all other names and spacing verbatim.
-        tokens=list(re.finditer(r'#[^\n]*|"[^"]*"|\x27[^\x27]*\x27|[^\s#]+',body))
-        names=[t for t in tokens if not t[0].startswith('#')]
-        hits=[t for t in names if t[0].strip('"\x27').lower().rstrip('.')==host]
-        if not hits: return match[0]
-        check(all(re.fullmatch(r'[a-zA-Z0-9_.*-]+',t[0].strip('"\x27')) for t in names),
-              'Review complex server_name at line '+str(raw.count('\n',0,match.start())+1))
-        # Keep a sole-name block valid without assigning any other public name.
-        replacement='retired-jeanie.invalid' if len(hits)==len(names) else ''
-        for t in reversed(hits):
-            body=body[:t.start()]+replacement+body[t.end():]
-        found+=len(hits)
-        return match['lead']+body+';'
-    out=re.sub(r'(?m)(?P<lead>^[ \t]*server_name\s+|(?<=\{)[ \t]*server_name\s+)(?P<names>(?:#[^\n]*|[^;#{}])+);',move,raw)
-    check(found,'No explicit Jeanie server_name found. Inspect server_name and include lines in the existing file.')
-    print('Moving',found,'exact Jeanie name(s). Preserving other nginx directives.',flush=True)
-    return out
+        if BOUNDARY in raw:
+            prior=raw.partition(BOUNDARY)[2]
+            check(all(line.startswith('# ') for line in prior.split('\n') if line),'Unexpected active directives in archived section')
+            return prior
+        old_marker='# End of preserved nginx configuration. Managed Jeanie servers follow.\n'
+        if old_marker not in raw: return ''
+        raw=raw[len(TAG):].partition(old_marker)[0]
+    return ''.join('# '+line+'\n' for line in raw.split('\n'))
 
 def backup_jeanie(dest):
     check(dest==ETC/'sites-available'/'jeanie.dawnbringer.net' and dest.is_file()
@@ -208,7 +193,7 @@ def deploy(n,port,data,custom,replace=False):
         if takeover: preserved=backup_jeanie(dest)
         elif dest.read_text().startswith(TAG): preserved=split_jeanie(dest.read_text())
     def merged(text):
-        return TAG+preserved.rstrip('\n')+'\n'+BOUNDARY+text[len(TAG):] if preserved else text
+        return text+'\n'+BOUNDARY+preserved if preserved else text
     root=Path('/opt')/host
     check(not root.is_symlink(),'Unexpected site symlink')
     existing=run('docker','ps','-aq','--filter','label=com.docker.compose.project=dawnbringer-'+n).strip()
