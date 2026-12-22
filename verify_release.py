@@ -209,6 +209,46 @@ def verify(fetch=get):
     print('Verified archive and Tools markup.',total,'articles.',[len(p['cards']) for p in pages])
     return cards
 
+def pooled(args):
+    """Reuse HTTPS connections across fixed public paths. Any failed response fails the run."""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from subprocess import run
+    saved='/tools/services/?domain=dawnbringer.net'
+    paths=['/blog/', '/tools/', saved, '/api/articles/page/1?size=all']
+    if args.experience:
+        paths.extend(['/','/about/','/about/angelique/experience/','/experience/','/about/experience/','/sitemap.xml'])
+    if args.covers:paths.append('/api/articles/latest')
+    if args.details or args.saved_details:paths.extend(saved+'&saved='+k for k in CHECKS)
+    if args.details:paths.extend('/tools/?domain=dawnbringer.net&record='+k for k in CHECKS)
+    targets=[(SITE,p) for p in paths]
+    if args.api_source:targets.extend([(API,'status'),(API,MAP)])
+    store={}
+    def collect(requests):
+        with TemporaryDirectory() as folder:
+            cmd=['curl','-qfsS','--fail-early','--proto','=https','--globoff',
+                 '--max-time','20','--max-filesize','2000000','--write-out','%{http_code}\\n']
+            for i,(base,path) in enumerate(requests):
+                cmd+=['--output',str(Path(folder)/str(i)),base+path]
+            result=run(cmd,text=True,capture_output=True,timeout=180)
+            codes=result.stdout.splitlines()
+            for i,(base,path) in enumerate(requests):
+                if i>=len(codes) or codes[i]!='200':
+                    code=codes[i] if i<len(codes) and re.fullmatch('[0-9]{3}',codes[i]) else 'unknown'
+                    raise ValueError(f'HTTP {code} reading {base}{path}')
+                file=Path(folder)/str(i)
+                if file.stat().st_size>2_000_000:raise ValueError('Oversized response')
+                store[base,path]=file.read_text(encoding='utf-8')
+            if result.returncode or len(codes)!=len(requests):raise ValueError('Incomplete curl batch')
+    collect(targets)
+    def fetch(path,origin=SITE):
+        return store[origin,path]
+    total=len(json.loads(fetch('/api/articles/page/1?size=all'))['items'][0]['cards'])
+    if not 50<=total<=1000:raise ValueError('Unexpected archive size')
+    collect([(SITE,f'/api/articles/page/{n}?size=50') for n in range(1,(total+49)//50+1)])
+    return fetch
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
@@ -216,12 +256,13 @@ if __name__=='__main__':
     parser.add_argument('--experience',action='store_true',help='check Experience aliases and canonical navigation')
     parser.add_argument('--details',action='store_true',help='check initial selectors and bounded reads on all mail views')
     parser.add_argument('--covers',action='store_true',help='compare homepage and archive cover references')
+    parser.add_argument('--pooled',action='store_true',help='use curl to reuse HTTPS connections to staging')
     args=parser.parse_args()
     # Reuse a single response per website path in this process only.
-    fetch=lru_cache(maxsize=64)(get)
+    fetch=pooled(args) if args.pooled else lru_cache(maxsize=64)(get)
     if args.details:verify_details(fetch)
     if args.experience:verify_experience(fetch)
     cards=verify(fetch)
     if args.covers:verify_covers(cards,fetch)
     if args.saved_details:verify_saved(fetch)
-    if args.api_source:verify_api(args.api_source)
+    if args.api_source:verify_api(args.api_source,fetch)

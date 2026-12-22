@@ -29,6 +29,7 @@ class Review(unittest.TestCase):
         self.reads.append(path)
         if path=='media/cloud':return {'version':self.media}
         if path=='articles/1113?version=1':return row(1)
+        if path=='articles/1113?version=2' and self.current['version']>2:return row(2)
         self.assertEqual(path,'articles/1113')
         if data is None:return copy.deepcopy(self.current)
         self.assertEqual(data['expected'],self.current['version'])
@@ -193,6 +194,31 @@ class Review(unittest.TestCase):
                     self.assertIn('Do not resubmit',screen)
                     self.assertNotIn('published</h2>',screen)
                     self.assertNotIn('different',screen)
+
+    def test_uncertain_acknowledgement_never_invites_replay(self):
+        for fault in ('timeout','gateway','invalid-live','lost-response','invalid-json'):
+            with self.subTest(fault=fault):
+                self.current=row()
+                self.writes=[]
+                self.app.dot=dict(id=1113,title=row()['data']['title'],expected=2,summary='Reviewed',
+                                  rationale='Shorter',cover='',alt='')
+                preview=self.req(form(self.req(),'preview'))
+                def adapter(path,data=None):
+                    result=self.backend(path,data)
+                    if data is not None:
+                        if fault=='timeout':raise TimeoutError()
+                        if fault=='gateway':raise ed.Rejected('502 Bad Gateway','untrusted')
+                        if fault=='invalid-json':raise ValueError()
+                        if fault=='invalid-live':result['live']=1
+                        if fault=='lost-response':return None
+                    return result
+                with patch.object(self.app,'backend',side_effect=adapter):
+                    page=self.req(form(preview,'approve'),code=502)
+                self.assertIn('Do not resubmit',page)
+                self.assertIn('href="/?version=2"',page)
+                for marker in ('Start over','<form','untrusted','published</h2>'):self.assertNotIn(marker,page)
+                self.assertIn('href="/?version=3"',self.req(query='version=2'))
+                self.assertEqual(len(self.writes),1)
 
     def test_conflict(self):
         preview=self.req(form(self.req(),'preview'))

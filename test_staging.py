@@ -483,3 +483,48 @@ class FeedParity(unittest.TestCase):
             with patch.object(v,'build_opener',return_value=http),self.assertRaises(ValueError) as error:
                 v.get('/known',origin)
             self.assertEqual(str(error.exception),f'HTTP 503 ({kind}) [application format] reading {origin}/known')
+
+class PooledReadiness(unittest.TestCase):
+    def simulate(self,total=131,fault=None):
+        import json,verify_release as v
+        args=Mock(experience=True,covers=True,details=True,saved_details=True,api_source='a'*20)
+        calls=[]
+        def curl(cmd,**opts):
+            self.assertEqual(cmd[:2],['curl','-qfsS'])
+            self.assertNotIn('--location',cmd)
+            self.assertNotIn('--retry',cmd)
+            urls=[]
+            codes=[]
+            for i,arg in enumerate(cmd):
+                if arg!='--output':continue
+                dest,url=cmd[i+1:i+3]
+                urls.append(url)
+                body='text'
+                if url.endswith('?size=all'):body=json.dumps({'items':[{'cards':[{}]*total}]})
+                if fault=='oversize' and len(urls)==1:body='a'*2000001
+                Path(dest).write_text(body)
+                bad=fault in ('302','503') and len(urls)==1
+                codes.append(fault if bad else '200')
+            calls.append(urls)
+            if fault=='short':codes.pop()
+            return Mock(stdout='\n'.join(codes),returncode=int(fault=='transport'))
+        with patch('subprocess.run',side_effect=curl):
+            captured=v.pooled(args)
+        return calls,captured
+
+    def test_scoped_batches(self):
+        import verify_release as v
+        for total in (50,51,131):
+            calls,read=self.simulate(total)
+            self.assertEqual(len(calls),2)
+            self.assertEqual(len(set(calls[0])),len(calls[0]))
+            self.assertEqual([url for url in calls[0] if not url.startswith(v.SITE+'/')],[v.API+'status',v.API+v.MAP])
+            self.assertEqual(calls[1],[v.SITE+f'/api/articles/page/{n}?size=50' for n in range(1,(total+49)//50+1)])
+            with self.assertRaises(KeyError):read('mx/dawnbringer.net',v.API)
+            self.assertEqual(read('status',v.API),'text')
+
+    def test_reject_incomplete_or_unexpected_results(self):
+        for fault in ('302','503','oversize','short','transport'):
+            with self.subTest(fault=fault),self.assertRaises(ValueError):self.simulate(fault=fault)
+        for total in (49,1001):
+            with self.subTest(total=total),self.assertRaises(ValueError):self.simulate(total)

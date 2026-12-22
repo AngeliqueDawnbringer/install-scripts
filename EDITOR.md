@@ -17,7 +17,7 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-05b49734d7c0e061b79f3288467a523418c8266e27f15607c42fc149ba072c04  editor.py
+0e82c5c628d6f8eac7c93f0db62c4a9eee376b0a777d74bc5f7a555a5df1dc3f  editor.py
 f9c8190d94801ac13a1596ae7f7d1434b0113122f1405ed1290adad209437d70  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113
@@ -38,3 +38,5 @@ The launcher builds a disposable review container and checks for one staging pub
 Use `--private-origin` only with an existing private, access-controlled TLS gateway for https://publish.dawnbringer.net. The gateway must have access as the dedicated reviewer to this session's printed Unix socket. Preserve Host, Origin and the reviewer's Basic authorization header, disable caching and request body or credential logging, and restrict access to the reviewer before forwarding. Never point a public ingress at the socket or the publisher. The launcher does not provision this gateway, DNS or certificates.
 
 Verify certificate validation and a 401 challenge from the authorized private client before signing in. Check that unauthenticated users outside the private boundary cannot reach the reviewer at all. If those controls are unavailable use the SSH procedure. This is a temporary editorial interface. Scheduling, persistent reviewer identity and worker approvals are separate work.
+
+If publication is unconfirmed, follow the history link. It opens the edition from before the submission, including when a Dot proposal has become stale. Check the current edition and the next edition before taking any action. Never resubmit an uncertain write.

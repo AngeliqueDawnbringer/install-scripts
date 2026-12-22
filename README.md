@@ -262,7 +262,7 @@ Use the Debian staging host and a reviewer account. The commands below use the t
 (
   set -eu
   sha256sum -c - <<'SUMS'
-05b49734d7c0e061b79f3288467a523418c8266e27f15607c42fc149ba072c04  editor.py
+0e82c5c628d6f8eac7c93f0db62c4a9eee376b0a777d74bc5f7a555a5df1dc3f  editor.py
 f9c8190d94801ac13a1596ae7f7d1434b0113122f1405ed1290adad209437d70  drafts.py
 SUMS
   sudo /usr/bin/python3 -I editor.py 1108 --dot
@@ -328,3 +328,7 @@ Use the verified standalone patcher from the daily image refresh section on each
 * On the enrolled worker use `sudo /usr/bin/python3 -I patch.py install worker` and then `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status worker`.
 
 Installation builds and probes the candidates. The independent daily job performs the switch when a tested image changes. After the first scheduled check confirm successful execution, the matching patcher digest, application health and previous image IDs on each host. Retain the prior verified installer. An installer update alone does not prove a successful image switch. Leave the existing temporary development poller untouched.
+
+### Reuse staging connections
+
+On a workstation with curl and Python 3.10 or later, run `python3 verify_release.py --pooled --details --saved-details --covers --experience --api-source c71ab629dbeb7e63351b` for the tested runtime. This uses one curl invocation for the selected fixed routes and one for the numbered archive pages. All URLs are fixed or generated from a bounded count. It does not follow redirects, retry errors or submit jobs. Each response is limited to 2 MB. Temporary files are removed on exit. A gateway reset still fails the check. Compare with the local status and service logs before drawing conclusions about the failing component.

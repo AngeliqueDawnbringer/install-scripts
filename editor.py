@@ -21,6 +21,12 @@ class Rejected(Exception):
         self.status=status
         self.reason=reason
 
+class Unconfirmed(Rejected):
+    """The reviewed write may have succeeded. Never offer to submit it again."""
+    def __init__(self,version):
+        super().__init__('502 Bad Gateway','Publication could not be verified. Do not resubmit. Check history for a new edition.')
+        self.version=version
+
 def need(ok,status='400 Bad Request',why='Invalid request.'):
     if not ok: raise Rejected(status,why)
 
@@ -222,8 +228,17 @@ class Portal:
         key=data['cover'].removesuffix('.webp')
         need(re.fullmatch('[a-z0-9-]{1,80}',key))
         need(self.backend('media/'+key)['version']==data['cover_version'],'409 Conflict','Cover changed. Review the media separately.')
-        result=self.backend(self.path,payload)
-        need(result=={'id':self.article,'version':version+1,'live':True},'502 Bad Gateway','Check history before retrying.')
+        try:
+            result=self.backend(self.path,payload)
+        except Rejected as err:
+            if not err.status.startswith('5'):raise
+            raise Unconfirmed(version) from None
+        except (ValueError,TypeError,KeyError,OSError,http.client.HTTPException):
+            raise Unconfirmed(version) from None
+        if not (isinstance(result,dict) and result.get('live') is True
+                and type(result.get('version')) is int
+                and result=={'id':self.article,'version':version+1,'live':True}):
+            raise Unconfirmed(version)
         # Only read after the one approved PUT. Never repeat an uncertain write.
         try:
             stored=self.get(0)
@@ -232,13 +247,16 @@ class Portal:
             confirmed=stored['version']==version+1 and actual==data
         except (Rejected,ValueError,TypeError,KeyError,AttributeError,OSError,http.client.HTTPException):
             confirmed=False
-        need(confirmed,'502 Bad Gateway',
-             f'The publisher accepted edition {version+1}, but the current article could not be verified. Inspect history before making any further changes. Do not resubmit.')
+        if not confirmed:raise Unconfirmed(version)
         return head+f'<section><h2>Edition {version+1} published</h2><p>The saved article was verified against the publisher.</p><a href="/?version={version+1}">Check published edition {version+1}</a></section>'
 
     def __call__(self,env,start):
         status='200 OK'
         try:content=self.handle(env)
+        except Unconfirmed as err:
+            status=err.status
+            # Open a known edition via GET, even if a Dot suggestion is now stale.
+            content=e(err.reason)+f' <a href="/?version={err.version}">Inspect history from edition {err.version}</a>'
         except Rejected as err:
             status=err.status
             content=e(err.reason)+' <a href="/">Start over</a>'
