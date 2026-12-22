@@ -175,6 +175,28 @@ def poll():
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         deploy_promoted()
 
+def website_preflight(previous,candidate):
+    """Probe immutable local images before touching the running tag or cache."""
+    def probe(image,script):
+        require(re.fullmatch(r'sha256:[a-f0-9]{64}',image),'Unexpected website image ID')
+        return read('docker','run','--rm','--pull','never','--network','none','--read-only',
+                    '--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','96',
+                    '--memory','256m','--tmpfs','/tmp:rw,noexec,nosuid,size=32m',
+                    '--entrypoint','/bin/sh',image,'-ec',script)
+    versions=[]
+    for image in (previous,candidate):
+        version=probe(image,"php -r 'echo PHP_VERSION;'")
+        require(re.fullmatch(r'8[.]4[.][0-9]+',version),'Website requires the approved PHP 8.4 series')
+        versions.append(version)
+    require(int(versions[1].split('.')[-1])>=int(versions[0].split('.')[-1]),'Website PHP downgrade')
+    probe(candidate,"""apache2 -f /etc/dawn.conf -t
+php -r 'exit(extension_loaded("pdo_pgsql") ? 0 : 1);'
+test -f /srv/web/public/index.php
+test -d /srv/web/views
+test -d /srv/web/app
+find /srv/web -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l >/dev/null""")
+    print('Website candidate passed',candidate,'PHP',versions[0],'->',versions[1],flush=True)
+
 def deploy_promoted():
     require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
     require(KEY.is_file() and (BASE/".managed").is_file() and (BASE/"ready").is_file()
@@ -184,9 +206,9 @@ def deploy_promoted():
     remote="git@github.com:"+REPO+".git"
     run(*git,"fetch","--quiet","--no-tags","--no-recurse-submodules",remote,"+"+CHANNEL+":refs/dawn/staging")
     target=read(*git,"rev-parse","refs/dawn/staging^{commit}")
-    active=BASE/"staging-active"
+    marker=BASE/"staging-active"
     failed=BASE/"staging-failed"
-    prior=active.read_text().strip() if active.exists() else REV
+    prior=marker.read_text().strip() if marker.exists() else REV
     if target==prior:
         print("Already running",target)
         return
@@ -194,6 +216,9 @@ def deploy_promoted():
     run(*git,"merge-base","--is-ancestor",prior,target)
     require(allowed(run(*git,"diff","--no-renames","--name-only","-z",REV,target,capture=True)),
             "Infrastructure or database changes require a manual upgrade")
+    if not run(*git,"diff","--name-only","-z",prior,target,"--","app","views","public",capture=True):
+        print("No website runtime changes. Keeping",prior,"for",target)
+        return
     dc=["docker","compose","--env-file","/dev/null","-f",SRC/"stack/compose.yaml"]
     cid=read(*dc,"ps","-q","website")
     cache=read(*dc,"ps","-q","cache")
@@ -211,18 +236,30 @@ def deploy_promoted():
             sp.run(["docker","build","--target","website","-f","stack/Dockerfile","-t",candidate,"-"],
                    stdin=context,check=True)
     development_space()
+    candidate_id=read("docker","image","inspect","-f","{{.Id}}",candidate)
+    try:
+        website_preflight(old,candidate_id)
+    except Exception:
+        failed.write_text(target+"\n")
+        raise
+    require(active(),"Development window closed during website build")
+    require(read(*dc,"ps","-q","website")==cid and
+            read("docker","inspect","-f","{{.Image}}",cid)==old,"Website changed during build")
     run("docker","tag",old,"dawn-web-website:previous")
     def activate(image):
         run("docker","tag",image,tag)
-        run(*dc,"up","-d","--no-build","--no-deps","--force-recreate","website")
+        run(*dc,"up","-d","--no-build","--pull","never","--no-deps","--force-recreate","website")
+        running=read(*dc,"ps","-q","website")
+        require(running and read("docker","inspect","-f","{{.Image}}",running)==image,
+                "Unexpected website image after switch")
         run(*dc,"exec","-T","publisher","php","-r",
             'exit(file_put_contents("/var/lib/dawn-cache/version",bin2hex(random_bytes(16)),LOCK_EX)===32?0:1);')
         check()
     try:
-        activate(candidate)
+        activate(candidate_id)
         tmpfile=BASE/".staging-next"
         tmpfile.write_text(target+"\n")
-        tmpfile.replace(active)
+        tmpfile.replace(marker)
     except BaseException:
         print("Restoring prior website",prior,flush=True)
         failed.write_text(target+"\n")
@@ -337,6 +374,7 @@ def api_release():
         code=read('curl','-qsS','--max-time','10','--unix-socket',socket/'broker/http.sock','-o','/dev/null','-w','%{http_code}','-d','{}','http://localhost/exchange')
         require(code=='403','Broker authorization')
     health()
+    require(active(),"Development window closed during API build")
     attempted=[]
     try:
         for service in services:
@@ -435,7 +473,7 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
+    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')

@@ -127,6 +127,16 @@ http {
     updated[k]=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-'+k+':tested')
     changed=[k]
     if k=='website':
+        import runpy
+        preflight=runpy.run_path(str(Path(__file__).with_name('site.py')))['website_preflight']
+        preflight(old,updated['website'])
+        import subprocess
+        broken='dawn-fixture-website:broken'
+        p.docker('build','--network=none','-t',broken,'-',body=
+                 "FROM dawn-patch-website:tested\nUSER root\nRUN echo '<?php if (' >/srv/web/views/broken.php\nUSER www-data\n")
+        try:preflight(old,p.docker('image','inspect','--format','{{.Id}}',broken))
+        except subprocess.CalledProcessError:pass
+        else:raise AssertionError('Invalid PHP template accepted')
         p.build('cache',cache,cfg)
         updated['cache']=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-cache:runtime')
         changed.append('cache')
@@ -154,7 +164,7 @@ def exercise(k,root):
     (root/'cache.conf').write_text('pid /tmp/test.pid; events {} http { client_body_temp_path /tmp/body; proxy_temp_path /tmp/proxy; fastcgi_temp_path /tmp/fcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi; server { listen 8080; } }')
     stub={
       'cache':'',
-      'website':"""RUN command -v curl && mkdir -p /srv/web/public && touch /srv/web/public/index.php && printf 'ServerRoot /etc/apache2\\nServerName localhost\\nLoadModule mpm_prefork_module /usr/lib/apache2/modules/mod_mpm_prefork.so\\nErrorLog /dev/stderr\\n' >/etc/dawn.conf""",
+      'website':"""RUN command -v curl && mkdir -p /srv/web/public /srv/web/views /srv/web/app && touch /srv/web/public/index.php && printf 'ServerRoot /etc/apache2\\nServerName localhost\\nLoadModule mpm_prefork_module /usr/lib/apache2/modules/mod_mpm_prefork.so\\nErrorLog /dev/stderr\\n' >/etc/dawn.conf""",
       'api':"""RUN apt-get update && apt-get install -y --no-install-recommends python3 && mkdir /app && touch /app/observe.py && echo 'application=lambda: True' >/app/basic.py && echo 'worker_api=lambda: True' >/app/broker.py && echo 'import psycopg' >/app/pgstore.py""",
       'mail':"""RUN mkdir /app && touch /app/observe.py && printf 'def run(): pass\\nif __name__=="__main__":\\n import pathlib,time\\n while True:\\n  pathlib.Path("/tmp/heartbeat").touch()\\n  time.sleep(1)\\n' >/app/client.py
 WORKDIR /app

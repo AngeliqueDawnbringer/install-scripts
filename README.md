@@ -128,7 +128,7 @@ In a new private directory run this block once. It checks the downloaded file an
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
-  echo '00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414  site.py' | sha256sum -c -
+  echo '36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc  site.py' | sha256sum -c -
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
   sudo /usr/bin/python3 -I site.py --refresh-server
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
@@ -337,3 +337,9 @@ For a one-off illustration audit after a cover release, run `python3 verify_rele
 
 
 Use `--comparison` to check the link from the Service Map, the two-report template and the return link. This checks only fixed staging HTML. It fails if the page includes any worker lookup, a second data source or a report for another domain. The updated API allows one final read when an earlier cached observation is still refreshing. A read never schedules additional work. Verify the deployed source before running the optional transport rehearsal. No database changes are needed for the comparison or the refresh fix.
+
+### Website checks before a development switch
+
+After the one-time Debian refresh above, the website poll leaves the running image and revision alone for documentation or test changes. For runtime changes it checks the current and candidate PHP versions, Apache configuration, database driver and PHP syntax in disposable containers without network, credentials or mounted volumes. It refuses a PHP downgrade or series change. A failed candidate is held for inspection. Check the site service journal and the staging-failed marker before advancing a corrected revision.
+
+The poll verifies the original website container is still running, tags the previous image for recovery, then verifies the immutable image ID after switching and after any automatic rollback. Website and API polls recheck the existing deadline before switching. The website still has a single origin. A brief interruption remains possible during replacement. This change adds no timers and requires no worker changes.

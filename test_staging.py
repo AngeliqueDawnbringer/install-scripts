@@ -16,25 +16,50 @@ class Stage(unittest.TestCase):
             (base/'website-revision').write_text(rev)
             (base/rev).mkdir()
             def cmd(*args,**kw):
+                if 'diff' in args and scenario=='docs' and 'public' in args:return ''
                 if 'diff' in args:return ('stack/compose.yaml' if scenario=='blocked' else 'views/home.php')+'\0'
                 if 'archive' in args:(Path(args[5].split('=',1)[1])).touch()
+            old,new='sha256:'+'1'*64,'sha256:'+'2'*64
+            sequence=[target,'web','cache','127.0.0.1:18081','dawn-web-website',old,new,
+                      '8.4.10','8.4.9' if scenario=='downgrade' else '8.4.11','',
+                      'other' if scenario=='drift' else 'web',old,'running',
+                      old if scenario=='wrong' else new,'restored',old]
             calls=Mock(side_effect=cmd)
             checks=Mock(side_effect=[RuntimeError('test'),None] if scenario=='failure' else None)
-            with patch.dict(os.environ), patch.dict(g,development_space=Mock(),BASE=base,SRC=base/rev,KEY=base/'deploy',checkout=Mock(),
-                read=Mock(side_effect=[target,'web','cache','127.0.0.1:18081','dawn-web-website','sha256:old']),
+            with patch.dict(os.environ), patch.dict(g,active=lambda:scenario!="expiry",development_space=Mock(),BASE=base,SRC=base/rev,KEY=base/'deploy',checkout=Mock(),
+                read=Mock(side_effect=sequence),
                 run=calls,check=checks),patch('os.geteuid',return_value=0),patch('subprocess.run') as build,patch('builtins.open',side_effect=lambda path,*a:Path(base/'lock' if str(path).startswith('/run/') else path).open(*a)):
-                if scenario in ('blocked','failure'):
+                if scenario in ('blocked','failure','downgrade','drift','wrong','expiry'):
                     with self.assertRaises(RuntimeError):poll()
                 else:poll()
-                self.assertEqual(build.call_count,int(scenario in ('failure','success')))
-                self.assertEqual(checks.call_count,dict(success=1,failure=2).get(scenario,0))
+                self.assertEqual(build.call_count,int(scenario not in ('blocked','docs','unchanged')))
+                self.assertEqual(checks.call_count,dict(success=1,failure=2,wrong=1).get(scenario,0))
                 self.assertEqual((base/'staging-active').exists(),scenario=='success')
-                self.assertEqual((base/'staging-failed').exists(),scenario=='failure')
+                self.assertEqual((base/'staging-failed').exists(),scenario in ('failure','wrong','downgrade'))
                 self.assertTrue(all(c.args[-1]=='website' for c in calls.call_args_list if 'up' in c.args))
-                if scenario=='failure':calls.assert_any_call('docker','tag','sha256:old','dawn-web-website')
+                if scenario in ('failure','wrong'):calls.assert_any_call('docker','tag',old,'dawn-web-website')
+                if scenario not in ('success','failure','wrong'):
+                    self.assertFalse(any('tag' in c.args or 'up' in c.args for c in calls.call_args_list))
     def test_scenarios(self):
-        for case in ('unchanged','blocked','success','failure'):
+        for case in ('unchanged','blocked','docs','success','failure','downgrade','drift','wrong','expiry'):
             with self.subTest(case=case):self.simulate(case)
+
+    def test_website_isolation(self):
+        old='sha256:'+'1'*64
+        new='sha256:'+'2'*64
+        for before,after in [('8.4.3','8.4.4'),('8.4.3','8.4.3'),('8.4.3','9.0.0'),('8.3.9','8.4.3')]:
+            read=Mock(side_effect=[before,after,''])
+            with patch.dict(g,read=read):
+                if before.startswith('8.4.') and after.startswith('8.4.'):
+                    g['website_preflight'](old,new)
+                    self.assertIn('php -l',read.call_args.args[-1])
+                else:
+                    with self.assertRaises(RuntimeError):g['website_preflight'](old,new)
+                for c in read.call_args_list:
+                    self.assertEqual(c.args[:10],('docker','run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL'))
+                    self.assertNotIn('-v',c.args)
+                    self.assertNotIn('--mount',c.args)
+                    self.assertNotIn('-e',c.args)
 
     def test_expiry(self):
         for role in ('worker','server'):
@@ -179,7 +204,7 @@ class Stage(unittest.TestCase):
                 real=Path.read_text
                 def read_file(path,*a,**kw):
                     return '33' if path.name=='web-gid' else real(path,*a,**kw)
-                with patch.dict(g,development_space=Mock(),DEV=p,API=p,run=calls,read=Mock(side_effect=responses)),patch('subprocess.check_output',return_value=b''),patch('shutil.copyfile'),patch.object(Path,'read_text',read_file):
+                with patch.dict(g,active=Mock(return_value=True),development_space=Mock(),DEV=p,API=p,run=calls,read=Mock(side_effect=responses)),patch('subprocess.check_output',return_value=b''),patch('shutil.copyfile'),patch.object(Path,'read_text',read_file):
                     if failure:
                         with self.assertRaises(RuntimeError):g['api_release']()
                     else:g['api_release']()
