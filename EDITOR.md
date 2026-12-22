@@ -28,7 +28,7 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-25b2474ba5ad8ef9b8a9daa93e70fe6ff5d6b24bd174918296cfec51e47dd0e3  editor.py
+27771050e3cd2e61635918894e29fb188c93628fa79bbe3fa7df7169f9b6304d  editor.py
 d3ca385e6222845ff8b1f480595a4eac78bec0e4ecd73caa444602b63cb9be61  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113
@@ -40,7 +40,7 @@ The launcher builds a disposable review container and checks for one staging pub
 1. Run the printed SSH forwarding command on your workstation in a second terminal. Substitute your normal SSH destination if necessary. Keep the workstation listener on 127.0.0.1. SSH must allow forwarding to a remote Unix socket.
 2. Run `curl -qs -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18765/` on the workstation. Expect 401. Stop if it differs.
 3. Open http://127.0.0.1:18765/ in a private browser window. Use editor and the password shown only in the first terminal. Confirm the article ID, current edition, original source and any proposed summary. A suggestion stays local until reviewed.
-4. Preview the changes. Only the explicit approval button submits a write to the private publisher. A source change invalidates the approval. After a single approved write the reviewer reads back the current edition and compares the article, cover version and contents with the preview. If verification fails the write may already have succeeded. Check history and do not resubmit the same approval.
+4. Preview the changes. For a summary, choose **Edit draft** to return to the text shown in the preview. Preview the revision again before approving. Rollback previews preserve the historical edition. Only the explicit approval button submits a write to the private publisher. A source change invalidates the approval. After a single approved write the reviewer reads back the current edition and compares the article, cover version and contents with the preview. If verification fails the write may already have succeeded. Check history and do not resubmit the same approval.
 5. Open Edition history for up to five summaries per page with cover versions and dates. The history page lists which parts of each earlier edition differ from the current one. It compares with the current edition even on older pages. A cover difference needs separate review because an article rollback cannot restore previous image bytes. Unavailable editions cannot be selected. For rollback, select the earlier edition, preview every difference and explicitly approve a new edition. Withdrawn editions and conflicting cover revisions are blocked. Avoid concurrent media replacements. The publisher checks the article version atomically, while the separate media check runs immediately before submission.
 6. Follow “Check published edition” to verify the approved text and edition number against staging. This link opens the exact edition without reapplying a Dot suggestion. A suggestion pinned to an earlier edition will still be refused at the original session URL. Close the private browser and tunnel. Press Enter in the first terminal to stop the disposable container. Authentication expires within an hour. Verify the printed container ID is absent with `sudo docker ps -a --filter id=CONTAINER_ID`. If the terminal was killed abruptly, inspect and stop only that session by its ID.
 
@@ -57,3 +57,9 @@ If publication is unconfirmed, follow the history link. It opens the edition fro
 The draft assistant checks image tags even when the article already has a summary. Each note identifies the image by its position in the source, counting img and amp-img from one. It lists up to four examples of each issue and a count for the rest. Review unsupported sources, missing dimensions and omitted alt attributes against the original article. A decorative image can intentionally have empty alternative text. Versioned publisher media can supply its own dimensions and fallback description.
 
 These notes are hints for human review. The assistant makes no requests for images and cannot establish that the referenced bytes exist, that a caption is correct or that an illustration needs replacement. The editor still requires a separate explicit approval for a summary change or rollback. The suggestions cannot grant approval or change media.
+
+## Browser checks before a review session
+
+On a development workstation with Playwright for Python and a compatible Chromium executable, run `python3 editor_browser.py --chromium /path/to/chromium`. The test intercepts document loads, uses an in-memory publisher and aborts other browser requests. It covers both allowed origins at three widths. It exercises preview, returning to a draft, previewing again, approving a fixture edition, restoring a fixture and viewing an illustration-only suggestion. It does not test the actual gateway, authentication challenge, TLS or host isolation.
+
+For a real session, verify the expected private access controls first. Preview a summary adjustment and return with **Edit draft**. Stop before approval when checking connectivity. If the editor returns 403, confirm the browser sends the exact session origin on POST and that the gateway preserves it. Keep the editor’s same-origin referrer policy and reject missing, null and unexpected origins. Never substitute a constant Origin at the gateway.

@@ -57,6 +57,7 @@ main{margin:2rem auto;width:min(92%,58rem)}section{overflow-wrap:anywhere;backgr
 a,small{color:#00656b;font-weight:650}h1,h2{line-height:1.16;overflow-wrap:anywhere;letter-spacing:-.03em}
 h2{font-size:1.25rem}textarea,pre{font:inherit;width:100%;padding:1rem;background:#edf5fa;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #b5cbd9;border-radius:8px}
 pre{max-height:24rem;overflow:auto}button{background:#076972;color:white;font:inherit;font-weight:bold;border:0;border-radius:10px;padding:.8rem 1rem;cursor:pointer}nav{display:flex;flex-wrap:wrap;gap:1rem}
+.revise{background:#e2f8f2;color:#07565b;margin:0 .7rem .75rem 0}
 .comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
 .comparison pre{margin:.4rem 0 0}.comparison div+div pre{background:#e2f8f2;border-color:#76b9ac}
 .comparison h4{margin:0}.comparison pre:focus-visible{outline:3px solid #00656b}
@@ -224,7 +225,7 @@ class Portal:
             need(0<size<=60000)
             form=fields(env['wsgi.input'].read(size).decode())
             need(set(form)=={'action','source','summary','proof'})
-            need(form['action'] in ('preview','approve'))
+            need(form['action'] in ('preview','approve','revise'))
         current=self.get(0)
         version=current['version']
         if self.dot and not selected and 'expected' in self.dot:
@@ -243,6 +244,16 @@ class Portal:
         if cursor>1:nav+=f'<a href="/?version={cursor-1}">← Edition {cursor-1}</a>'
         if cursor<version:nav+=f'<a href="/?version={cursor+1}">Edition {cursor+1} →</a>'
         nav+='</nav>'
+        def editing(suggestion,panel,notes):
+            return head+nav+panel+f'''<section><small>EDITION {cursor} · {e(edition['changed'])}</small>
+<h2>{label}</h2>{rollback_impact(current,edition) if restoring else ''}<p>{notes}</p>
+<form method="post"><input type="hidden" name="source" value="{source}">
+<input type="hidden" name="proof" value="{self.sign('preview',source)}">
+<label for="summary">{'Historical summary' if restoring else 'Draft summary'}</label>
+<textarea id="summary" name="summary" rows="5" maxlength="4000" {'readonly' if restoring else ''}>{e(suggestion)}</textarea>
+<button name="action" value="preview">Preview changes</button></form></section>
+<section><h2>Article source</h2><pre>{e(data['body'])}</pre></section>'''
+
         if method=='GET':
             draft=propose(edition)
             suggestion=data.get('summary','') if restoring else draft['proposal'].get('summary',data.get('summary',''))
@@ -276,14 +287,7 @@ class Portal:
                 return (head+nav+panel+'<section><h2>Cover review only</h2>'
                         '<p>Open a separate editing session to change the article or restore an edition.</p>'
                         f'<h3>Edition {cursor}</h3><p>{notes}</p><pre>{e(data["body"])}</pre></section>')
-            return head+nav+panel+f'''<section><small>EDITION {cursor} · {e(edition['changed'])}</small>
-<h2>{label}</h2>{rollback_impact(current,edition) if restoring else ''}<p>{notes}</p>
-<form method="post"><input type="hidden" name="source" value="{source}">
-<input type="hidden" name="proof" value="{self.sign('preview',source)}">
-<label for="summary">{'Historical summary' if restoring else 'Draft summary'}</label>
-<textarea id="summary" name="summary" rows="5" maxlength="4000" {'readonly' if restoring else ''}>{e(suggestion)}</textarea>
-<button name="action" value="preview">Preview changes</button></form></section>
-<section><h2>Article source</h2><pre>{e(data['body'])}</pre></section>'''
+            return editing(suggestion,panel,notes)
         need(hmac.compare_digest(source,form['source']),'409 Conflict','Edition changed. Reopen the current article.')
         summary=form['summary'].replace('\r\n','\n').strip()
         need(len(summary)<=4000 and '\0' not in summary)
@@ -306,13 +310,18 @@ class Portal:
                     text='<em>Empty</em>' if value in ('',None) else e(value)
                     panels.append(f'<div><h4>{name}</h4><pre tabindex="0" aria-label="{name} · {e(field)}">{text}</pre></div>')
                 differences.append(f'<h3>{e(field)}</h3><div class="comparison">{"".join(panels)}</div>')
+            revise='' if restoring else '<button class="revise" name="action" value="revise">Edit draft</button>'
             need(differences,'422 Unprocessable Entity','These editions have identical content.')
             return head+nav+f'''<section><small>REVIEW BEFORE PUBLISHING</small><h2>{label}</h2>{''.join(differences)}
 <p>Approval publishes a new edition immediately. Earlier editions remain in history.</p>
 <form method="post"><input type="hidden" name="source" value="{source}">
 <input type="hidden" name="proof" value="{proof}"><textarea hidden name="summary">{e(summary)}</textarea>
-<button name="action" value="approve">Approve and publish edition {version+1}</button></form></section>'''
+{revise}<button name="action" value="approve">Approve and publish edition {version+1}</button></form></section>'''
         need(hmac.compare_digest(form['proof'],proof),'403 Forbidden','Review the exact changes before approving.')
+        if form['action']=='revise':
+            need(not restoring)
+            return editing(summary,'<p>Changes are still private. Preview your edits before approval.</p>',' · '.join(map(e,propose(edition)['notes'])))
+        need(form['action']=='approve')
         key=data['cover'].removesuffix('.webp')
         need(re.fullmatch('[a-z0-9-]{1,80}',key))
         need(self.backend('media/'+key)['version']==data['cover_version'],'409 Conflict','Cover changed. Review the media separately.')
@@ -352,7 +361,7 @@ class Portal:
             status='503 Service Unavailable'
             content='Review unavailable. Check current history before retrying.'
         headers=[('Content-Type','text/html; charset=utf-8'),('Cache-Control','private, no-store'),
-                 ('Referrer-Policy','no-referrer'),('X-Content-Type-Options','nosniff'),
+                 ('Referrer-Policy','same-origin'),('X-Content-Type-Options','nosniff'),
                  ('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")]
         if status.startswith('401'):headers.append(('WWW-Authenticate','Basic realm="Dawn private review"'))
         start(status,headers)

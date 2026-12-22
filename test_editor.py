@@ -46,6 +46,7 @@ class Review(unittest.TestCase):
         page=b''.join(self.app({**env,**opts},lambda status,headers:info.extend([status,dict(headers)]))).decode()
         self.assertEqual(info[0][:3],str(code),page[-500:])
         self.assertIn('no-store',info[1]['Cache-Control'])
+        self.assertEqual('same-origin',info[1]['Referrer-Policy'])
         self.assertNotIn(self.password,page)
         self.assertNotIn('<script>',page)
         return page
@@ -254,11 +255,46 @@ class Review(unittest.TestCase):
         self.req(HTTP_HOST='new.dawnbringer.net',code=404)
         self.req({},HTTP_ORIGIN=ed.PRIVATE,code=403)
         self.req({},HTTP_ORIGIN='',code=403)
+        self.req({},HTTP_ORIGIN='null',code=403)
         self.req(query='version=1&version=2',code=400)
         self.req(query='article=1234',code=400)
         self.app.until=0
         self.req(code=403)
         self.assertFalse(self.reads)
+
+    def test_return_to_edit_preserves_draft_without_a_write(self):
+        for origin in (ed.LOCAL,ed.PRIVATE):
+            with self.subTest(origin=origin):
+                self.setUp()
+                self.app.origin=origin
+                def request(values=None,**options):
+                    return self.req(values,HTTP_HOST=origin.split('//')[1],HTTP_ORIGIN=origin,**options)
+                draft='First paragraph\r\n</textarea> & <script>'
+                first=request()
+                first_preview=request(form(first,'preview',draft))
+                self.assertIn('value="revise"',first_preview)
+                request(form(first,'revise',draft),code=403)
+                request(form(first_preview,'revise','Different'),code=403)
+                returned=request(form(first_preview,'revise',draft))
+                self.assertIn('First paragraph\n&lt;/textarea&gt; &amp; &lt;script&gt;',returned)
+                self.assertIn('Preview changes',returned)
+                self.assertNotIn('value="approve"',returned)
+                request(form(returned,'approve','Reviewed again'),code=403)
+                new=request(form(returned,'preview','Reviewed again'))
+                self.assertIn('Reviewed again',new)
+                self.assertFalse(self.writes)
+                request(form(new,'approve','Reviewed again'))
+                self.assertEqual(len(self.writes),1)
+                self.assertEqual(self.writes[0]['data']['summary'],'Reviewed again')
+                request(form(first_preview,'revise',draft),code=409)
+
+    def test_rollback_cannot_be_edited(self):
+        q='version=1'
+        old=self.req(query=q)
+        preview=self.req(form(old,'preview'),q)
+        self.assertNotIn('value="revise"',preview)
+        self.req(form(preview,'revise'),q,code=400)
+        self.assertFalse(self.writes)
 
     def test_review(self):
         page=self.req()
