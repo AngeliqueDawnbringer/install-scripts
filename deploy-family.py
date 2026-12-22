@@ -138,9 +138,15 @@ esac
         check(not hook.is_symlink() and hook.read_text()==text,'Existing renewal hook differs')
     else: atomic(hook,text)
     hook.chmod(0o755)
-    if run('systemctl','list-unit-files','certbot.timer','--no-legend').strip():
-        run('systemctl','enable','--now','certbot.timer')
-    else: print('Check Certbot renewal schedule on this host.')
+def renewal_status():
+    try:
+        state=run('systemctl','show','certbot.timer','-p','LoadState','-p','ActiveState','-p','UnitFileState').decode().splitlines()
+        print('certbot.timer (unchanged):',', '.join(state),flush=True)
+        if 'ActiveState=active' in state and not any('masked' in v for v in state):
+            return
+    except (OSError,sp.CalledProcessError) as e:
+        print('Could not inspect certbot.timer:',e,flush=True)
+    print('WARNING: Verify that your existing renewal job covers both certificates and reloads nginx.',flush=True)
 
 def deploy(n,port,data,custom):
     host=n+'.dawnbringer.net'
@@ -230,11 +236,17 @@ def main():
         d.mkdir(exist_ok=True)
         d.chmod(0o755)
     failed=[]
+    results=[]
     for n,port in [('jeanie',18181),('tino',18182)]:
-        try: deploy(n,port,data[n],opt.cert_dir)
+        try:
+            deploy(n,port,data[n],opt.cert_dir)
+            results.append(n+': origin and public HTTPS verified')
         except Exception as e:
             print(n,'FAILED:',e,file=sys.stderr,flush=True)
             failed.append(n)
+            results.append(n+': FAILED - '+str(e))
+    print('\nDeployment summary',*results,sep='\n',flush=True)
+    renewal_status()
     if failed: sys.exit('Check above errors for '+', '.join(failed))
 
 if __name__=='__main__': main()
