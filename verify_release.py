@@ -174,6 +174,69 @@ def verify_comparison(fetch=get):
         raise ValueError('Unexpected published comparison or unscoped request')
     print('Verified scoped report comparison and return navigation.')
 
+def verify_amp_access():
+    """Exercise the saved report as a staging AMP reader, without starting a live check."""
+    from urllib.request import Request
+    from urllib.parse import quote
+    url=API+MAP+'&__amp_source_origin='+quote(SITE,safe='')
+    request=Request(url,headers={'Origin':SITE,'Accept':'application/json'})
+    try:
+        response=build_opener(NoRedirect).open(request,timeout=15)
+    except HTTPError as exc:
+        exc.close()
+        raise ValueError(f'HTTP {exc.code} on saved AMP projection') from None
+    with response as reply:
+        headers=reply.headers
+        visible={h.strip().lower() for line in headers.get_all('Access-Control-Expose-Headers',[])
+                 for h in line.split(',')}
+        if (reply.geturl()!=url or reply.status!=200 or headers.get_content_type()!='application/json'
+            or headers.get_all('Access-Control-Allow-Origin')!=[SITE]
+            or headers.get_all('AMP-Access-Control-Allow-Source-Origin')!=[SITE]
+            or 'amp-access-control-allow-source-origin' not in visible):
+            raise ValueError('Saved report did not grant the expected AMP origin')
+        data=reply.read(2_000_001)
+        if len(data)>2_000_000:raise ValueError('Oversized AMP report')
+        try:report=json.loads(data)
+        except (ValueError,RecursionError):raise ValueError('Malformed AMP report') from None
+        rows=report.get('items') if isinstance(report,dict) else None
+        if not (isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict)
+                and not rows[0].get('snapshotUnavailable')
+                and all(isinstance(rows[0].get(k),dict) for k in ('mailPolicy','transport'))):
+            raise ValueError('Saved AMP report missing projections')
+    print('Verified cross-origin staging AMP headers and saved report envelope.')
+
+class Writing(HTMLParser):
+    def __init__(self,body):
+        super().__init__()
+        self.records=[]
+        self.depth=0
+        self.entry=None
+        self.feed(body)
+        self.close()
+
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=='div' and (self.depth or 'recent-writing' in a.get('class','').split()):
+            self.depth+=1
+        if not self.depth:return
+        if tag=='a':
+            self.entry=[a.get('href'),[],[]]
+            self.records.append(self.entry)
+        if self.entry is not None:
+            if tag=='amp-img':self.entry[1].append(a.get('src'))
+            if tag=='time':self.entry[2].append(a.get('datetime'))
+
+    def handle_endtag(self,tag):
+        if tag=='a':self.entry=None
+        if tag=='div' and self.depth:self.depth-=1
+
+def verify_writing(cards,fetch=get):
+    rows=Writing(fetch('/about/')).records
+    expected=[[c['url'],[c['thumb']],[c['published']]] for c in cards[:3]]
+    if len(expected)!=3 or rows!=expected:
+        raise ValueError('Recent writing on About differs from the archive')
+    print('Verified three recent About links, thumbnail versions and publication dates.')
+
 def verify_saved_policies(fetch=get):
     root='/tools/services/?domain=dawnbringer.net&saved='
     data=json.loads(fetch(MAP,API))['items'][0]['mailPolicy']
@@ -389,7 +452,10 @@ if __name__=='__main__':
     parser.add_argument('--pooled',action='store_true',help='use curl to reuse HTTPS connections to staging')
     parser.add_argument('--images',action='store_true',help='also audit up to 200 staging WebP files with curl')
     parser.add_argument('--saved-policies',action='store_true',help='check saved policy explanations alongside --api-source')
+    parser.add_argument('--amp-access',action='store_true',help='check the staging Origin on a separate saved AMP report request')
+    parser.add_argument('--recent-writing',action='store_true',help='check recent About cards against the illustrated archive')
     args=parser.parse_args()
+    if args.recent_writing:args.experience=args.covers=True
     if args.saved_policies:
         if not args.api_source:parser.error('--saved-policies requires --api-source')
         args.saved_details=True
@@ -405,4 +471,6 @@ if __name__=='__main__':
     if args.api_source:verify_api(args.api_source,fetch)
     if args.article_links:verify_article_links(cards,fetch)
     if args.saved_policies:verify_saved_policies(fetch)
+    if args.recent_writing:verify_writing(cards,fetch)
+    if args.amp_access:verify_amp_access()
     if args.images:verify_images(cards)

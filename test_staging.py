@@ -574,6 +574,50 @@ class ArticleLinks(unittest.TestCase):
                 v.verify_article_links(cards,{**docs,path:bad}.__getitem__)
         with self.assertRaises(ValueError):v.verify_article_links(cards[1:],docs.__getitem__)
 
+
+class ProfileAndCrossOrigin(unittest.TestCase):
+    def test_recent_writing(self):
+        import verify_release as v
+        cards=[dict(url=f'/blog/{i}/sample/',thumb=f'/covers/{i}-v1.webp',published='2020-01-01') for i in range(1,5)]
+        def profile(path):
+            self.assertEqual(path,'/about/')
+            return '<a href="/blog/">Archive</a><div class="utilities recent-writing">'+''.join(
+                f'<a href="/blog/{i}/sample/"><amp-img src="/covers/{i}-v1.webp"></amp-img><span><time datetime="2020-01-01">Jan</time>Sample</span></a>'
+                for i in range(1,4))+'</div><a href="/about/">About</a>'
+        v.verify_writing(cards,profile)
+        with self.assertRaises(ValueError):v.verify_writing(cards[::-1],profile)
+        for key in ('url','thumb','published'):
+            with patch.dict(cards[0],{key:'unexpected'}),self.assertRaises(ValueError):v.verify_writing(cards,profile)
+        with self.assertRaises(ValueError):v.verify_writing(cards,lambda _:profile('/about/').replace('recent-writing',''))
+
+    def test_access(self):
+        import verify_release as v
+        from email.message import Message
+        from unittest.mock import MagicMock
+        base=v.API+v.MAP+'&__amp_source_origin=https%3A%2F%2Fnew.dawnbringer.net'
+        for fault in ('ok','wrong-origin','duplicate','missing-source','hidden','text','redirect','missing','oversize','malformed'):
+            with self.subTest(fault=fault),patch.object(v,'build_opener') as build:
+                reply=MagicMock()
+                reply.status=200
+                reply.geturl.return_value=base if fault!='redirect' else v.SITE
+                reply.headers=Message()
+                reply.headers['Content-Type']='application/json; charset=utf-8' if fault!='text' else 'text/plain'
+                reply.headers['Access-Control-Allow-Origin']='*' if fault=='wrong-origin' else v.SITE
+                if fault=='duplicate':reply.headers['Access-Control-Allow-Origin']=v.SITE
+                if fault!='missing-source':reply.headers['AMP-Access-Control-Allow-Source-Origin']=v.SITE
+                if fault!='hidden':reply.headers['Access-Control-Expose-Headers']='X-Test, amp-access-control-allow-source-origin'
+                reply.read.return_value={'malformed':b'invalid','missing':b'{}','oversize':b' '*2000001}.get(
+                    fault,b'{"items":[{"mailPolicy":{},"transport":{}}]}')
+                build.return_value.open.return_value.__enter__.return_value=reply
+                if fault=='ok':v.verify_amp_access()
+                else:
+                    with self.assertRaises(ValueError):v.verify_amp_access()
+                self.assertIs(build.call_args.args[0],v.NoRedirect)
+                req=build.return_value.open.call_args.args[0]
+                self.assertEqual(req.full_url,base)
+                self.assertEqual(req.get_header('Origin'),v.SITE)
+                self.assertEqual(req.get_method(),'GET')
+
 class PolicyDetails(unittest.TestCase):
     def test_scoped_policy_interpretation(self):
         import verify_release as v,json

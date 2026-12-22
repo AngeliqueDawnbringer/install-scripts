@@ -360,3 +360,13 @@ The heartbeat is written after the worker accepts a broker response and validate
 From a trusted checkout verified against the selected successful CI revision, run `sudo /usr/bin/python3 -I monitor.py` on Debian. Look for `Private publisher` and `anonymous HTTP 401`. The monitor checks the staging origin and loopback configuration, one internal data network, no published publisher port, read-only writer and token mounts, and the absence of known publishing mounts on the website and cache. It sends one anonymous GET inside the publisher, discards the response body and checks for a container change. It never uses the publisher token. In watch mode this runs on full checks only.
 
 Hold editorial access on REVIEW or UNKNOWN. Check the separate backup and restore evidence before approving any changes. These checks cover selected Docker settings and an anonymous response. They cannot verify a private gateway, SSH access policy, public DNS or a human review. Keep the editor behind the private SSH session described in [EDITOR.md](EDITOR.md).
+
+### Check the browser-facing release
+
+For the December 22 saved policy release, from a workstation with Python 3 and curl run the following command after verifying the checkout.
+
+```bash
+python3 verify_release.py --pooled --details --saved-details --comparison --article-links --recent-writing --amp-access --saved-policies --api-source 207db55d8c3797ad1df1
+```
+
+Replace the expected fingerprint for later API builds using the reviewed source. The recent writing check compares three dated links and thumbnail versions with the archive. The AMP access check sends one additional read to the fixed saved report with the staging Origin. It rejects redirects, missing or ambiguous origin headers, invalid JSON and unavailable projections. Passing these checks confirms a public response at check time. Verify browser rendering separately with the site's offline AMP suite. No live mail checks or new worker jobs are requested.
