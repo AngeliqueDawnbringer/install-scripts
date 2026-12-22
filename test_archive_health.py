@@ -5,6 +5,30 @@ from unittest.mock import patch, Mock
 import archive_health as h
 
 class ArchiveHealth(unittest.TestCase):
+    @patch.object(h,'run')
+    def test_only_exact_deployment_markers_are_visible(self,run):
+        import json
+        rev='b'*40
+        def event(message,stamp='1767225600000000'):
+            return json.dumps(dict(MESSAGE=message,__REALTIME_TIMESTAMP=stamp))
+        run.return_value='\n'.join([
+            event('Building staging website '+rev),event('Restoring prior website '+rev),
+            event('Staging checks passed '+rev),event('Staging checks passed '+rev+' private'),
+            event('Building staging website '+rev,'private'),event('Staging checks passed '+'a'*64),
+            event(['private']),event('private'),json.dumps(['private']),'not JSON'])
+        data=h.deployment_events()
+        self.assertEqual([x['event'] for x in data],['build started','rollback requested','checks passed'])
+        self.assertTrue(all(x['utc']=='2026-01-01T00:00:00Z' and x['revision']==rev for x in data))
+        self.assertNotIn('private',str(data))
+        args=run.call_args.args
+        self.assertIn('_SYSTEMD_UNIT=dawn-dev@site.service',args)
+        self.assertIn('--since=-1h',args)
+        self.assertIn('--lines=32',args)
+        run.return_value=None
+        self.assertIsNone(h.deployment_events())
+        run.return_value=''
+        self.assertEqual(h.deployment_events(),[])
+
     def test_log_labels_only(self):
         raw = ('[php:error] Dawnbringer archive feed failed: PDOException at content.php:95 SECRET\n'
                'Dawnbringer rendering failed: JsonException at index.php:22\n'
@@ -53,7 +77,8 @@ class ArchiveHealth(unittest.TestCase):
 
     @patch.object(h,'container_evidence',return_value={'state':'UNKNOWN'})
     @patch.object(h,'probe')
-    def test_report(self,probe,container):
+    @patch.object(h,'deployment_events',return_value=[])
+    def test_report(self,events,probe,container):
         probe.side_effect=[{'status':200}]*3+[{'status':503}]
         out=io.StringIO()
         with contextlib.redirect_stdout(out):

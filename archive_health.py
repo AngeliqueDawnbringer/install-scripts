@@ -91,10 +91,38 @@ def probe(path):
     result['ms'] = round((time.monotonic()-begin)*1000)
     return result
 
+def deployment_events():
+    """Only return the installed site poller's exact messages, revision IDs and UTC times."""
+    names = {'Building staging website':'build started', 'Restoring prior website':'rollback requested',
+             'Staging checks passed':'checks passed'}
+    pattern = '^('+'|'.join(names)+') ([a-f0-9]{40})$'
+    raw = run('journalctl', '--no-pager', '--since=-1h', '--lines=32', '--output=json',
+              '--output-fields=MESSAGE', '--grep='+pattern, '_SYSTEMD_UNIT=dawn-dev@site.service')
+    if raw is None:
+        return None
+    events = []
+    for line in raw.splitlines()[-32:]:
+        if len(line)>8192:
+            continue
+        try:
+            row = json.loads(line)
+            match = re.fullmatch(pattern, row['MESSAGE'])
+            stamp = row['__REALTIME_TIMESTAMP']
+            if not match or not re.fullmatch('[1-9][0-9]{14,16}', stamp):
+                continue
+            utc = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(stamp)//1000000))
+            events.append(dict(utc=utc, event=names[match[1]], revision=match[2]))
+        except (ValueError, KeyError, TypeError, RecursionError, OSError, OverflowError):
+            continue
+    return sorted(events, key=lambda item:item['utc'])
+
 def report():
     evidence = {role: container_evidence(role) for role in ('website','cache')}
     probes = {label:probe(path) for label,path in ROUTES}
-    print(json.dumps({'containers':evidence,'loopback_probes':probes},indent=2))
+    print(json.dumps({'containers':evidence,'loopback_probes':probes,
+                      'site_deployments':deployment_events()},indent=2))
+    print('Deployment markers cover up to 32 entries in the last hour. Null means the query was unavailable.')
+    print('Build start and checks passed are not exact switch times. A rollback request does not confirm recovery.')
     print('Signals are bounded samples of the last hour (at most 500 lines per container).')
     print('Empty signals do not prove an incident did not occur. A cache miss or bypass does not prove causation.')
     print('This bypasses the host public proxy and does not change any container, timer or database.')
