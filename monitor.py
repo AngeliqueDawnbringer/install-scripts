@@ -191,6 +191,51 @@ SPRINT_END=1798250217
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
 DEV_SHA='320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628'
 
+WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
+ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
+
+def updater_digest(path,mode,owner=0):
+    """Fingerprint a fixed, trusted installer path without running any installer."""
+    import hashlib,stat
+    try:
+        if path.resolve(strict=True)!=path:return None
+        parent=path.parent.stat()
+        if parent.st_uid!=owner or parent.st_mode&0o022:return None
+        info=path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=owner or info.st_nlink!=1
+                or stat.S_IMODE(info.st_mode)!=mode or not 0<info.st_size<=131072):return None
+        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            if os.fstat(f.fileno())!=info:return None
+            raw=f.read(131073)
+            end=os.fstat(f.fileno())
+        if len(raw)!=info.st_size or (end.st_mtime_ns,end.st_ctime_ns)!=(info.st_mtime_ns,info.st_ctime_ns):
+            return None
+        if not os.path.samestat(path.lstat(),info):return None
+        return hashlib.sha256(raw).hexdigest()
+    except (OSError,RuntimeError):return None
+
+def updater_report(role,base=Path('/opt'),owner=0):
+    """A compact file identity report. It never asserts deployment or service health."""
+    if role not in ('server','worker'):raise ValueError('Choose server or worker')
+    checks=[('patch.py',base/'dawn-patch/patch.py',0o700,PATCH_SHA)]
+    if role=='server':
+        checks.append(('dev.py',base/'dawn-dev/dev.py',0o700,DEV_SHA))
+    else:
+        checks.extend([('update.sh',base/'dawn-worker/update.sh',0o755,WORKER_SHA),
+                       ('original backup',base/'dawn-worker/update.sh.before-source-refresh',0o600,ORIGINAL_WORKER_SHA)])
+    print(role,'| installed file SHA-256 |',dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
+    matched=True
+    for name,path,mode,expected in checks:
+        value=updater_digest(path,mode,owner)
+        state='MATCH' if value==expected else ('DIFFERENT' if value else 'UNKNOWN')
+        if name=='update.sh' and value==ORIGINAL_WORKER_SHA:state='ORIGINAL'
+        print(name,state)
+        if value:print(value)
+        if state!='MATCH':matched=False
+    print('File evidence only. Check timers, rollback and running images separately.')
+    return matched
+
+
 def patch_version(path=Path('/opt/dawn-patch/patch.py')):
     import hashlib
     try:
@@ -642,7 +687,7 @@ def options(args):
         role=flag.removeprefix('--expect-')
         if (role not in MARKERS or flag!='--expect-'+role or role in expected or not args or
                 not re.fullmatch(REVISION_FORMAT[role],args[0])):
-            raise SystemExit('Use [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
+            raise SystemExit('Use --updaters server|worker or [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
         expected[role]=args.pop(0)
     return watch,expected
 
@@ -722,6 +767,8 @@ if __name__=='__main__':
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root' if os.geteuid()==0 else '/nonexistent',
                       LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
+    if len(sys.argv)==3 and sys.argv[1]=='--updaters' and sys.argv[2] in ('server','worker'):
+        sys.exit(0 if updater_report(sys.argv[2]) else 2)
     watch,expected=options(sys.argv[1:])
     try:
         next_check=0
