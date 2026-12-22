@@ -168,6 +168,32 @@ class Review(unittest.TestCase):
         self.req(form(preview,'approve'),q)
         self.assertEqual(self.writes,[{'expected':2,'data':dict(row(1)['data'],toc=[])}])
 
+    def test_verify_accepted_write(self):
+        for fault in ('changed','media','version','withdrawn','timeout','encoded'):
+            with self.subTest(fault=fault):
+                self.current=row()
+                self.writes=[]
+                preview=self.req(form(self.req(),'preview','Approved'))
+                def adapter(path,data=None):
+                    result=self.backend(path,data)
+                    if data is None and self.writes:
+                        if fault=='changed':result['data']['summary']='different'
+                        if fault=='media':result['data']['cover_version']=3
+                        if fault=='version':result['version']+=1
+                        if fault=='withdrawn':result['live']=False
+                        if fault=='timeout':raise TimeoutError()
+                        if fault=='encoded':result['data']['toc']='[]'
+                    return result
+                with patch.object(self.app,'backend',side_effect=adapter):
+                    screen=self.req(form(preview,'approve','Approved'),code=200 if fault=='encoded' else 502)
+                self.assertEqual(len(self.writes),1)
+                self.assertEqual(self.reads[-1],'articles/1113')
+                if fault=='encoded':self.assertIn('verified against the publisher',screen)
+                else:
+                    self.assertIn('Do not resubmit',screen)
+                    self.assertNotIn('published</h2>',screen)
+                    self.assertNotIn('different',screen)
+
     def test_conflict(self):
         preview=self.req(form(self.req(),'preview'))
         self.media=5

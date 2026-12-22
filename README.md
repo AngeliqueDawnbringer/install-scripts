@@ -67,7 +67,7 @@ Run `python3 test_staging.py` for simulated rollout, rollback and expiry checks.
 
 ## Local deployment evidence
 
-Run verified `python3 -I monitor.py --watch` with sudo on either machine. This reads local Docker and systemd state every 15 seconds. It prints no container environment, application logs, keys or tokens. Recorded release, image ID, start time and health are distinct. A missing health check is not a passing check. Press Ctrl+C to exit. Nothing is installed by this monitor.
+Run verified `python3 -I monitor.py --watch` with sudo on either machine. This reads local Docker and systemd state every 15 seconds. It prints no container environment, application logs, keys or tokens. Recorded release, image ID, start time and health are distinct. A missing health check is not a passing check. The full check also compares 12 selected public PHP and template files in the running staging website container with the Git blobs at the recorded revision. A match covers those files only. A changed container or missing file yields UNKNOWN. Press Ctrl+C to exit. Nothing is installed by this monitor.
 
 ## Publishing assistant
 
@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo 'a2a226f8fcb52f80e26c0a241e242f7108da4b66fa1b4f58686f4b48ec8b9e10  monitor.py' | sha256sum -c -
+  echo '38f713018f96fc0568ffea4ede20df85bde60c3dd2000acb404d7ddf0dbb5849  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -262,7 +262,7 @@ Use the Debian staging host and a reviewer account. The commands below use the t
 (
   set -eu
   sha256sum -c - <<'SUMS'
-4f66da99dfedee1bb6e8d15ff33b1d3f9b523548500dc27d6bf4d44f4d09588e  editor.py
+05b49734d7c0e061b79f3288467a523418c8266e27f15607c42fc149ba072c04  editor.py
 f9c8190d94801ac13a1596ae7f7d1434b0113122f1405ed1290adad209437d70  drafts.py
 SUMS
   sudo /usr/bin/python3 -I editor.py 1108 --dot

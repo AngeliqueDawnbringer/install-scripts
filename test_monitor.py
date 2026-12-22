@@ -239,3 +239,28 @@ class RuntimeEvidence(unittest.TestCase):
                  patch.object(m.Path,'exists',return_value=False),contextlib.redirect_stdout(io.StringIO()):
                 m.report()
                 check.assert_called_once_with('api',{image} if ready else set())
+
+class WebsiteCode(unittest.TestCase):
+    def test_selected_files(self):
+        import hashlib
+        rev='1'*40
+        cid='2'*64
+        names=['/srv/web/'+path for path in m.WEB_FILES]
+        rows='\n'.join(hashlib.sha256(path.encode()).hexdigest()+'  '+name for path,name in zip(m.WEB_FILES,names))
+        def blob(args,**kw):
+            self.assertIn('--no-replace-objects',args)
+            self.assertTrue(args[-1].startswith(rev+':'))
+            return args[-1].split(':')[1].encode()
+        with patch.object(m,'read',return_value=rev),patch.object(m,'command') as run,patch.object(m.sp,'check_output',side_effect=blob) as git:
+            run.side_effect=[cid,rows,cid]
+            self.assertIn('selected files match',m.website_source())
+            self.assertEqual(run.call_args_list[1].args,('docker','exec',cid,'/usr/bin/sha256sum',*names))
+            self.assertEqual(git.call_count,len(names))
+            run.side_effect=[cid,'0'*64+rows[64:],cid]
+            self.assertEqual(m.website_source(),'MISMATCH '+rev[:12]+' public/index.php')
+            for seq in ([cid,rows,'3'*64],[cid+'\n'+cid],[cid,'private'],[cid,rows.replace(names[0],'private')]):
+                run.side_effect=seq
+                self.assertTrue(m.website_source().startswith('UNKNOWN'))
+            git.side_effect=OSError()
+            run.side_effect=[cid,rows]
+            self.assertIn('UNKNOWN',m.website_source())

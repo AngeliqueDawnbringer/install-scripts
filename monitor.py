@@ -273,6 +273,38 @@ def mx_status(base=Path('/opt/dawn-dev'),now=None):
     if valid(done):return 'completion recorded' if done==until else 'previous completion recorded'
     return 'no readable request or completion marker'
 
+# Files copied by the website stage. Exclude private publisher files and data.
+WEB_ROOT='/opt/dawn-web/fd453edee6ad92dc6bfdaf00a56f3894842a5a5b'
+WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php',
+           'views/header.php','views/footer.php','views/home.php','views/about.php',
+           'views/published.php','views/observation-map.php','views/saved-record.php',
+           'views/styles/tools.php')
+
+def website_source():
+    import hashlib
+    marker='/opt/dawn-web/staging-active'
+    rev=read(marker)
+    if not re.fullmatch('[a-f0-9]{40}',rev):return 'UNKNOWN staging revision'
+    query=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-web',
+           '--filter','label=com.docker.compose.service=website')
+    cid=command(*query)
+    if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN expected one running website'
+    names=['/srv/web/'+p for p in WEB_FILES]
+    rows=command('docker','exec',cid,'/usr/bin/sha256sum',*names).splitlines()
+    if len(rows)!=len(names):return 'UNKNOWN website files'
+    changed=[]
+    for path,name,row in zip(WEB_FILES,names,rows):
+        if not re.fullmatch('[a-f0-9]{64}  '+re.escape(name),row):return 'UNKNOWN website checksum'
+        try:
+            blob=sp.check_output(['git','-C',WEB_ROOT,'--no-replace-objects','cat-file','blob',rev+':'+path],
+                                 stderr=sp.DEVNULL,timeout=5)
+        except (OSError,sp.SubprocessError):return 'UNKNOWN recorded website files'
+        if hashlib.sha256(blob).hexdigest()!=row[:64]:changed.append(path)
+    if read(marker)!=rev or command(*query)!=cid:return 'UNKNOWN website changed during inspection'
+    if changed:return 'MISMATCH '+rev[:12]+' '+', '.join(changed)
+    return str(len(names))+' selected files match '+rev[:12]+' in website '+cid[:12]
+
+
 def api_source():
     import hashlib
     try:
@@ -331,6 +363,7 @@ def report(full=True):
             else:
                 for kind,images in running.items():
                     print(kind,'last tested candidate',runtime_check(kind,images))
+    if full and 'site' in detected:print('Website source',website_source())
     if 'api' in detected:
         print('MX migration',mx_status())
         print('SPF and DMARC migration',policy_status())

@@ -224,7 +224,17 @@ class Portal:
         need(self.backend('media/'+key)['version']==data['cover_version'],'409 Conflict','Cover changed. Review the media separately.')
         result=self.backend(self.path,payload)
         need(result=={'id':self.article,'version':version+1,'live':True},'502 Bad Gateway','Check history before retrying.')
-        return head+f'<section><h2>Edition {version+1} published</h2><a href="/?version={version+1}">Check published edition {version+1}</a></section>'
+        # Only read after the one approved PUT. Never repeat an uncertain write.
+        try:
+            stored=self.get(0)
+            actual=stored['data'].copy()
+            if isinstance(actual.get('toc'),str):actual['toc']=json.loads(actual['toc'])
+            confirmed=stored['version']==version+1 and actual==data
+        except (Rejected,ValueError,TypeError,KeyError,AttributeError,OSError,http.client.HTTPException):
+            confirmed=False
+        need(confirmed,'502 Bad Gateway',
+             f'The publisher accepted edition {version+1}, but the current article could not be verified. Inspect history before making any further changes. Do not resubmit.')
+        return head+f'<section><h2>Edition {version+1} published</h2><p>The saved article was verified against the publisher.</p><a href="/?version={version+1}">Check published edition {version+1}</a></section>'
 
     def __call__(self,env,start):
         status='200 OK'
