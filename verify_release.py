@@ -163,7 +163,7 @@ def verify_tools(fetch):
 
 # Only fixed HTML paths, never follow document links or load their AMP data sources.
 REPORTS={
-    'tlsa':'No published TLSA assessment',
+    'tlsa':'Saved TLSA observation',
     'traceroute':'No published route',
     'reputation':'No published provider results',
 }
@@ -187,6 +187,10 @@ def verify_reports(fetch=get):
                     raise ValueError('Missing saved sender detail link')
             if not all(token in page for token in ('{{#mailPolicy}}','{{#snapshotUnavailable}}','{{#stale}}')):
                 raise ValueError('Missing sender evidence states')
+        if name=='tlsa' and not all(token in page for token in (
+                '{{#assessments}}','{{#tlsa}}','data-result="{{result}}"',
+                'Certificate association and chain validation have not been performed.')):
+            raise ValueError('Missing saved TLSA assessment states')
         if (report.sources!=[expected] or
                 '<h3>'+REPORTS[name]+'</h3>' not in page or
                 '<h1>dawnbringer.net</h1>' not in page or 'northlight.example' in page or
