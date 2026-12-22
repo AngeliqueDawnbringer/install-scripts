@@ -9,11 +9,11 @@ import patch as p
 def exercise(k,root):
     # All fixtures contain public dummy files. No live mounts or applications.
     cfg=root/'compose.yaml'
-    (root/'cache.conf').write_text('pid /tmp/test.pid; events {} http { server { listen 8080; } }')
+    (root/'cache.conf').write_text('pid /tmp/test.pid; events {} http { client_body_temp_path /tmp/body; proxy_temp_path /tmp/proxy; fastcgi_temp_path /tmp/fcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi; server { listen 8080; } }')
     stub={
       'cache':'',
       'website':"""RUN mkdir -p /srv/web/public && touch /srv/web/public/index.php && printf 'ServerRoot /etc/apache2\\nServerName localhost\\nLoadModule mpm_prefork_module /usr/lib/apache2/modules/mod_mpm_prefork.so\\nErrorLog /dev/stderr\\n' >/etc/dawn.conf""",
-      'api':"""RUN mkdir /app && touch /app/observe.py && echo 'application=lambda: True' >/app/basic.py && echo 'worker_api=lambda: True' >/app/broker.py && echo 'import psycopg' >/app/pgstore.py""",
+      'api':"""RUN apt-get update && apt-get install -y --no-install-recommends python3 && mkdir /app && touch /app/observe.py && echo 'application=lambda: True' >/app/basic.py && echo 'worker_api=lambda: True' >/app/broker.py && echo 'import psycopg' >/app/pgstore.py""",
       'mail':"""RUN mkdir /app && touch /app/observe.py && printf 'def run(): pass\\nif __name__=="__main__":\\n import pathlib,time\\n while True:\\n  pathlib.Path("/tmp/heartbeat").touch()\\n  time.sleep(1)\\n' >/app/client.py
 WORKDIR /app
 USER 65532:65532

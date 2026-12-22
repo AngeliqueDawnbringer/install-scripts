@@ -72,3 +72,38 @@ Run verified `python3 -I monitor.py --watch` with sudo on either machine. This r
 ## Publishing assistant
 
 The intended approval portal is publish.dawnbringer.net. The draft assistant is an offline component only. Feed the JSON from the existing private publisher's GET for one live article to `python3 -I drafts.py` via standard input. It proposes an extractive summary when one is missing and marks illustration or layout review tasks. Keep the output private. It contains editorial suggestions and a revision fingerprint, never an executable publication request. It cannot publish, withdraw or connect to a database. The review portal still needs to authenticate reviewers, compare the current source revision and fingerprint, and submit approved edits through the private publisher with optimistic concurrency checks. Keep the publisher token and all write routes off the public site.
+
+## Daily Dawn application image refresh
+
+Use patch.py from this repository on the managed installation only. The site.py development timer cannot install host services. This separate timer does not fetch application source or extend development mode. It rebuilds from the existing PHP 8.4 Apache Bookworm, nginx 1.28 Alpine, Debian Trixie and Python 3.12 slim image lines. It refreshes container OS packages as well as security fixes. Upstream updates must exist on those lines. A distribution series change, runtime series change or runtime downgrade stops the rollout.
+
+Download into a private directory on each host and verify the checksum against the reviewed commit before invoking sudo.
+
+```bash
+curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/patch.py
+echo '2fb36110b3b2493b5c13e58059ed7baa23a70a72b4fedcf41090c11435df7f74  patch.py' | sha256sum -c -
+```
+
+Only after a successful checksum use one of the following commands.
+
+- Debian with staging and API uses `sudo /usr/bin/python3 -I patch.py install server`.
+- Ubuntu with an enrolled worker uses `sudo /usr/bin/python3 -I patch.py install worker`.
+
+Installation checks current health and capacity, builds and tests candidates without switching the running applications, and only then enables dawn-patch@server.timer or dawn-patch@worker.timer. The daily trigger is 06:20 UTC plus up to 15 minutes. A missed trigger can catch up at startup. Use check instead of install for build-only validation. Both modes create local Docker build artifacts. Allow at least 4 GiB and 10% free on the Docker filesystem. The default local Docker builder, Compose and rootful Docker are required. No package or Docker Engine installation is performed.
+
+The server covers website, publisher, cache, public, broker and observer. The worker covers mail. Identity issuance, intake, review, notification, PostgreSQL, legacy sites and host nginx remain outside this timer. Existing worker maintenance remains separate. Live services are recreated individually using Compose without dependencies. Allow short interruptions. This is not a blue-green switch.
+
+With ROLE set to server or worker, use the installed copy.
+
+```bash
+sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status "$ROLE"
+sudo journalctl -u "dawn-patch@$ROLE.service" -n 60 --no-pager
+sudo systemctl start "dawn-patch@$ROLE.service"
+sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py disable "$ROLE"
+```
+
+The commands show status, show logs, request an immediate update and disable future checks respectively. Choose just the operation you need. Status includes available backup save and isolated verification unit results, not proof of off-host retention. Compare timestamps with the six-hour backup and weekly verification schedule. No live database restore is performed.
+
+The installer compares application file hashes, package inventories and runtime versions, checks candidates without credentials or network, then verifies image IDs and health again after switching. The cache uses a dedicated tag to avoid retagging shared nginx images. Fixed source, runtime, tested and previous tags are reused. Build cache and untagged layers still consume disk. No Docker-wide pruning is performed.
+
+On failure the updater attempts to restore the prior group. Inspect /opt/dawn-patch/*.pending and service logs if rollback fails. The next run attempts recovery before another switch, holding if another deployment replaced the affected images. Do not remove pending records or previous images during recovery. Investigate lock contention and free space before retrying. Keep all backup, certificate and credential management procedures intact.

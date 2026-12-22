@@ -223,6 +223,12 @@ def recover(group,cfg,journal):
     plan=json.loads(journal.read_text())
     require(plan['config']==str(cfg) and set(plan['old'])==set(GROUPS[group]),'Release changed, review interrupted patch')
     require(set(plan['changed'])<=set(GROUPS[group]),'Invalid patch record')
+    # Never overwrite a newer development release after an interrupted switch.
+    for service in plan['changed']:
+        cid=dc(group,cfg,'ps','--all','-q',service)
+        if cid:
+            found=docker('inspect','--format','{{.Image}}',cid)
+            require(found in (plan['old'][service],plan['new'][service]),'Recovery held after another deployment')
     print('Restoring previous images',group,flush=True)
     apply(group,cfg,plan['old'],plan['changed'])
     journal.unlink()
@@ -279,12 +285,34 @@ ExecStart=/usr/bin/python3 -I /opt/dawn-patch/patch.py run %i
 TIMER="""[Unit]
 Description=Daily Dawn %i container runtime check
 [Timer]
-OnCalendar=*-*-* 04:45:00 UTC
+OnCalendar=*-*-* 06:20:00 UTC
 RandomizedDelaySec=15min
 Persistent=yes
 [Install]
 WantedBy=timers.target
 """
+
+def status(role):
+    print('Engine',docker('version','--format','{{.Server.Version}}'),'Compose',docker('compose','version','--short'))
+    units=['dawn-patch@'+role+'.timer','dawn-patch@'+role+'.service']
+    if role=='server':
+        units.extend('dawn-'+k+'-'+task+'.service' for k in ('web','api') for task in ('save','verify'))
+    for unit in units:
+        try:
+            print(unit,cmd('systemctl','show',unit,'-p','LoadState,ActiveState,Result,ExecMainExitTimestamp,NextElapseUSecRealtime'))
+        except sp.CalledProcessError:
+            print(unit,'no evidence available')
+    disk=shutil.disk_usage(docker('info','--format','{{.DockerRootDir}}'))
+    print('Docker free GiB',round(disk.free/2**30,1))
+    for group in (['web','api'] if role=='server' else ['worker']):
+        for suffix in ('last','pending'):
+            path=ROOT/(group+'.'+suffix)
+            if path.exists():
+                data=json.loads(path.read_text())
+                print(group,suffix,data['time'],data['changed'])
+        print(group,current(group,config(group)))
+        health(group,config(group))
+        print(group,'health passed')
 
 def main(action,role):
     require(os.geteuid()==0,'Run as root')
@@ -292,6 +320,7 @@ def main(action,role):
     os.environ.clear()
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',
                       LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock',COMPOSE_DISABLE_ENV_FILE='1')
+    if action=='status':return status(role)
     ROOT.mkdir(mode=0o700,exist_ok=True)
     require(ROOT.resolve()==ROOT and ROOT.stat().st_uid==0 and not ROOT.stat().st_mode&0o077,'Private patch directory required')
     timer='dawn-patch@'+role+'.timer'
@@ -315,7 +344,7 @@ def main(action,role):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['check','install','run','disable'])
+    parser.add_argument('action',choices=['check','install','run','disable','status'])
     parser.add_argument('role',choices=['server','worker'])
     args=parser.parse_args()
     def halt(*_):raise SystemExit(1)

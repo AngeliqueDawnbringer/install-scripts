@@ -17,7 +17,7 @@ class Patches(unittest.TestCase):
         self.cfg.touch()
         self.old=dict.fromkeys(p.GROUPS['web'],A)
         self.new=dict.fromkeys(self.old,B)
-        for key,value in dict(ROOT=self.root,current=Mock(return_value=self.old),health=Mock(),docker=Mock(return_value='/'),
+        for key,value in dict(ROOT=self.root,dc=Mock(return_value=''),current=Mock(return_value=self.old),health=Mock(),docker=Mock(return_value='/'),
                               build=Mock(return_value=B),apply=Mock()).items():
             pair=patch.object(p,key,value)
             pair.start()
@@ -51,6 +51,14 @@ class Patches(unittest.TestCase):
         p.patch('web',self.cfg,True)
         self.assertEqual(p.apply.call_args.args[2],self.old)
         self.assertFalse((self.root/'web.pending').exists())
+
+    def test_newer_release_blocks_recovery(self):
+        p.apply.side_effect=RuntimeError('candidate unhealthy')
+        p.dc.return_value='active'
+        p.docker.side_effect=lambda *a: '/' if a[0]=='info' else 'sha256:'+'3'*64
+        with self.assertRaisesRegex(RuntimeError,'another deployment'):p.patch('web',self.cfg,True)
+        self.assertEqual(p.apply.call_count,1)
+        self.assertTrue((self.root/'web.pending').exists())
 
     def test_success(self):
         p.patch('web',self.cfg,True)
