@@ -497,4 +497,6 @@ python3 verify_release.py --pooled --feed-retry --details --result-states --save
 
 API revision `ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b` has public source ID `d779b745e61754142a61`. The transport helper recognises this exact tested pair and the earlier reviewed pairs; it still rejects crossed, shortened or unknown revision/source combinations.
 
+The compatible negative-cache release `ca553e0fe0b44f273da9d26fc6b69834a50ccdedb9622d83946a1f9a9b8250f4` has source ID `628065fd896112d94ac6`, derived from the exact four source files in the tested commit. Use this pair only after the staging release is independently verified. The optional storage helper still requires its isolated rehearsal and unchanged development deadline; this compatibility update does not activate storage.
+
 For host evidence, use the verified checkout and the full separately approved site and API revisions with the read-only monitor. Compare the worker to its own release. A successful public check does not confirm the broker, the worker image or a private review gateway. Retain the latest healthy images and their rollback records. At the original cutoff on 26 December 2026 at 02:56:57 Stockholm time, stop promotions. After the next polling cycle confirm temporary timers stopped and both daily image timers remain enabled. Do not restart development mode.
