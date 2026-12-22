@@ -871,3 +871,40 @@ class ImageAudit(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v.verify_images([dict(cover=f'/covers/{i}-v1.webp',thumb=f'/covers/{i}-v1.webp') for i in range(1,202)])
             run.assert_not_called()
+
+class FpmSwitch(unittest.TestCase):
+    def test_switch_and_restore(self):
+        for fail in (True,False):
+            with self.subTest(fail=fail),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                baseline=g['REV']
+                (root/baseline).mkdir()
+                for name in ('.managed','ready','.initialized','deploy'):
+                    (root/name).touch()
+                marker=root/'website-revision'
+                marker.write_text(baseline)
+                deadline=root/'until'
+                deadline.write_text('12345')
+                def read(*args):
+                    if 'port' in args:return '127.0.0.1:18081'
+                    if 'ps' in args:return 'a'*12
+                    if 'curl' in args:return '401'
+                    return 'sha256:'+'1'*64
+                checks=Mock(side_effect=[None,RuntimeError('bad response'),None] if fail else [None,None])
+                calls=Mock()
+                with patch.dict(g,BASE=root,STATE=root,DEV=root,KEY=root/'deploy',SRC=root/baseline,
+                       PATCH_PATH=root/'patch.py',development_space=Mock(),checkout=Mock(),
+                       website_preflight=Mock(),run=calls,read=read,check=checks,
+                       open=lambda name,mode:(root/Path(name).name).open(mode)),patch.dict(os.environ,{}):
+                    if fail:
+                        with self.assertRaisesRegex(RuntimeError,'bad response'):g['switch_fpm']()
+                    else:g['switch_fpm']()
+                    self.assertEqual(marker.read_text().strip(),baseline if fail else g['FPM_REV'])
+                    self.assertEqual(deadline.read_text(),'12345')
+                    self.assertEqual((root/'staging-active').exists(),not fail)
+                    starts=[c for c in calls.call_args_list if 'up' in c.args]
+                    self.assertEqual(len(starts),2 if fail else 1)
+                    for c in starts:
+                        self.assertIn('--no-deps',c.args)
+                        self.assertNotIn('db-web',c.args)
+                        self.assertIn('--wait',c.args)

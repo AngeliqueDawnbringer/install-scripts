@@ -188,7 +188,7 @@ def timer_state(name,expected):
 
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
-PATCH_SHA='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
+PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
 
 def patch_version(path=Path('/opt/dawn-patch/patch.py')):
     import hashlib
