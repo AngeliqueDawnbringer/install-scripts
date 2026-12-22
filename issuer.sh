@@ -18,10 +18,12 @@ tmp=$(mktemp -d "$base/.fleet.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -F /dev/null -i $base/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$base/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10"
-git init -q "$tmp/git"
-git -C "$tmp/git" fetch --quiet --depth=1 --no-tags git@github.com:AngeliqueDawnbringer/dawnbringer-api.git refs/heads/deploy/fleet-ca-20261222
+# Let clone negotiate the remote object format before creating the local repository.
+git clone --quiet --depth=1 --no-tags --no-checkout --single-branch \
+    --branch deploy/fleet-ca-20261222 \
+    git@github.com:AngeliqueDawnbringer/dawnbringer-api.git "$tmp/git"
 rev=c742239302a7685ce9abab7a0f3f8eca1b9593ac8d60ab131453e61535aa4e42
-[[ $(git -C "$tmp/git" rev-parse FETCH_HEAD) == "$rev" ]] || die 'Unexpected fleet CA revision'
+[[ $(git -C "$tmp/git" rev-parse HEAD) == "$rev" ]] || die 'Unexpected fleet CA revision'
 mkdir "$tmp/public"
 cd "$tmp/public"
 files=(root.pem issuer.pem root.crl)
