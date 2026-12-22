@@ -57,7 +57,7 @@ After the first installation, run `sudo /usr/bin/python3 -I site.py` from the ve
 
 ## Temporary development mode
 
-Verify site.py against SHA256SUMS. On the existing managed Debian website and API host run `sudo /usr/bin/python3 -I site.py --dev server`. On the Ubuntu worker use `sudo /usr/bin/python3 -I site.py --dev worker`. Each host starts its own 96-hour window with immediate checks and two minutes between completed polls. Repeat the command to renew. Use `sudo /usr/bin/python3 -I /opt/dawn-dev/dev.py --stop` locally to end it early. Existing deployments can finish. At expiry no new development deployments start. The next tick disables the temporary timers. Worker maintenance and its ordinary hourly updates continue.
+Verify site.py against SHA256SUMS. On the existing managed Debian website and API host run `sudo /usr/bin/python3 -I site.py --dev server`. On the Ubuntu worker use `sudo /usr/bin/python3 -I site.py --dev worker`. Each host starts its own 96-hour window with immediate checks and two minutes between completed polls. Do not rerun these commands during an existing window. Use `sudo /usr/bin/python3 -I /opt/dawn-dev/dev.py --stop` locally to end it early. Existing deployments can finish. At expiry no new development deployments start. The next tick disables the temporary timers. Worker maintenance and its ordinary hourly updates continue.
 
 Promote tested commits by fast-forwarding the private staging branch in each repository after checks succeed. The host trusts that branch and does not query Actions. Promote compatible API changes before consumers. Check logs using `sudo journalctl -u 'dawn-dev@*' -n 50 --no-pager` and the existing dawn-worker-update.service on the worker.
 
@@ -80,8 +80,8 @@ Use patch.py from this repository on the managed installation only. The site.py 
 Download into a private directory on each host and verify the checksum against the reviewed commit before invoking sudo.
 
 ```bash
-curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/2f737cf55b6790cc5e43523f9eafbf6a54e44e5db9357331eb3daa79b07d4d8c/patch.py
-echo 'e7ab719f9f0de23e4d633b544404cd0aee94cacef1c072ac447f42ccbd4bb3e1  patch.py' | sha256sum -c -
+curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/patch.py
+echo '3b4ebb6bda8aa4fa7a9077fc7bf15b074417a99a8c339d5adfb7e619556f6cbb  patch.py' | sha256sum -c -
 ```
 
 Only after a successful checksum use one of the following commands.
@@ -108,6 +108,28 @@ The installer compares application file hashes, package inventories and runtime 
 
 On failure the updater attempts to restore the prior group. Inspect /opt/dawn-patch/*.pending and service logs if rollback fails. The next run attempts recovery before another switch, holding if another deployment replaced the affected images. Do not remove pending records or previous images during recovery. Investigate lock contention and free space before retrying. Keep all backup, certificate and credential management procedures intact.
 
+## Refresh an existing server without resetting the deadline
+
+Use only on the Debian server during an active development window. Check the monitoring report first. Resolve any pending patch recovery before continuing. Install the matching patch.py above first if the independent timer is present. The site updater checks the installed patcher for compatibility. Neither command changes the worker updater.
+
+In a new private directory run this block once. It checks the downloaded file and the previous updater version before atomically replacing only the polling executable. The two deadline checks must print the same value.
+
+```bash
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
+  echo '282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a  site.py' | sha256sum -c -
+  sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
+  sudo /usr/bin/python3 -I site.py --refresh-server
+  sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
+  sudo sha256sum /opt/dawn-dev/dev.py
+)
+```
+
+Future application deployments alternate dev-blue and dev-green API tags and check image IDs on switch and rollback. This bounds new development tags. Services still restart individually. Existing SHA tags, stopped containers and Docker build cache remain untouched. Low disk space holds the next switch. A pending patch recovery blocks development for that group. Recheck service status and running images after the next change. The public status feed includes source_id, the first 20 hex characters of SHA-256 over the concatenated binary SHA-256 digests of basic.py, broker.py, observe.py and pgstore.py in that order. Compare that with the tested sources. It identifies public API code independently of the recorded Git revision and Docker image ID.
+
 ## Host checks and development handover
 
 Use a private working directory on each host. The following monitor is read-only. It runs once unless you add `--watch`. Validate the checksum before running with sudo.
@@ -118,7 +140,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '6c8ddcbc9568c7f71ba97e0cf6ebc63996ac7f8169c8e8409133db3ac09c9bb8  monitor.py' | sha256sum -c -
+  echo '33d086e9b3ab9f8338feb15e2193476bf2df812b42f488e78b26100b299a1896  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -126,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
 Record a snapshot before and after the development deadline on both machines. Watch mode refreshes release and container state every 15 seconds and the more expensive readiness checks every 15 minutes. Unavailable evidence is marked UNKNOWN. Keep the report private.
 
 - Compare the staging SHA, recorded release and running image IDs independently. Inspect failed service results, held releases, patch journals and the most recent successful health checks. Use the role-specific patch status command above if installed.
-- Check free space on the Docker and backup filesystems. Review the API inventory above five revision tags. This is a warning threshold. The temporary updater leaves revision tags. Keep all active, stopped-container, pending, recovery and known-good images. The monitor never deletes images or build cache. Do not globally prune the shared host.
+- Check free space on the Docker and backup filesystems. Review the API inventory above five revision tags. This is a warning threshold. Older development updaters leave revision tags. The current version alternates two API tags. Keep all active, stopped-container, pending, recovery and known-good images. The monitor never deletes images or build cache. Do not globally prune the shared host.
 - The monitor looks for standard local Restic snapshots tagged by role, plus the corresponding isolated restore success message from the verification service. Eight hours for snapshots and eight days for restore checks allow for the six-hour and weekly schedules. Confirm the latest unit results too. Custom repositories require independent evidence. Missing logs, local-only snapshots or a recent save alone cannot establish recoverability. Verify off-host custody separately. Never test a restore against a running database.
 - Check default certificate files and investigate expiry warnings under 14 days. Confirm custom certificate paths and what TLS actually serves separately. No DNS or certificate changes are made.
 - Confirm the temporary timers stop after their next expired tick. Verify worker update and enrollment services, existing maintenance and the independent patch timers. Record any unverified hosts, failed updates, outstanding recovery and the last working revisions before handing over. Do not rerun development installation to check status.

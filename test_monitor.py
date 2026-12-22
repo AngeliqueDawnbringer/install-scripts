@@ -39,10 +39,11 @@ class Evidence(unittest.TestCase):
     @patch('monitor.command')
     def test_retention(self,run):
         lines=['dawn-api-local:'+str(i)*64+' sha256:'+str(i)*64 for i in range(6)]
-        lines+=['dawn-mail-worker-previous:latest sha256:'+'1'*64,'unrelated:private sha256:'+'a'*64]
+        lines+=['dawn-api-local:dev-green sha256:'+'5'*64,'dawn-mail-worker-previous:latest sha256:'+'1'*64,'unrelated:private sha256:'+'a'*64]
         run.return_value='\n'.join(lines)
         output=io.StringIO()
         with contextlib.redirect_stdout(output):m.retention()
+        self.assertIn('dev-green '+'5'*12,output.getvalue())
         self.assertIn('6 REVIEW',output.getvalue())
         self.assertIn('dawn-mail-worker-previous:latest',output.getvalue())
         self.assertNotIn('private',output.getvalue())

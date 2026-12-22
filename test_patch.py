@@ -75,6 +75,24 @@ class Patches(unittest.TestCase):
         with self.assertRaises(RuntimeError):p.patch('web',self.cfg,True)
         p.build.assert_not_called()
 
+    def test_disk_drops_during_build(self):
+        plenty=self.disk.return_value
+        low=Mock(total=20*1024**3,free=2*1024**3)
+        self.disk.side_effect=[plenty,low]
+        with self.assertRaisesRegex(RuntimeError,'Insufficient'):
+            p.patch('web',self.cfg,True)
+        self.assertEqual(p.build.call_count,1)
+        p.apply.assert_not_called()
+        self.assertFalse((self.root/'web.pending').exists())
+
+    def test_disk_drops_before_switch(self):
+        plenty=self.disk.return_value
+        self.disk.side_effect=[plenty]*4+[Mock(total=100*1024**3,free=8*1024**3)]
+        with self.assertRaisesRegex(RuntimeError,'Insufficient'):
+            p.patch('web',self.cfg,True)
+        self.assertEqual(p.build.call_count,3)
+        p.apply.assert_not_called()
+
     def test_runtime_guard(self):
         base=['debian 12','8.4.3','old','files']
         for ix,value in [(0,'debian 13'),(1,'8.5.0'),(1,'8.4.2'),(3,'different')]:

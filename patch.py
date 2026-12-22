@@ -172,7 +172,7 @@ def current(group,cfg):
         actual,ref,running=docker('inspect','--format','{{.Image}} {{.Config.Image}} {{.State.Running}}',cid).split()
         require(re.fullmatch(DIGEST,actual) and running=='true','Container stopped')
         if group=='api':
-            require(re.fullmatch('dawn-api-local:([a-f0-9]{40,64}|patch-current)',ref),'Unmanaged API image')
+            require(re.fullmatch('dawn-api-local:([a-f0-9]{40,64}|patch-current|dev-blue|dev-green)',ref),'Unmanaged API image')
         elif service=='cache':
             require(ref in (BASE['cache'],'dawn-patch-cache:active'),'Unexpected cache image')
             require(docker('port',cid,'8080/tcp')=='127.0.0.1:18081','Unexpected binding')
@@ -240,6 +240,10 @@ def recover(group,cfg,journal):
     apply(group,cfg,plan['old'],plan['changed'])
     journal.unlink()
 
+def capacity():
+    disk=shutil.disk_usage(docker('info','--format','{{.DockerRootDir}}'))
+    require(disk.free>=max(4*1024**3,disk.total//10),'Insufficient Docker disk space')
+
 def patch(group,cfg,activate):
     journal=ROOT/(group+'.pending')
     if journal.exists():
@@ -248,19 +252,21 @@ def patch(group,cfg,activate):
         return
     old=current(group,cfg)
     health(group,cfg)
-    disk=shutil.disk_usage(docker('info','--format','{{.DockerRootDir}}'))
-    require(disk.free>=max(4*1024**3,disk.total//10),'Insufficient Docker disk space')
+    capacity()
     print(group,'running',old,flush=True)
     builds={}
     new={}
     for service,image in old.items():
         k=kind(service)
-        if k not in builds:builds[k]=build(k,image,cfg)
+        if k not in builds:
+            builds[k]=build(k,image,cfg)
+            capacity()
         new[service]=builds[k]
     changed=[s for s in old if old[s]!=new[s]]
     if not changed or not activate:return
     require(current(group,cfg)==old,'Concurrent deployment')
     health(group,cfg)
+    capacity()
     for service in changed:docker('tag',old[service],'dawn-patch-'+kind(service)+':previous')
     record=dict(config=str(cfg),old=old,new=new,changed=changed,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
     write(journal,json.dumps(record).encode())

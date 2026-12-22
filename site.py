@@ -1,5 +1,5 @@
 """Update the existing staging website only. Run as root with python3 -I."""
-import fcntl, json, os, statistics, subprocess as sp, sys, tempfile, time
+import hashlib, re, fcntl, json, os, statistics, subprocess as sp, sys, tempfile, time
 from pathlib import Path
 
 HOST = "new.dawnbringer.net"
@@ -176,6 +176,7 @@ def poll():
         deploy_promoted()
 
 def deploy_promoted():
+    require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
     require(KEY.is_file() and (BASE/".managed").is_file() and (BASE/"ready").is_file()
             and (BASE/"website-revision").read_text().strip()==REV and SRC.is_dir(),"Verify staging baseline")
     checkout()
@@ -201,6 +202,7 @@ def deploy_promoted():
     require(tag in ("dawn-web-website","dawn-web-website:latest"),"Unexpected image")
     old=read("docker","inspect","-f","{{.Image}}",cid)
     candidate="dawn-web-website:candidate"
+    development_space()
     print("Building staging website",target,flush=True)
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         run(*git,"archive","--format=tar","--output="+tmp+"/build.tar",target,
@@ -208,6 +210,7 @@ def deploy_promoted():
         with open(tmp+"/build.tar","rb") as context:
             sp.run(["docker","build","--target","website","-f","stack/Dockerfile","-t",candidate,"-"],
                    stdin=context,check=True)
+    development_space()
     run("docker","tag",old,"dawn-web-website:previous")
     def activate(image):
         run("docker","tag",image,tag)
@@ -250,7 +253,20 @@ def api_poll():
         for fd in (boot,admin): fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         api_release()
 
+def next_slot(names):
+    require(len(set(names))==1,'Mixed API releases. Review prior deployment.')
+    current=names[0]
+    require(re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64}|patch-current|dev-blue|dev-green)',current),
+            'Unmanaged API tag')
+    return 'dev-green' if current=='dev-blue' else 'dev-blue'
+
+def development_space():
+    import shutil
+    disk=shutil.disk_usage(read('docker','info','--format','{{.DockerRootDir}}'))
+    require(disk.free>=max(4*1024**3,disk.total//10),'Insufficient Docker disk space')
+
 def api_release():
+    require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
     src=(API/'current').resolve(strict=True)
     require(src.parent==API/'releases' and (API/'.managed').exists(),'Managed API required')
     os.environ.update(STATE='/var/lib/dawn-api',WEB_GID=Path('/etc/dawn-api/web-gid').read_text().strip(),
@@ -275,12 +291,19 @@ def api_release():
     os.environ['DAWN_REV']=prior
     services=('public','broker','observer')
     old={}
+    digests=set()
     for service in services:
         cid=read(*dc,'ps','-q',service)
-        name=read('docker','inspect','-f','{{.Config.Image}}',cid)
+        name,digest=read('docker','inspect','-f','{{.Config.Image}} {{.Image}}',cid).split()
+        require(re.fullmatch(r'sha256:[a-f0-9]{64}',digest),'Unexpected running image ID')
+        digests.add(digest)
         require(name.startswith('dawn-api-local:'),'Unexpected API image')
         old[service]=name.partition(':')[2]
-    image='dawn-api-local:'+target
+    slot=next_slot(list(old.values()))
+    require(len(digests)==1 and read('docker','image','inspect','-f','{{.Id}}',name) in digests,
+            'API rollback tag does not match the running containers')
+    image='dawn-api-local:'+slot
+    development_space()
     with tempfile.TemporaryDirectory(dir=DEV) as tmp:
         import shutil
         for name in (*API_FILES,'relay.py','worker/enroll.py','enrollment/authority.py','enrollment/server.py',
@@ -293,9 +316,15 @@ def api_release():
         run('docker','build','-t',image,'-f',Path(tmp)/'debian/Dockerfile',tmp)
     run('docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',image,
         'python3','-c','import basic,broker,observe,pgstore; assert callable(basic.application) and callable(broker.worker_api)')
+    development_space()
+    candidate_id=read('docker','image','inspect','-f','{{.Id}}',image)
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}',candidate_id),'Unexpected candidate image ID')
     def up(service,revision):
         os.environ['DAWN_REV']=revision
         run(*dc,'up','-d','--wait','--wait-timeout','100','--no-build','--no-deps','--force-recreate',service)
+        cid=read(*dc,'ps','-q',service)
+        expected=candidate_id if revision==slot else next(iter(digests))
+        require(read('docker','inspect','-f','{{.Image}}',cid)==expected,'Wrong image after switch')
     def health():
         socket=Path('/var/lib/dawn-api/sockets')
         public=['curl','-qfsS','--max-time','10','--unix-socket',socket/'public/http.sock']
@@ -308,7 +337,7 @@ def api_release():
     try:
         for service in services:
             attempted.append(service)
-            up(service,target)
+            up(service,slot)
         health()
         write(marker,target)
     except BaseException:
@@ -319,7 +348,7 @@ def api_release():
         health()
         raise
     failed.unlink(missing_ok=True)
-    print('API checks passed',target)
+    print('API checks passed',target,slot)
 
 def active():
     expiry=DEV/'until'
@@ -386,6 +415,28 @@ WantedBy=timers.target
         run('systemctl','start','--no-block','dawn-dev@'+role+'.service')
     print('Development mode expires',time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(until)))
 
+ORIGINAL_DEV='3602a814e91964c8b8102a689554bf95f1686ac597e9b1737ae4f563caa0cc20'
+PATCH_SHA='3b4ebb6bda8aa4fa7a9077fc7bf15b074417a99a8c339d5adfb7e619556f6cbb'
+PATCH_PATH=Path('/opt/dawn-patch/patch.py')
+
+def refresh_server():
+    # Replace the polling executable only. No timer commands or deadline writes.
+    require(DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o077,
+            'Private development directory required')
+    require(all((DEV/r).is_file() for r in ('api','site')) and not (DEV/'worker').exists(),
+            'Active Debian development installation required')
+    require(active(),'Development window has closed')
+    live=DEV/'dev.py'
+    require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
+    updated=Path(__file__).read_bytes()
+    if live.read_bytes()==updated:return
+    require(hashlib.sha256(live.read_bytes()).hexdigest()==ORIGINAL_DEV,'Unrecognised installed updater')
+    if PATCH_PATH.exists():
+        require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
+    require(active(),'Development window has closed')
+    write(live,updated,0o700)
+    print('Updated server polling code. Development deadline unchanged.')
+
 def dispatch(args):
     require(os.geteuid()==0,'Run with sudo')
     os.umask(0o077)
@@ -393,6 +444,7 @@ def dispatch(args):
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',GIT_TERMINAL_PROMPT='0')
     if not args: return main()
     if args==['--stop']: return stop()
+    if args==['--refresh-server']: return refresh_server()
     if args==['--worker-update']: return worker_update()
     if len(args)==2 and args[0]=='--dev':return install_dev(args[1])
     if len(args)==2 and args[0]=='--tick' and args[1] in ('site','api','worker'):

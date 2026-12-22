@@ -39,13 +39,14 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
         folder=sockets/name
         folder.mkdir(parents=True)
         folder.chmod(0o700)
-        services[name]={'image':'dawn-api-local:patch-current','network_mode':'none','read_only':True,
+        services[name]={'image':'dawn-api-local:${DAWN_REV:?}','network_mode':'none','read_only':True,
             'command':['python3','-B','/test.py',name],'user':f'{os.getuid()}:{os.getgid()}',
             'volumes':[str(folder)+':/socket',str(fixture)+':/test.py:ro']}
     cfg.write_text(json.dumps({'services':services}))
     candidate=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-api:tested')
     assert old!=candidate
-    p.docker('tag',old,'dawn-api-local:patch-current')
+    p.docker('tag',old,'dawn-api-local:dev-blue')
+    os.environ['DAWN_REV']='dev-blue'
     def paths(name):
         assert name=='/var/lib/dawn-api/sockets'
         return sockets
@@ -62,6 +63,7 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
                 raise RuntimeError('Fixture sockets unavailable')
             p.health('api',cfg)
             assert p.current('api',cfg)==prior
+            os.environ['DAWN_REV']='patch-current'
             record=root/'api.pending'
             p.write(record,json.dumps(dict(config=str(cfg),old=prior,new=updated,changed=list(services))).encode())
             p.apply('api',cfg,updated,list(services))

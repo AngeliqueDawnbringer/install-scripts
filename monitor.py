@@ -74,13 +74,17 @@ def retention():
         print('Dawn image inventory UNKNOWN')
         return
     releases=set()
+    slots=set()
     rollback=set()
     for line in listing.splitlines():
+        if re.fullmatch(r'dawn-api-local:dev-(blue|green) sha256:[0-9a-f]{64}',line):
+            slots.add(line.split()[0].split(':')[1]+' '+line.split('sha256:')[1][:12])
         if re.fullmatch(r'dawn-api-local:[0-9a-f]{40}(?:[0-9a-f]{24})? sha256:[0-9a-f]{64}',line):
             releases.add(line.split()[0])
         if re.fullmatch(r'dawn-(?:(?:patch-[a-z]+|web-website):previous|mail-worker-previous:latest) sha256:[0-9a-f]{64}',line):
             rollback.add(line.split()[0])
     print('API revision tags',len(releases),'REVIEW retention' if len(releases)>5 else '')
+    print('API development tags',', '.join(sorted(slots)) or 'none seen')
     print('Previous tags',', '.join(sorted(rollback)) or 'none seen')
     print('Inventory only. Untagged layers and build cache are outside this count.')
 
