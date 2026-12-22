@@ -16,6 +16,17 @@ A pending patch, unknown updater, concurrent update, divergent release, insuffic
 
 After migration, check that the website, cache and publisher show healthy in `sudo docker ps`, the publisher rejects unauthenticated requests, and archive probes return 200. Review the sanitized diagnostic counters if 503s recur. Existing Apache hosts remain on the old patch path until explicitly migrated.
 
+## Enable the saved Dawnbringer Service Map observations
+
+After API release `c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84` or a tested descendant is active, run the fixed-scope helper from the same verified installer checkout:
+
+```bash
+sha256sum --strict -c SHA256SUMS &&
+sudo /usr/bin/python3 -I site.py --enable-service-map
+```
+
+The helper only extends the existing administrator approval for `dawnbringer.net` with passive address, nameserver and TLSA observations. It preserves the approval token and mode, runs the existing observer once, and reads all three saved fields back through the public report API. It acquires the API deployment locks and refuses a missing managed installation, pending patch recovery, mismatched observer image, untested API revision or closed development window. Re-running it is safe and idempotent. It does not change host packages, nginx, Docker, PostgreSQL versions, unrelated domains, timers or the development deadline.
+
 
 Only launchers live here. Review the scripts before running them. Use a trusted private repository with a protected main branch. Its code runs with installation privileges.
 
