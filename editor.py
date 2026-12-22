@@ -58,6 +58,40 @@ def fields(text):
     need(all(len(v)==1 for v in params.values()))
     return {k:v[0] for k,v in params.items()}
 
+def dot_proposal(raw,article):
+    if not isinstance(raw,bytes) or len(raw)>16384: raise ValueError('Proposal size')
+    doc=json.loads(raw)
+    fields={'id','title','summary','rationale','cover','alt'}
+    if not isinstance(doc,dict) or set(doc)!=fields or type(doc['id']) is not int or doc['id']!=article:
+        raise ValueError('Unexpected proposal')
+    for key in fields-{'id'}:
+        text=doc[key]
+        if not isinstance(text,str) or len(text)>2000 or any(ord(c)<32 for c in text):
+            raise ValueError('Expected short plain text')
+    if not doc['title'].strip() or not doc['rationale'].strip() or not (doc['summary'].strip() or doc['cover'].strip()):
+        raise ValueError('Missing proposal content')
+    return doc
+
+def fetch_dot(article):
+    # The only input read from the review branch is one bounded JSON blob.
+    import subprocess,tempfile
+    if type(article) is not int or not 10<article<10**9: raise ValueError('Article ID')
+    with tempfile.TemporaryDirectory() as repo:
+        env=dict(os.environ,GIT_CONFIG_NOSYSTEM='1',GIT_CONFIG_GLOBAL='/dev/null',GIT_TERMINAL_PROMPT='0',
+            GIT_SSH_COMMAND='ssh -F /dev/null -i /opt/dawn-web/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/opt/dawn-web/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+        def git(*args):
+            return subprocess.check_output(['git','-C',repo,*args],env=env,timeout=60)
+        git('init','--bare','--quiet')
+        git('fetch','--quiet','--depth=1','--no-tags','--no-recurse-submodules',
+            'git@github.com:AngeliqueDawnbringer/dawnbringer.net.git','refs/heads/dot-review')
+        revision=git('rev-parse','FETCH_HEAD').decode().strip()
+        obj=revision+':review/'+str(article)+'.json'
+        if not 0<int(git('cat-file','-s',obj))<=16384: raise ValueError('Proposal size')
+        data=git('cat-file','blob',obj)
+        dot_proposal(data,article)
+        print('Private proposal',revision,'article',article)
+        return base64.b64encode(data).decode('ascii')
+
 class Portal:
     def __init__(self,article,password_hash,until,origin=LOCAL,backend=call):
         if not (10<article<10**9 and origin in (LOCAL,PRIVATE) and re.fullmatch('[0-9a-f]{64}',password_hash)):
@@ -69,6 +103,7 @@ class Portal:
         self.password_hash=password_hash
         self.key=secrets.token_bytes(32)
         self.backend=backend
+        self.dot=None
 
     def sign(self,*values):
         value=json.dumps(values,sort_keys=True,separators=(',',':')).encode()
@@ -120,7 +155,21 @@ class Portal:
             draft=propose(edition)
             suggestion=data.get('summary','') if restoring else draft['proposal'].get('summary',data.get('summary',''))
             notes=' · '.join(map(e,draft['notes']))
-            return head+nav+f'''<section><small>EDITION {cursor} · {e(edition['changed'])}</small>
+            panel=''
+            if self.dot and not selected:
+                doc=self.dot
+                need(doc['title']==data['title'],'409 Conflict','Article title changed. Recheck the proposal.')
+                key=data['cover'].removesuffix('.webp')
+                need(re.fullmatch('[a-z0-9-]{1,80}',key))
+                media=self.backend('media/'+key)
+                need(media['version']==data['cover_version'],'409 Conflict','Review the current cover separately.')
+                panel=f'<section><h2>Dot suggestion · unapproved</h2><p>{e(doc["rationale"])}</p>'
+                panel+=f'<h3>Current summary</h3><p>{e(data.get("summary",""))}</p>'
+                suggestion=doc['summary'] or data.get('summary','')
+                if doc['cover']:
+                    panel+=f'<h3>Cover idea</h3><p>{e(doc["cover"])}</p><p>Suggested alt text · {e(doc["alt"])}</p>'
+                panel+=f'<small>Publisher media {e(key)} · edition {media["version"]}. Only the summary can be approved here.</small></section>'
+            return head+nav+panel+f'''<section><small>EDITION {cursor} · {e(edition['changed'])}</small>
 <h2>{label}</h2><p>{notes}</p>
 <form method="post"><input type="hidden" name="source" value="{source}">
 <input type="hidden" name="proof" value="{self.sign('preview',source)}">
@@ -176,7 +225,10 @@ class Portal:
         return [page(content).encode()]
 
 def create():
-    return Portal(int(os.environ['ARTICLE']),os.environ['REVIEW_HASH'],int(os.environ['EXPIRES']),os.environ['REVIEW_ORIGIN'])
+    app=Portal(int(os.environ['ARTICLE']),os.environ['REVIEW_HASH'],int(os.environ['EXPIRES']),os.environ['REVIEW_ORIGIN'])
+    if os.environ.get('DOT_REVIEW'):
+        app.dot=dot_proposal(base64.b64decode(os.environ['DOT_REVIEW'],validate=True),app.article)
+    return app
 
 IMAGE='dawn-editor:session'
 DRAFT_SHA='5c523785afd694ab727c23547b25321598074ed712add2c1df33aa85701e13f2'
@@ -218,13 +270,13 @@ def check_publisher(info):
                     and not m['RW'] for m in info['Mounts'])):
         raise SystemExit('Expected the isolated staging publisher. Check deployment.')
 
-def launch(image,network,access,uid,gid,article,password,until,origin,token=TOKEN):
+def launch(image,network,access,uid,gid,article,password,until,origin,token=TOKEN,proposal=''):
     return docker('run','--rm','--detach','--network',network,'--read-only',
         '--user',f'{uid}:{gid}','--cap-drop','ALL','--security-opt','no-new-privileges',
         '--pids-limit','64','--memory','192m','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777',
         '--mount',f'type=bind,src={access},dst=/access',
         '--mount',f'type=bind,src={token},dst=/run/secrets/publish_token,readonly',
-        '-e','ARTICLE='+str(article),'-e','REVIEW_ORIGIN='+origin,
+        '-e','DOT_REVIEW='+proposal,'-e','ARTICLE='+str(article),'-e','REVIEW_ORIGIN='+origin,
         '-e','EXPIRES='+str(until),'-e','REVIEW_HASH='+hashlib.sha256(password.encode()).hexdigest(),image)
 
 def ready(path,origin):
@@ -244,14 +296,15 @@ def main():
     import select,sys,tempfile,signal
     if not (sys.flags.isolated and os.geteuid()==0 and os.isatty(0) and os.isatty(1)
             and len(sys.argv)>=2 and re.fullmatch('[1-9][0-9]{1,8}',sys.argv[1]) and int(sys.argv[1])>10
-            and sys.argv[2:] in ([],['--private-origin'])):
-        raise SystemExit('Use sudo /usr/bin/python3 -I editor.py ARTICLE_ID [--private-origin] in a private terminal')
+            and sys.argv[2:] in ([],['--private-origin'],['--dot'],['--private-origin','--dot'])):
+        raise SystemExit('Use sudo /usr/bin/python3 -I editor.py ARTICLE_ID [--private-origin] [--dot] in a private terminal')
     uid,gid=int(os.environ.get('SUDO_UID',0)),int(os.environ.get('SUDO_GID',0))
     if uid<=0 or gid<=0:raise SystemExit('Use sudo from a non-root reviewer account')
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
     os.umask(0o077)
-    origin=PRIVATE if sys.argv[2:] else LOCAL
+    origin=PRIVATE if '--private-origin' in sys.argv[2:] else LOCAL
+    proposal=fetch_dot(int(sys.argv[1])) if '--dot' in sys.argv[2:] else ''
     image=build()
     publisher=docker('ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-web',
                      '--filter','label=com.docker.compose.service=publisher')
@@ -263,7 +316,7 @@ def main():
         os.chown(access,uid,gid)
         password=secrets.token_urlsafe(32)
         until=int(time.time())+3600
-        cid=launch(image,'container:'+publisher,access,uid,gid,int(sys.argv[1]),password,until,origin)
+        cid=launch(image,'container:'+publisher,access,uid,gid,int(sys.argv[1]),password,until,origin,proposal=proposal)
         try:
             path=Path(access)/'review.sock'
             ready(path,origin)

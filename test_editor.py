@@ -48,6 +48,28 @@ class Review(unittest.TestCase):
         self.assertNotIn('<script>',page)
         return page
 
+    def test_dot_read_only(self):
+        proposal=dict(id=1113,title=row()['data']['title'],summary='New summary',rationale='Useful',cover='<script>',alt='A cloud')
+        self.app.dot=ed.dot_proposal(json.dumps(proposal).encode(),1113)
+        self.req(HTTP_AUTHORIZATION='',code=401)
+        self.assertFalse(self.reads)
+        page=self.req()
+        self.assertEqual(self.reads,['articles/1113','media/cloud'])
+        for text in ['New summary','&lt;script&gt;','Cover idea','unapproved']:
+            self.assertIn(text,page)
+        self.assertNotIn('Cover idea',self.req(query='version=1'))
+        preview=self.req(form(page,'preview','New summary'))
+        self.assertIn('Approve and publish',preview)
+        self.assertFalse(self.writes)
+        self.media=3
+        self.req(code=409)
+        self.media=2
+        self.app.dot['title']='Other'
+        self.req(code=409)
+        self.assertFalse(self.writes)
+        for bad in [dict(proposal,id=42),dict(proposal,approve=True),dict(proposal,alt='x'*3000),dict(proposal,summary={},cover='')]:
+            with self.assertRaises(ValueError):ed.dot_proposal(json.dumps(bad).encode(),1113)
+
     def test_auth(self):
         self.req(HTTP_AUTHORIZATION='',code=401)
         self.req(HTTP_AUTHORIZATION=basic('other'),code=401)

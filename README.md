@@ -201,3 +201,25 @@ id, expected (positive edition number), title, markdown and image_sha256
 held under /opt/dawn-dev/review. Treat those files as untrusted. No rendering,
 publication, credentials or publisher access. A reviewer still needs to
 validate media and match the expected edition before import.
+
+### Optional Dot review
+
+On the managed staging server run the checksum-verified editor.py and drafts.py
+from the same tested installer revision. Use
+`sudo /usr/bin/python3 -I editor.py 1113 --dot` for a proposal on article
+1113. Use an existing reviewer SSH connection and the printed tunnel command.
+The private origin still requires its own access gateway. Never expose the
+publisher or forward its credentials.
+
+The dedicated dot-review branch of the private website repository contains
+data only. Never merge it. Each review/ARTICLE_ID.json contains exactly
+id (integer), title (full current title), summary, rationale, cover and alt
+(plain strings, no line breaks, maximum 2000 characters each, file limit
+16384 bytes). Leave summary empty for an illustration-only idea.
+The reviewer fetches the branch with the existing read-only website key,
+without checking it out. No deployment or development timer is involved.
+The private editor checks the article and media through authenticated GETs
+when the reviewer opens the session. A matching title does not guarantee
+unchanged content. Compare with the current source, then preview edits.
+Approval writes only the reviewed summary on a current edition. Artwork
+and alt text remain suggestions. No automatic uploads or article writes.
