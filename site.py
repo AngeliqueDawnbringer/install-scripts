@@ -4,7 +4,7 @@ from pathlib import Path
 
 HOST = "new.dawnbringer.net"
 REPO = "AngeliqueDawnbringer/dawnbringer.net"
-REV = "6b8fa21cb71f98a606312b999f009c03274e2fbc"
+REV = "fd453edee6ad92dc6bfdaf00a56f3894842a5a5b"
 BASE = Path("/opt/dawn-web")
 STATE = Path("/var/lib/dawn-web")
 SRC = BASE / REV
@@ -81,6 +81,15 @@ def check():
         require(marker in result, "Unexpected response at "+path)
     print("Sitemap article count:", result.count("/blog/")-1)
 
+    for path in ("/", "/api/articles/latest"):
+        args=["curl","-qfsS","--noproxy","*","--max-time","15","http://127.0.0.1:18081"+path]
+        body=read(*args)
+        if path!="/":
+            require(0<len(json.loads(body)["items"][0]["cards"])<=5,"Unexpected feed")
+        headers=read(*args,"-D","-","-o","/dev/null")
+        require("x-dawn-cache: hit" in headers.lower(),"Cache check failed for "+path)
+        print("Cache HIT", path)
+
 def main():
     require(os.geteuid()==0,"Run as root")
     os.umask(0o077)
@@ -93,10 +102,12 @@ def main():
     checkout()
     dc=["docker","compose","--env-file","/dev/null","-f",SRC/"stack/compose.yaml"]
     cid=read(*dc,"ps","-q","website")
-    require(bool(cid) and read("docker","port",cid,"8080/tcp")=="127.0.0.1:18081","Check staging port")
-    image=read("docker","inspect","-f","{{.Image}}",cid)
-    tag=read("docker","inspect","-f","{{.Config.Image}}",cid)
-    require(tag in ("dawn-web-website","dawn-web-website:latest"),"Check staging image")
+    cached=read(*dc,"ps","-q","cache")
+    require(bool(cid) and read("docker","port",cached or cid,"8080/tcp")=="127.0.0.1:18081","Check staging port")
+    previous=Path(read("docker","inspect","-f",'{{index .Config.Labels "com.docker.compose.project.config_files"}}',cid))
+    require(previous.name=="compose.yaml" and previous.parent.name=="stack" and previous.parents[2]==BASE and
+            previous.is_file() and previous.resolve()==previous,"Check running staging release")
+    old=dc[:-1]+[previous]
     stamp=str(time.time_ns())
     backup=STATE/("before-site-"+stamp+".dump")
     with backup.open("xb") as f:
@@ -104,33 +115,46 @@ def main():
     with backup.open("rb") as f:
         sp.run(dc+["exec","-T","db-web","pg_restore","-l"],stdin=f,stdout=sp.DEVNULL,check=True)
     print("Staging database backup",backup,flush=True)
-    # Recheck the same deployment in place.
     marker = BASE/"website-revision"
-    if marker.is_file() and marker.read_text().strip() == REV:
-        check()
+    if cached and marker.is_file() and marker.read_text().strip()==REV:
         run("python3","-I",SRC/"stack/import_published.py")
         check()
-        marker.write_text(REV+"\n")
-        print("Staging content checked without restarting containers.")
+        timings("Current")
         return
     timings("Before")
-    run("docker","tag",image,"dawn-web-website:before-"+stamp)
-    run(*dc,"build","website")
+    tags={}
+    for service in ("website","publisher"):
+        container=read(*dc,"ps","-q",service)
+        image=read("docker","inspect","-f","{{.Image}}",container)
+        tag=read("docker","inspect","-f","{{.Config.Image}}",container)
+        require(tag in ("dawn-web-"+service,"dawn-web-"+service+":latest"),"Check staging image")
+        run("docker","tag",image,"dawn-web-"+service+":before-"+stamp)
+        tags[tag]=image
+    run(*dc,"pull","cache")
+    run(*dc,"build","--pull","website","publisher")
     with (SRC/"stack/feed.sql").open("rb") as sql:
         sp.run(dc+["exec","-T","db-web","psql","-X","-v","ON_ERROR_STOP=1",
                    "-U","postgres","-d","dawnbringer_web"],stdin=sql,check=True)
     run("python3","-I",SRC/"stack/import_published.py")
     profile()
-    start=dc+["up","-d","--no-deps","--no-build","--force-recreate","website"]
+    start=["up","-d","--no-deps","--no-build","--force-recreate"]
     try:
-        run(*start)
+        # Release the old loopback binding before publishing it on nginx.
+        run(*dc,*start,"website","publisher")
+        run(*dc,"exec","-T","publisher","php","-r",
+            'exit(file_put_contents("/var/lib/dawn-cache/version",bin2hex(random_bytes(16)),LOCK_EX)===32?0:1);')
+        run(*dc,*start,"cache")
         check()
     except BaseException:
-        print("Reverting website image. Published content remains in PostgreSQL.",file=sys.stderr)
-        run("docker","tag",image,tag)
-        run(*start)
+        print("Restoring prior staging containers. Published content remains in PostgreSQL.",file=sys.stderr)
+        sp.run(dc+["rm","-s","-f","cache"])
+        for tag,image in tags.items():
+            run("docker","tag",image,tag)
+        run(*old,*start,"website","publisher")
+        if cached:
+            run(*old,*start,"cache")
         raise
-    (BASE/"website-revision").write_text(REV+"\n")
+    marker.write_text(REV+"\n")
     timings("After")
     print("Website checks passed. Open https://"+HOST+"/")
 
