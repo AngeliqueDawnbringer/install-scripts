@@ -372,6 +372,67 @@ def mx_status(base=Path('/opt/dawn-dev'),now=None):
     if valid(done):return 'completion recorded' if done==until else 'previous completion recorded'
     return 'no readable request or completion marker'
 
+MAP_FIELDS=('Web addresses','Nameservers','TLSA','Registrar','Expiry','DNSSEC')
+MAP_REPORT='/v1/basic/amp/reports/dawnbringer.net'
+
+def map_activation(base=Path('/opt/dawn-dev'),now=None):
+    """The receipt is historical evidence, not proof of the current deployment."""
+    now=time.time() if now is None else now
+    marker=base/'service-map-active'
+    try:
+        if marker.is_symlink() or marker.stat().st_size>4096:return 'UNKNOWN activation receipt'
+        value=json.loads(marker.read_text())
+        if (set(value)!={'api','source','image','checked'} or
+            not re.fullmatch('[a-f0-9]{64}',value['api']) or
+            not re.fullmatch('[a-f0-9]{20}',value['source']) or
+            not re.fullmatch('sha256:[a-f0-9]{64}',value['image']) or
+            type(value['checked']) is not int or not 0<value['checked']<=now):
+            return 'UNKNOWN activation receipt'
+        when=dt.datetime.fromtimestamp(value['checked'],dt.timezone.utc).isoformat(timespec='seconds')
+    except FileNotFoundError:return 'No activation receipt recorded'
+    except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError):return 'UNKNOWN activation receipt'
+    current=read(base/'api-active')
+    release=('recorded API revision matches' if current==value['api'] else 'earlier or unconfirmed API revision')
+    return 'Recorded '+when+' | '+release+' | image '+value['image'][7:19]
+
+def map_coverage(raw,now=None):
+    """Bound the report, distinguish missing/unknown, and print no DNS values."""
+    now=time.time() if now is None else now
+    if not raw or len(raw)>131072:return 'UNKNOWN report unavailable'
+    try:
+        items=json.loads(raw)['items']
+        if not isinstance(items,list) or len(items)!=1 or not isinstance(items[0],dict):raise ValueError()
+        item=items[0]
+        if item.get('empty') is True:return 'No published report'
+        if item.get('domain')!='dawnbringer.net' or not isinstance(item['fields'],list):raise ValueError()
+        stamp=dt.datetime.fromisoformat(item['latest'].replace('Z','+00:00'))
+        if stamp.tzinfo is None or stamp.timestamp()>now:raise ValueError()
+        seen={}
+        for field in item['fields']:
+            name=field['label']
+            if name not in MAP_FIELDS:continue
+            if name in seen or not isinstance(field['latest'],str) or not field['latest'].strip():raise ValueError()
+            seen[name]=field['latest'].strip().lower()=='unknown'
+        missing=[name for name in MAP_FIELDS if name not in seen]
+        unknown=[name for name in MAP_FIELDS if seen.get(name)]
+        age=(now-stamp.timestamp())/3600
+        result=f'{len(seen)}/{len(MAP_FIELDS)} published | age {age:.1f} h | '+stamp.astimezone(dt.timezone.utc).isoformat(timespec='seconds')
+        if age>=30*24:result+=' | REVIEW exceeds 30-day report retention'
+        if missing:result+=' | missing: '+', '.join(missing)
+        if unknown:result+=' | inconclusive: '+', '.join(unknown)
+        return result
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):return 'UNKNOWN report format'
+
+def map_evidence():
+    # Read the saved, fixed-scope report; no broker jobs, owner writes or new probes.
+    # Use the normal cached public URL so we measure the same view as visitors.
+    args=('curl','-qfsS','--max-time','5','--max-filesize','131072')
+    local=command(*args,'--unix-socket','/var/lib/dawn-api/sockets/public/http.sock','http://localhost'+MAP_REPORT)
+    public=command(*args,'https://api.dawnbringer.net'+MAP_REPORT)
+    print('Service Map activation',map_activation())
+    print('Service Map local',map_coverage(local))
+    print('Service Map public (cached)',map_coverage(public))
+
 # Files copied by the website stage. Exclude private publisher files and data.
 WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php',
            'views/header.php','views/footer.php','views/home.php','views/about.php',
@@ -612,6 +673,7 @@ def report(full=True):
         print('SPF and DMARC migration',policy_status())
         if full:
             print('Public API source',api_source())
+            map_evidence()
             if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')
     if full:
         handover(detected,end)
