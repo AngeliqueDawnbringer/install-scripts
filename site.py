@@ -1,10 +1,10 @@
 """Update the existing staging website only. Run as root with python3 -I."""
-import fcntl, json, os, subprocess as sp, sys, tempfile, time
+import fcntl, json, os, statistics, subprocess as sp, sys, tempfile, time
 from pathlib import Path
 
 HOST = "new.dawnbringer.net"
 REPO = "AngeliqueDawnbringer/dawnbringer.net"
-REV = "6e332c255860d1dc68e091cfb2f054a0e7150006"
+REV = "6b8fa21cb71f98a606312b999f009c03274e2fbc"
 BASE = Path("/opt/dawn-web")
 STATE = Path("/var/lib/dawn-web")
 SRC = BASE / REV
@@ -52,16 +52,26 @@ def profile():
         work="As a CISO, security consultant and ethical hacker, I work with the people who design systems and the teams who keep them running. We trace where information goes, decide who needs access and test how to recover when a control fails.",
         blog_intro="Browse my field notes and tutorials on security, infrastructure, AI and data protection."
     )
-    if data not in (starter, expanded):
-        print("Keeping edited profile.")
+    if data == starter:
+        data = expanded
+    elif (data["headline"], data["accent"]) == ("Seamless,", "simplified IT."):
+        data.update(headline="Digital trust.", accent="Practical security.")
+    else:
+        print("Keeping existing profile and headline.")
         return
-    expanded.update(
-        headline="Seamless,",
-        accent="simplified IT.",
-        intro="Practical guides and tools to help you secure cloud services, troubleshoot networks and protect your data.",
-        blog_intro="Field notes and practical guides on cybersecurity, cloud infrastructure and AI."
-    )
-    run(*web, "put", "settings", input=json.dumps({"expected":record["version"],"data":expanded}),capture=True)
+    run(*web, "put", "settings", input=json.dumps({"expected":record["version"],"data":data}),capture=True)
+
+def timings(stage):
+    for path in ("/", "/blog/", "/assets/dm-400.woff"):
+        samples=[]
+        for _ in range(3):
+            r=sp.run(["curl","-qfsS","--noproxy","*","--max-time","5","-o","/dev/null",
+                      "-w","%{time_starttransfer}","http://127.0.0.1:18081"+path],
+                     text=True, capture_output=True)
+            if r.returncode: break
+            samples.append(float(r.stdout)*1000)
+        if samples:
+            print(f"{stage} local first byte {path} {statistics.median(samples):.1f} ms",flush=True)
 
 def check():
     for path, marker in [("/", "DNS record inspector"), ("/about/", "Why I write"),
@@ -105,8 +115,12 @@ def main():
         marker.write_text(REV+"\n")
         print("Staging content checked without restarting containers.")
         return
+    timings("Before")
     run("docker","tag",image,"dawn-web-website:before-"+stamp)
     run(*dc,"build","website")
+    with (SRC/"stack/feed.sql").open("rb") as sql:
+        sp.run(dc+["exec","-T","db-web","psql","-X","-v","ON_ERROR_STOP=1",
+                   "-U","postgres","-d","dawnbringer_web"],stdin=sql,check=True)
     run("python3","-I",SRC/"stack/import_published.py")
     profile()
     start=dc+["up","-d","--no-deps","--no-build","--force-recreate","website"]
@@ -119,6 +133,7 @@ def main():
         run(*start)
         raise
     (BASE/"website-revision").write_text(REV+"\n")
+    timings("After")
     print("Website checks passed. Open https://"+HOST+"/")
 
 if __name__=="__main__":
