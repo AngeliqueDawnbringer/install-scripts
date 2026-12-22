@@ -2,6 +2,12 @@
 
 This is a manual, one-article session for a trusted reviewer with sudo on the managed Debian server. No DNS, host nginx, development timer or public container changes are required. The reviewer can edit a summary or restore a prior live version as a new edition. It cannot create articles, delete history, manage users, change images or approve workers. The existing worker review process stays separate.
 
+## Reading draft notes
+
+When a summary is missing, the assistant skips relative time references such as “today” and “last year” so an archived announcement does not read like current news. Check the original date before accepting any introduction. Existing summaries stay unchanged.
+
+Link notes refer to numbered links in the stored HTML, including external links in the count. The check looks only for missing or duplicate targets within that source. The rendered page may add its own targets. Check the preview before editing. The assistant makes no link requests, includes no target values in notes and never repairs or publishes automatically.
+
 ## Start a session
 
 Use a private SSH terminal. Confirm current staging backups and an isolated restore test before approving writes. A preview is read-only. Choose a quiet interval outside image replacement. A replaced publisher requires a fresh session.
@@ -17,8 +23,8 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-ac7db56050a640fcb0063c3ff95569c96491bfdc547659680722f8c8e39135c1  editor.py
-e723e582c9cb6e4019391f1c873a1a51281724a83bbf5a538edad52abfe89ce8  drafts.py
+791e1e6fb8b8b21d77ddbc51a75530d505035806b2d35cbec111ab2b21987b86  editor.py
+d3ca385e6222845ff8b1f480595a4eac78bec0e4ecd73caa444602b63cb9be61  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113
 )

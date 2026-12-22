@@ -66,6 +66,33 @@ class EditorialTest(unittest.TestCase):
                 self.row['data'].update(summary='Existing',body='<img width="200" height="100" alt="" src="'+src+'">')
                 self.assertIn('image source',propose(self.row)['notes'][0])
 
+    def test_relative_dates_never_become_archive_summaries(self):
+        for phrase in ('TODAY','yesterday','next week','Two years ago','at the moment','currently','this month','last night','tomorrow'):
+            with self.subTest(phrase=phrase):
+                self.row['data']['body']='<p>'+phrase+' this version reached the end of its support period.</p><p>'+self.text+'</p>'
+                item=propose(self.row)
+                self.assertEqual(item['proposal'],{'summary':self.text})
+                self.assertEqual(item['notes'].count('Check time-sensitive wording against the original publication date'),1)
+        self.row['data']['body']='<p>In 2015 the migration happened after many months of preparation.</p>'
+        self.assertIn('summary',propose(self.row)['proposal'])
+
+    def test_local_link_review_is_private_and_never_fetches(self):
+        self.row['data'].update(summary='Existing',body=(
+            '<a href="#later">Later</a><a href="#Two%20words">Label</a>'
+            '<a href="#private-id">Broken</a><a href="/blog/1113/old/#other">Other article</a>'
+            '<a href="https://invalid.example/path?private-id">Offsite</a><a href="#">Placeholder</a>'
+            '<h2 id="later">Title</h2><a name="Two words"></a>'
+            '<h2 id="duplicate">First</h2><p id="duplicate">Next</p><a href="#duplicate">Duplicate</a>'))
+        item=propose(self.row)
+        self.assertFalse(item['proposal'])
+        self.assertEqual(item['notes'],['Check missing in-page link targets (link 3, 6)',
+                                        'Check ambiguous in-page link targets (link 7)'])
+        for text in ['private-id','invalid.example','duplicate']:self.assertNotIn(text,str(item))
+
+    def test_link_review_bounded(self):
+        self.row['data'].update(body='<a href="#lost">Broken</a>'*21,summary='Existing')
+        self.assertEqual(propose(self.row)['notes'],['Check missing in-page link targets (link 1, 2, 3, 4 and 17 more)'])
+
     def test_truthy_flags_are_not_live(self):
         for flag in ['false',1,{},None]:
             self.row['live']=flag

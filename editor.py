@@ -350,7 +350,7 @@ def create():
     return app
 
 IMAGE='dawn-editor:session'
-DRAFT_SHA='e723e582c9cb6e4019391f1c873a1a51281724a83bbf5a538edad52abfe89ce8'
+DRAFT_SHA='d3ca385e6222845ff8b1f480595a4eac78bec0e4ecd73caa444602b63cb9be61'
 TOKEN='/var/lib/dawn-web/publish_token'
 DOCKERFILE="""FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends gunicorn python3 && rm -rf /var/lib/apt/lists/*
