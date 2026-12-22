@@ -185,6 +185,39 @@ class Stage(unittest.TestCase):
                 for name in ('api_release','deploy_promoted'):
                     with self.assertRaisesRegex(RuntimeError,'patch recovery'):g[name]()
 
+    def test_enable_service_map_is_fixed_scoped_and_read_back(self):
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
+            root=Path(d)
+            src=root/'api/releases/v1'
+            src.mkdir(parents=True)
+            (root/'api/current').symlink_to(src)
+            (root/'api/.managed').touch()
+            (root/'dev').mkdir()
+            (root/'dev/api-active').write_text(g['SERVICE_MAP_API_REV'])
+            (root/'web-gid').write_text('33')
+            image='sha256:'+'1'*64
+            observed='{"addresses":"192.0.2.1","nameservers":"ns.example","tlsa":"present"}'
+            proof='{"items":[{"fields":[{"label":"Web addresses","latest":"192.0.2.1"},{"label":"Nameservers","latest":"ns.example"},{"label":"TLSA","latest":"present"}]}]}'
+            reads=Mock(side_effect=['a'*12,'dawn-api-local:'+g['SERVICE_MAP_API_REV']+' '+image,observed,proof])
+            calls=Mock()
+            real=Path.read_text
+            def read_file(path,*args,**kwargs):
+                if str(path)=='/etc/dawn-api/web-gid':return '33'
+                return real(path,*args,**kwargs)
+            def locked(path,*args):
+                if str(path).startswith('/run/dawn-api-'):return (root/Path(path).name).open(*args)
+                return Path(path).open(*args)
+            with patch.dict(g,DEV=root/'dev',API=root/'api',PATCH_PATH=root/'patch/patch.py',
+                            active=Mock(return_value=True),read=reads,run=calls),\
+                 patch.object(Path,'read_text',read_file),patch('builtins.open',side_effect=locked):
+                g['enable_service_map']()
+            observer=['docker','compose','--env-file','/dev/null','-p','dawn-api','-f',
+                      src/'debian/compose.yaml','--profile','signed','exec','-T','observer',
+                      'python3','-I','observe.py']
+            calls.assert_any_call(*observer,'extend','dawnbringer.net','addresses,nameservers,tlsa')
+            self.assertTrue(any(c.args[-2:]==('run','dawnbringer.net') for c in reads.call_args_list))
+            self.assertFalse(any('up' in c.args or 'systemctl' in c.args for c in calls.call_args_list))
+
     def test_api(self):
         for failure in (False,True):
             with self.subTest(failure=failure),tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
