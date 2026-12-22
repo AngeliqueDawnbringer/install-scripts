@@ -14,8 +14,10 @@ def failed_server_switch(root,cfg,prior,k):
     reason={'api':'Broker authorization failed','publisher':'Publisher authorization failed',
             'website':'Empty article feed'}[k]
     tag='dawn-fixture-'+k+':unavailable'
-    p.docker('build','--pull=false','--network=none','-t',tag,'-',body=
-             'FROM dawn-patch-'+k+':tested\\nENV DAWN_FIXTURE_UNAVAILABLE=1\\n')
+    dockerfile=f"""FROM dawn-patch-{k}:tested
+ENV DAWN_FIXTURE_UNAVAILABLE=1
+"""
+    p.docker('build','--pull=false','--network=none','-t',tag,'-',body=dockerfile)
     candidate=p.docker('image','inspect','--format','{{.Id}}',tag)
     assert candidate not in prior.values()
     p.smoke(candidate,k,cfg)
