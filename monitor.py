@@ -188,7 +188,7 @@ def timer_state(name,expected):
 
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
-PATCH_SHA='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
+PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
 
 def patch_version(path=Path('/opt/dawn-patch/patch.py')):
     import hashlib
@@ -373,7 +373,6 @@ def mx_status(base=Path('/opt/dawn-dev'),now=None):
     return 'no readable request or completion marker'
 
 # Files copied by the website stage. Exclude private publisher files and data.
-WEB_ROOT='/opt/dawn-web/fd453edee6ad92dc6bfdaf00a56f3894842a5a5b'
 WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php',
            'views/header.php','views/footer.php','views/home.php','views/about.php',
            'views/published.php','views/observation-map.php','views/saved-record.php',
@@ -419,6 +418,9 @@ def worker_source(now=None,root=Path('/opt/dawn-worker')):
 
 def website_source():
     import hashlib
+    base=read('/opt/dawn-web/website-revision')
+    if not re.fullmatch('[a-f0-9]{40}',base):return 'UNKNOWN website baseline'
+    checkout='/opt/dawn-web/'+base
     marker='/opt/dawn-web/staging-active'
     rev=read(marker)
     if not re.fullmatch('[a-f0-9]{40}',rev):return 'UNKNOWN staging revision'
@@ -433,7 +435,7 @@ def website_source():
     for path,name,row in zip(WEB_FILES,names,rows):
         if not re.fullmatch('[a-f0-9]{64}  '+re.escape(name),row):return 'UNKNOWN website checksum'
         try:
-            blob=sp.check_output(['git','-C',WEB_ROOT,'--no-replace-objects','cat-file','blob',rev+':'+path],
+            blob=sp.check_output(['git','-C',checkout,'--no-replace-objects','cat-file','blob',rev+':'+path],
                                  stderr=sp.DEVNULL,timeout=5)
         except (OSError,sp.SubprocessError):return 'UNKNOWN recorded website files'
         if hashlib.sha256(blob).hexdigest()!=row[:64]:changed.append(path)

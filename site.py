@@ -189,7 +189,9 @@ def website_preflight(previous,candidate):
         require(re.fullmatch(r'8[.]4[.][0-9]+',version),'Website requires the approved PHP 8.4 series')
         versions.append(version)
     require(int(versions[1].split('.')[-1])>=int(versions[0].split('.')[-1]),'Website PHP downgrade')
-    probe(candidate,"""apache2 -f /etc/dawn.conf -t
+    server_check=('php-fpm -t -y /usr/local/etc/dawn-fpm.conf && command -v cgi-fcgi && ! command -v apache2'
+                  if (SRC/'stack/fpm.conf').is_file() else 'apache2 -f /etc/dawn.conf -t')
+    probe(candidate,server_check+" || exit 1"+"""
 php -r 'exit(extension_loaded("pdo_pgsql") ? 0 : 1);'
 test -f /srv/web/public/index.php
 test -d /srv/web/views
@@ -231,7 +233,7 @@ def deploy_promoted():
     print("Building staging website",target,flush=True)
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         run(*git,"archive","--format=tar","--output="+tmp+"/build.tar",target,
-            "app","views","public","stack/Dockerfile","stack/Dockerfile.dockerignore","stack/publisher","stack/http.conf")
+            "app","views","public","stack/Dockerfile","stack/Dockerfile.dockerignore","stack/publisher","stack/http.conf",*(["stack/fpm.conf"] if (SRC/"stack/fpm.conf").is_file() else []))
         with open(tmp+"/build.tar","rb") as context:
             sp.run(["docker","build","--target","website","-f","stack/Dockerfile","-t",candidate,"-"],
                    stdin=context,check=True)
@@ -248,7 +250,7 @@ def deploy_promoted():
     run("docker","tag",old,"dawn-web-website:previous")
     def activate(image):
         run("docker","tag",image,tag)
-        run(*dc,"up","-d","--no-build","--pull","never","--no-deps","--force-recreate","website")
+        run(*dc,"up","-d","--no-build","--pull","never","--no-deps","--force-recreate","--wait","--wait-timeout","90","website")
         running=read(*dc,"ps","-q","website")
         require(running and read("docker","inspect","-f","{{.Image}}",running)==image,
                 "Unexpected website image after switch")
@@ -458,8 +460,8 @@ WantedBy=timers.target
     print('Development mode expires',time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(until)))
 
 ORIGINAL_DEV='3602a814e91964c8b8102a689554bf95f1686ac597e9b1737ae4f563caa0cc20'
-PATCH_REV='dfa333726d0344ba003b0adb0e8e95670a0947e311d727457cc47217190baaf2'
-PATCH_SHA='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
+PATCH_REV='58397f6d39da79854ead032adc2c2c4b1f11e0074fa2935db5b9e8f859481d3c'
+PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
 PATCH_PATH=Path('/opt/dawn-patch/patch.py')
 
 def refresh_server():
@@ -641,11 +643,120 @@ def agent_status():
     print('Policy v1',status)
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
 
+FPM_REV='f01bcac289bb8c4f6815af16aace20814d292aa3'
+OLD_PATCH='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
+APPROVED_DEV=(ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc')
+
+def switch_fpm():
+    """Explicit, pinned staging migration. No database or timer changes."""
+    global REV,SRC
+    import contextlib
+    os.environ.update(WEB_STATE=str(STATE),WEB_PORT='18081',WEB_ORIGIN='https://'+HOST,
+                      COMPOSE_PROJECT_NAME='dawn-web',COMPOSE_DISABLE_ENV_FILE='1')
+    with contextlib.ExitStack() as stack:
+        for name in ('dawn-patch','dawn-new'):
+            lock=stack.enter_context(open('/run/'+name+'.lock','a'))
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        marker=BASE/'website-revision'
+        active_file=BASE/'staging-active'
+        live=DEV/'dev.py'
+        last=PATCH_PATH.parent/'web.last'
+        require(all(p.is_file() and p.resolve()==p and p.stat().st_uid==os.geteuid() for p in
+                    (BASE/'.managed',BASE/'ready',STATE/'.initialized',KEY,marker)),
+                'Existing managed staging install required')
+        require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending patch recovery')
+        if marker.read_text().strip()==FPM_REV:
+            check()
+            return
+        require(marker.read_text().strip()==REV and SRC.is_dir(),'Check staging baseline')
+        old=SRC
+        prior=active_file.read_text().strip() if active_file.exists() else REV
+        require(re.fullmatch('[a-f0-9]{40}',prior),'Invalid staging marker')
+        managed=(marker,active_file,live,PATCH_PATH,last)
+        for p in managed:
+            require(p.resolve()==p and (not p.exists() or (p.is_file() and
+                    p.stat().st_uid==os.geteuid() and not p.stat().st_mode&0o022)), 'Unsafe migration path')
+        snapshot={p:p.read_bytes() if p.exists() else None for p in managed}
+        if live.exists():
+            require(live.resolve()==live and live.stat().st_uid==0 and not live.stat().st_mode&0o022,
+                    'Unsafe development updater')
+            require(hashlib.sha256(snapshot[live]).hexdigest() in APPROVED_DEV,'Review installed development updater')
+        if PATCH_PATH.exists():
+            require(hashlib.sha256(snapshot[PATCH_PATH]).hexdigest() in (OLD_PATCH,PATCH_SHA),'Review installed patcher')
+            replacement=pinned('patch.py',PATCH_SHA,PATCH_REV)
+        development_space()
+        REV=FPM_REV
+        SRC=BASE/REV
+        checkout()
+        run('git','-C',SRC,'merge-base','--is-ancestor',prior,REV)
+        def dc(root,*args):
+            return ['docker','compose','--env-file','/dev/null','-f',root/'stack/compose.yaml',*args]
+        def inspect(root,service):
+            cid=read(*dc(root,'ps','-q',service))
+            require(re.fullmatch('[0-9a-f]{12,64}',cid),'Expected running '+service)
+            return read('docker','inspect','-f','{{.Image}}',cid)
+        services=('website','publisher','cache')
+        before={k:inspect(old,k) for k in services}
+        require(read(*dc(old,'port','cache','8080'))=='127.0.0.1:18081','Unexpected host binding')
+        check()
+        save=BASE/('before-fpm-'+str(time.time_ns()))
+        save.mkdir(mode=0o700)
+        for path,data in snapshot.items():
+            if data is not None:write(save/path.name,data)
+        write(save/'images.json',json.dumps(before))
+        print('Rollback files:',save,flush=True)
+        for k,image in before.items():
+            run('docker','tag',image,'dawn-web-'+k+':'+save.name)
+        # Keep the actual cache image, including any previously applied OS patches.
+        override=save/'cache.json'
+        write(override,json.dumps({'services':{'cache':{'image':'dawn-patch-cache:active'}}}))
+        def start(root):
+            run(*dc(root,'-f',override,'up','-d','--wait','--wait-timeout','100','--no-build',
+                    '--no-deps','--pull','never','--force-recreate',*services))
+            check()
+            require(read(*dc(root,'exec','-T','publisher','curl','-qsS','--max-time','5',
+                             '-o','/dev/null','-w','%{http_code}','http://127.0.0.1:8080/v1/settings'))=='401',
+                    'Publisher authentication check failed')
+        switched=False
+        try:
+            run(*dc(SRC,'build','--pull','website','publisher'))
+            website_preflight(before['website'],read('docker','image','inspect','-f','{{.Id}}','dawn-web-website'))
+            require(all(inspect(old,k)==before[k] for k in services),'Running release changed')
+            require(all((p.read_bytes() if p.exists() else None)==data for p,data in snapshot.items()),
+                    'Installer state changed during build')
+            development_space()
+            run('docker','tag',before['cache'],'dawn-patch-cache:active')
+            switched=True
+            start(SRC)
+            if PATCH_PATH.exists():write(PATCH_PATH,replacement,0o700)
+            if live.exists():write(live,Path(__file__).read_bytes(),0o700)
+            last.unlink(missing_ok=True)
+            write(active_file,REV+'\n')
+            write(marker,REV+'\n')
+        except BaseException:
+            for k in ('website','publisher'):run('docker','tag',before[k],'dawn-web-'+k)
+            if switched:
+                for p,data in snapshot.items():
+                    if data is None:p.unlink(missing_ok=True)
+                    else:write(p,data,0o700 if p in (live,PATCH_PATH) else 0o600)
+                start(old)
+            raise
+        print('PHP-FPM staging checks passed. Database and timer deadlines unchanged.')
+
 def dispatch(args):
+    global REV,SRC
     require(os.geteuid()==0,'Run with sudo')
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',GIT_TERMINAL_PROMPT='0')
+    if args==['--migrate-fpm']:return switch_fpm()
+    marker=BASE/'website-revision'
+    if marker.is_file() and marker.read_text().strip()==FPM_REV:
+        REV=FPM_REV
+        SRC=BASE/REV
+        if not args:
+            check()
+            return
     if args==['--agent-status']:return agent_status()
     if args==['--upgrade-agent']:return upgrade_agent()
     if not args: return main()

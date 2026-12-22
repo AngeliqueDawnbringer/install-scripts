@@ -353,3 +353,36 @@ SQL
             trial=checks+setup+baseline+states+"\ncat >\"$folder/mx.sql\" <<'SQL'\n"+forward+"\nSQL\n"
             trial+="cat >\"$folder/rollback.sql\" <<'SQL'\n"+back+"\nSQL\n"+teardown
             subprocess.run(['bash','-ec',trial],check=True)
+
+if __name__=='__main__' and sys.argv[1] in ('website','publisher'):
+    # Build both private socket targets using only synthetic data and runtime files.
+    k=sys.argv[1]
+    with tempfile.TemporaryDirectory() as folder:
+        root=Path(folder)
+        (root/'fpm.conf').write_text("[global]\nerror_log = /proc/self/fd/2\ndaemonize = no\n[www]\nlisten = /run/dawn/php.sock\nlisten.mode = 0660\npm = dynamic\npm.max_children = 8\npm.start_servers = 2\npm.min_spare_servers = 1\npm.max_spare_servers = 3\npm.max_requests = 500\ncatch_workers_output = yes\nclear_env = yes\nenv[WEB_POSTGRES] = $WEB_POSTGRES\nenv[WEB_ORIGIN] = $WEB_ORIGIN\nsecurity.limit_extensions = .php\nphp_admin_flag[expose_php] = off\n")
+        (root/'http.conf').write_text("worker_processes 1;\npid /tmp/nginx.pid;\nerror_log /dev/stderr warn;\nevents { worker_connections 128; }\nhttp {\n    access_log off;\n    server_tokens off;\n    client_body_temp_path /tmp/body;\n    proxy_temp_path /tmp/proxy;\n    fastcgi_temp_path /tmp/fcgi;\n    uwsgi_temp_path /tmp/uwsgi;\n    scgi_temp_path /tmp/scgi;\n    server {\n        listen 127.0.0.1:8080;\n        client_max_body_size 5m;\n        location / {\n            include /etc/nginx/fastcgi_params;\n            fastcgi_param SCRIPT_FILENAME /srv/web/public/index.php;\n            fastcgi_param HTTP_AUTHORIZATION $http_authorization;\n            fastcgi_pass unix:/run/dawn/php.sock;\n        }\n    }\n}\n")
+        (root/'start.sh').write_text("#!/bin/bash\nset -eu\nphp-fpm -F -y /usr/local/etc/dawn-fpm.conf &\npool=$!\nnginx -c /etc/dawn.conf -g 'daemon off;' &\nhttp=$!\nstop() {\n  kill -QUIT \"$http\" \"$pool\" 2>/dev/null || true\n  wait || true\n}\ntrap stop EXIT\ntrap 'exit 0' TERM INT QUIT\nwait -n \"$pool\" \"$http\" || exit 1\nexit 1\n")
+        (root/'index.php').write_text('<?php http_response_code('+('204' if k=='website' else '401')+');')
+        (root/'Dockerfile').write_text('''FROM php:8.4-fpm-bookworm
+COPY fpm.conf /usr/local/etc/dawn-fpm.conf
+COPY http.conf /etc/dawn.conf
+COPY start.sh /srv/start.sh
+COPY index.php /srv/web/public/index.php
+RUN mkdir -p /seed /srv/web/views /srv/web/app && touch /seed/example.webp
+''')
+        p.docker('build','-t','fpm-fixture',str(root),timeout=300)
+        old=p.docker('image','inspect','--format','{{.Id}}','fpm-fixture')
+        new=p.build(k,old,root/'compose.yaml')
+        assert new!=old
+        name='fpm-check-'+k
+        p.docker('run','--name',name,'--network','none','--read-only','--cap-drop','ALL',
+                 '--tmpfs','/tmp:mode=1777,size=16m','--tmpfs','/run/dawn:uid=33,gid=33,mode=0750,size=1m','-d',new)
+        try:
+            for _ in range(25):
+                if k=='website':
+                    if p.docker('inspect','-f','{{.State.Health.Status}}',name)=='healthy':break
+                else:
+                    if p.docker('exec',name,'sh','-c','curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/v1/settings || true')=='401':break
+                time.sleep(1)
+            else:raise AssertionError('FPM fixture did not become ready')
+        finally:p.docker('rm','-f',name)

@@ -337,3 +337,19 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(SystemExit):self.guard()
 
 if __name__=='__main__':unittest.main()
+
+class FpmRuntime(unittest.TestCase):
+    def test_patch_preserves_runtime(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cfg=Path(folder)/'compose.yaml'
+            self.assertFalse(p.fpm_stack('website',cfg))
+            (cfg.parent/'fpm.conf').touch()
+            self.assertFalse(p.fpm_stack('api',cfg))
+            for k in ('website','publisher'):
+                self.assertTrue(p.fpm_stack(k,cfg))
+                image=p.runtime(k,True)+p.overlay(k,True)
+                self.assertIn('FROM php:8.4-fpm-bookworm',image)
+                self.assertNotIn('apache2',image)
+                self.assertIn('/usr/local/etc/dawn-fpm.conf',image)
+                self.assertIn('apache2',p.overlay(k))
+                self.assertIn('/srv/start.sh' if k=='publisher' else 'HEALTHCHECK',image)

@@ -1,5 +1,22 @@
 # Debian and Ubuntu installers
 
+## Switch managed staging to PHP-FPM
+
+For an existing Debian staging installation, use a verified checkout of this installer release. Keep a second terminal available. The switch briefly recreates the website, private publisher and cache. It leaves the host nginx virtual host, PostgreSQL, API, legacy website and timer deadlines unchanged. Do not start a new development window.
+
+```bash
+sha256sum --strict -c SHA256SUMS &&
+sudo /usr/bin/python3 -I site.py --migrate-fpm &&
+sudo /usr/bin/python3 -I archive_health.py
+```
+
+The pinned web baseline is [f01bcac289](https://github.com/AngeliqueDawnbringer/dawnbringer.net/commit/f01bcac289bb8c4f6815af16aace20814d292aa3). The cache talks to PHP-FPM through a private socket. The publisher keeps its own loopback nginx listener and separate socket. An existing image patcher is upgraded with a checksum-pinned copy. The development updater keeps its existing deadline.
+
+A pending patch, unknown updater, concurrent update, divergent release, insufficient space or failing initial page check stops migration before activation. If the lock is busy, wait for the other update to finish and retry. Never bypass these guards. On failed activation the installer restores previous images and markers and rechecks the old services. The printed root-only backup directory contains image IDs and previous management files. Keep it until the release is accepted. If rollback itself fails, stop and inspect before attempting any further change.
+
+After migration, check that the website, cache and publisher show healthy in `sudo docker ps`, the publisher rejects unauthenticated requests, and archive probes return 200. Review the sanitized diagnostic counters if 503s recur. Existing Apache hosts remain on the old patch path until explicitly migrated.
+
+
 Only launchers live here. Review the scripts before running them. Use a trusted private repository with a protected main branch. Its code runs with installation privileges.
 
 ## Debian host inventory
