@@ -80,7 +80,7 @@ Use patch.py from this repository on the managed installation only. The site.py 
 Download into a private directory on each host and verify the checksum against the reviewed commit before invoking sudo.
 
 ```bash
-curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/patch.py
+curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/2f737cf55b6790cc5e43523f9eafbf6a54e44e5db9357331eb3daa79b07d4d8c/patch.py
 echo 'e7ab719f9f0de23e4d633b544404cd0aee94cacef1c072ac447f42ccbd4bb3e1  patch.py' | sha256sum -c -
 ```
 
@@ -107,3 +107,26 @@ The commands show status, show logs, request an immediate update and disable fut
 The installer compares application file hashes, package inventories and runtime versions, checks candidates without credentials or network, then verifies image IDs and health again after switching. The cache uses a dedicated tag to avoid retagging shared nginx images. Fixed source, runtime, tested and previous tags are reused. Build cache and untagged layers still consume disk. No Docker-wide pruning is performed.
 
 On failure the updater attempts to restore the prior group. Inspect /opt/dawn-patch/*.pending and service logs if rollback fails. The next run attempts recovery before another switch, holding if another deployment replaced the affected images. Do not remove pending records or previous images during recovery. Investigate lock contention and free space before retrying. Keep all backup, certificate and credential management procedures intact.
+
+## Host checks and development handover
+
+Use a private working directory on each host. The following monitor is read-only. It runs once unless you add `--watch`. Validate the checksum before running with sudo.
+
+```bash
+(
+  set -eu
+  umask 077
+  cd "$(mktemp -d)"
+  curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
+  echo '6c8ddcbc9568c7f71ba97e0cf6ebc63996ac7f8169c8e8409133db3ac09c9bb8  monitor.py' | sha256sum -c -
+  sudo /usr/bin/python3 -I monitor.py
+)
+```
+
+Record a snapshot before and after the development deadline on both machines. Watch mode refreshes release and container state every 15 seconds and the more expensive readiness checks every 15 minutes. Unavailable evidence is marked UNKNOWN. Keep the report private.
+
+- Compare the staging SHA, recorded release and running image IDs independently. Inspect failed service results, held releases, patch journals and the most recent successful health checks. Use the role-specific patch status command above if installed.
+- Check free space on the Docker and backup filesystems. Review the API inventory above five revision tags. This is a warning threshold. The temporary updater leaves revision tags. Keep all active, stopped-container, pending, recovery and known-good images. The monitor never deletes images or build cache. Do not globally prune the shared host.
+- The monitor looks for standard local Restic snapshots tagged by role, plus the corresponding isolated restore success message from the verification service. Eight hours for snapshots and eight days for restore checks allow for the six-hour and weekly schedules. Confirm the latest unit results too. Custom repositories require independent evidence. Missing logs, local-only snapshots or a recent save alone cannot establish recoverability. Verify off-host custody separately. Never test a restore against a running database.
+- Check default certificate files and investigate expiry warnings under 14 days. Confirm custom certificate paths and what TLS actually serves separately. No DNS or certificate changes are made.
+- Confirm the temporary timers stop after their next expired tick. Verify worker update and enrollment services, existing maintenance and the independent patch timers. Record any unverified hosts, failed updates, outstanding recovery and the last working revisions before handing over. Do not rerun development installation to check status.

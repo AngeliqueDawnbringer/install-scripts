@@ -2,6 +2,9 @@
 import datetime as dt
 from pathlib import Path
 import re
+import os
+import json
+import ssl
 import shutil
 import subprocess as sp
 import sys
@@ -22,19 +25,102 @@ def revision(path):
     value=read(path)
     return value[:12] if re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?',value) else 'unconfirmed'
 
-def report():
+def freshness(stamp,limit,now=None):
+    if not stamp:return 'UNKNOWN'
+    delta=(time.time() if now is None else now)-stamp
+    if delta<0:return 'UNKNOWN clock mismatch'
+    return ('STALE' if delta>limit*3600 else 'recent')+' %.1f h ago'%(delta/3600)
+
+def snapshot(role,base=Path('/etc/dawn-backup')):
+    # Only the standard local repository. Never execute a shell environment file.
+    repository='/var/backups/dawn-'+role
+    key=str(base/(role+'.key'))
+    config=read(base/(role+'.env')).splitlines()
+    if config!=['RESTIC_REPOSITORY='+repository,'RESTIC_PASSWORD_FILE='+key]:return
+    try:
+        data=json.loads(command('restic','--no-cache','--no-lock','-r',repository,'--password-file',key,
+                                'snapshots','--tag','dawn-'+role,'--latest','1','--json'))
+        if not isinstance(data,list):return
+        times=[dt.datetime.fromisoformat(item['time'].replace('Z','+00:00')) for item in data
+               if 'dawn-'+role in item['tags']]
+        if times and all(t.tzinfo for t in times):return max(times).timestamp()
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError):pass
+
+def restore_evidence(role):
+    expected='dawn-'+role+' restore verification passed'
+    result=command('journalctl','--no-pager','-o','json','-n','1','--grep','^'+expected+'$',
+                   '_SYSTEMD_UNIT=dawn-'+role+'-verify.service')
+    try:
+        entry=json.loads(result)
+        if entry['MESSAGE']==expected:return int(entry['__REALTIME_TIMESTAMP'])/1000000
+    except (ValueError,TypeError,KeyError,OverflowError):pass
+
+def unit_status(unit):
+    result=command('systemctl','show',unit,'-p','LoadState,ActiveState,Result,ExecMainExitTimestamp,NextElapseUSecRealtime')
+    print(unit,result.replace('\n',' ') or 'UNKNOWN')
+
+def certificate(label,cert):
+    line=command('openssl','x509','-noout','-enddate','-in',cert) if cert.is_file() else ''
+    try:
+        end=ssl.cert_time_to_seconds(line.split('=',1)[1])
+        remaining=(end-time.time())/86400
+        state='EXPIRED' if remaining<=0 else 'DUE' if remaining<14 else 'expires'
+        print(label,state,line.split('=',1)[1],'(%.1f days)'%remaining)
+    except (ValueError,IndexError,OverflowError):print(label,'expiry UNKNOWN')
+
+def retention():
+    listing=command('docker','image','ls','--no-trunc','--format','{{.Repository}}:{{.Tag}} {{.ID}}')
+    if not listing:
+        print('Dawn image inventory UNKNOWN')
+        return
+    releases=set()
+    rollback=set()
+    for line in listing.splitlines():
+        if re.fullmatch(r'dawn-api-local:[0-9a-f]{40}(?:[0-9a-f]{24})? sha256:[0-9a-f]{64}',line):
+            releases.add(line.split()[0])
+        if re.fullmatch(r'dawn-(?:(?:patch-[a-z]+|web-website):previous|mail-worker-previous:latest) sha256:[0-9a-f]{64}',line):
+            rollback.add(line.split()[0])
+    print('API revision tags',len(releases),'REVIEW retention' if len(releases)>5 else '')
+    print('Previous tags',', '.join(sorted(rollback)) or 'none seen')
+    print('Inventory only. Untagged layers and build cache are outside this count.')
+
+def readiness(server,worker):
+    print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
+          'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
+    retention()
+    for role,found in [('server',server),('worker',worker)]:
+        if not found:continue
+        for suffix in ('timer','service'):unit_status('dawn-patch@'+role+'.'+suffix)
+    for group in ('web','api','worker'):
+        if Path('/opt/dawn-patch',group+'.pending').exists():print('HELD interrupted image deployment',group)
+    if server:
+        for role in ('web','api'):
+            print(role,'local snapshot',freshness(snapshot(role),8),'restore verification log',freshness(restore_evidence(role),192))
+            for action in ('save','verify'):unit_status('dawn-'+role+'-'+action+'.service')
+        for name in ('issuer','ca'):certificate(name,Path('/var/lib/dawn-api/public',name+'.pem'))
+        for domain in ('new','api','broker'):
+            certificate(domain,Path('/etc/letsencrypt/live',domain+'.dawnbringer.net','fullchain.pem'))
+    if worker:
+        for unit in ('dawn-worker-update.service','dawn-worker-enroll.service','dawn-worker-maintenance@weekly.service'):
+            unit_status(unit)
+        certificate('Worker',Path('/etc/dawn-worker/worker.crt'))
+    if not (server or worker):print('Dawn installation not detected. Verify local Docker access.')
+
+def report(full=True):
     print(dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
     end=read('/opt/dawn-dev/until')
     if end.isdecimal() and len(end)<12:
         left=int(end)-time.time()
         print('Development window', 'expired' if left<=0 else '%.1f hours remaining'%(left/3600))
     else: print('No readable development deadline')
+    detected=set()
     for role,project,marker,failed in [
         ('site','dawn-web','/opt/dawn-web/staging-active','/opt/dawn-web/staging-failed'),
         ('api','dawn-api','/opt/dawn-dev/api-active','/opt/dawn-dev/api-failed'),
         ('worker','dawn-mail-worker','/opt/dawn-worker/revision',None)]:
         containers=command('docker','ps','-aq','--filter','label=com.docker.compose.project='+project).splitlines()
         if not containers and not Path('/opt/dawn-dev',role).exists(): continue
+        detected.add(role)
         unit='dawn-dev@'+role
         print('\n'+role,'last recorded revision',revision(marker))
         if failed and Path(failed).exists(): print('HELD',revision(failed))
@@ -44,27 +130,27 @@ def report():
         for cid in containers:
             detail=command('docker','inspect','--format','{{.Name}} {{.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}} {{.State.StartedAt}} restarts={{.RestartCount}}',cid)
             print(re.sub('sha256:([a-f0-9]{12})[a-f0-9]{52}',r'\1',detail) or 'Container unavailable')
+    if full:readiness(bool(detected & {"api","site"}),"worker" in detected)
     root=command('docker','info','--format','{{.DockerRootDir}}')
     print()
-    for path in dict.fromkeys(['/opt','/var/lib',root]):
+    for path in dict.fromkeys(['/opt','/var/lib','/var/backups',root]):
         if path and Path(path).is_dir():
             total,_,free=shutil.disk_usage(path)
             print(path, '%.1f GiB free (%.0f%%)'%(free/2**30,100*free/total))
-    for name in ('issuer','ca'):
-        cert=Path('/var/lib/dawn-api/public',name+'.pem')
-        if cert.is_file(): print(name,command('openssl','x509','-noout','-enddate','-in',cert) or 'unreadable')
-    worker=Path('/etc/dawn-worker')
-    if (worker/'worker.crt').is_file():
-        for cert in [worker/'worker.crt']:
-            expiry=command('openssl','x509','-noout','-enddate','-in',cert)
-            if expiry: print(cert.name,expiry)
+            if free<max(4*2**30,total//10):print('LOW free space',path)
     print('Recorded revisions and running image IDs are separate evidence. A service start alone does not prove a successful release.')
 
 if __name__=='__main__':
+    os.environ.clear()
+    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root' if os.geteuid()==0 else '/nonexistent',
+                      LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
     if sys.argv[1:] not in ([],['--watch']):raise SystemExit('Use --watch for 15-second snapshots')
     try:
+        next_check=0
         while True:
-            report()
+            full=time.monotonic()>=next_check
+            report(full)
+            if full:next_check=time.monotonic()+900
             if len(sys.argv)==1:break
             time.sleep(15)
     except KeyboardInterrupt:pass

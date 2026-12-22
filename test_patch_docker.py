@@ -6,6 +6,65 @@ import sys
 import time
 import patch as p
 
+def api_switch(root,cfg,old):
+    # No live socket directory. Remap only the host side of the loopback probes.
+    import json
+    from unittest.mock import patch
+    sockets=root/'sockets'
+    fixture=root/'fixture.py'
+    fixture.write_text("""import http.server,os,socketserver,sys,time
+if sys.argv[1]=='observer':
+    time.sleep(600)
+    sys.exit(0)
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert sys.argv[1]=='public'
+        data={'/health':b'{"status":"ok"}','/v1/basic/amp/status':b'{"items":[{"online":1}]}'}
+        self.send_response(200 if self.path in data else 404)
+        self.end_headers()
+        self.wfile.write(data.get(self.path,b''))
+    def do_POST(self):
+        assert sys.argv[1]=='broker' and self.path=='/exchange'
+        self.send_response(403)
+        self.end_headers()
+path='/socket/http.sock'
+if os.path.exists(path):os.unlink(path)
+socketserver.UnixStreamServer(path,Handler).serve_forever()
+""")
+    fixture.chmod(0o644)
+    services={}
+    p.ROOT=root
+    for name in p.GROUPS['api']:
+        folder=sockets/name
+        folder.mkdir(parents=True)
+        folder.chmod(0o777)
+        services[name]={'image':'dawn-api-local:patch-current','network_mode':'none','read_only':True,
+            'command':['python3','-B','/test.py',name],'user':'32001:32001',
+            'volumes':[str(folder)+':/socket',str(fixture)+':/test.py:ro']}
+    cfg.write_text(json.dumps({'services':services}))
+    candidate=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-api:tested')
+    assert old!=candidate
+    p.docker('tag',old,'dawn-api-local:patch-current')
+    def paths(name):
+        assert name=='/var/lib/dawn-api/sockets'
+        return sockets
+    prior=dict.fromkeys(services,old)
+    updated=dict.fromkeys(services,candidate)
+    try:
+        p.dc('api',cfg,'up','-d','--pull','never')
+        with patch.object(p,'Path',side_effect=paths):
+            time.sleep(2)
+            p.health('api',cfg)
+            assert p.current('api',cfg)==prior
+            record=root/'api.pending'
+            p.write(record,json.dumps(dict(config=str(cfg),old=prior,new=updated,changed=list(services))).encode())
+            p.apply('api',cfg,updated,list(services))
+            assert p.current('api',cfg)==updated
+            p.recover('api',cfg,record)
+            assert not record.exists() and p.current('api',cfg)==prior
+            print('API, broker and observer activation and journal recovery passed')
+    finally:p.dc('api',cfg,'down')
+
 def exercise(k,root):
     # All fixtures contain public dummy files. No live mounts or applications.
     cfg=root/'compose.yaml'
@@ -24,6 +83,7 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     p.docker('build','-t',tag,'-',body='FROM '+p.BASE[k]+'\n'+stub[k]+'\n',timeout=300)
     old=p.docker('image','inspect','--format','{{.Id}}',tag)
     new=p.build(k,old,cfg)
+    if k=='api':return api_switch(root,cfg,old)
     if k!='mail':return
     p.ROOT=root
     cfg.write_text('services:\n  mail:\n    image: dawn-mail-worker-mail\n    read_only: true\n    tmpfs: ["/tmp"]\n')
