@@ -1,5 +1,5 @@
 """Update the existing staging website only. Run as root with python3 -I."""
-import hashlib, re, fcntl, json, os, statistics, subprocess as sp, sys, tempfile, time
+import hashlib, re, fcntl, io, json, os, statistics, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
 HOST = "new.dawnbringer.net"
@@ -201,6 +201,67 @@ test -d /srv/web/app
 find /srv/web -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l >/dev/null""")
     print('Website candidate passed',candidate,'PHP',versions[0],'->',versions[1],flush=True)
 
+def source_dockerfile(kind,base):
+    """Keep the tested runtime, including previously applied security fixes.
+
+    A build can replace only the same application paths as the pinned original
+    Dockerfile. The bind mount is the disposable build context, not a host mount.
+    No package manager, external build dependency or new runtime configuration.
+    """
+    if kind=='website':
+        require(base in ('dawn-web-website','dawn-web-website:latest'),'Unexpected source base')
+        return f"""FROM {base}
+USER root
+RUN --mount=type=bind,target=/source,readonly set -eu; \\
+    rm -rf /srv/web/app /srv/web/views /srv/web/public; \\
+    install -d /srv/web/app /srv/web/views /srv/web/public/assets; \\
+    install -m 0644 /source/app/content.php /source/app/article.php /source/app/media.php /source/app/network.php /source/app/BetaGate.php /srv/web/app/; \\
+    cp -R /source/views/. /srv/web/views/; \\
+    install -m 0644 /source/public/assets/*.woff /source/public/assets/mark.svg /srv/web/public/assets/; \\
+    install -m 0644 /source/public/index.php /srv/web/public/
+USER www-data
+"""
+    require(kind=='api' and re.fullmatch(r'dawn-api-local:(?:[0-9a-f]{40}|[0-9a-f]{64}|patch-current|dev-blue|dev-green)',base),
+            'Unexpected source base')
+    return f"""FROM {base}
+USER root
+RUN --mount=type=bind,target=/source,readonly set -eu; \\
+    install -m 0644 /source/basic.py /source/broker.py /source/observe.py /source/pgstore.py /app/
+USER 32001:32001
+"""
+
+def source_archive(path,base):
+    data=source_dockerfile('website',base).encode()
+    with tarfile.open(path,'a') as archive:
+        # A Git archive must not supply our generated build instructions.
+        require('Dockerfile.dawn-source' not in archive.getnames(),'Unexpected build instructions')
+        member=tarfile.TarInfo('Dockerfile.dawn-source')
+        member.size=len(data)
+        member.mode=0o644
+        archive.addfile(member,io.BytesIO(data))
+
+def source_image(image):
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}',image),'Unexpected source image ID')
+    info=json.loads(read('docker','image','inspect',image))
+    require(len(info)==1 and info[0]['Id']==image,'Image changed')
+    layers=info[0]['RootFS']['Layers']
+    require(isinstance(layers,list) and layers and all(re.fullmatch(r'sha256:[a-f0-9]{64}',x) for x in layers),
+            'Unexpected image layer inventory')
+    config=info[0]['Config']
+    return layers,{k:config.get(k) for k in ('User','Env','Entrypoint','Cmd','WorkingDir','Healthcheck','ExposedPorts','Volumes','StopSignal')}
+
+def source_capacity(image):
+    layers,_=source_image(image)
+    # One filesystem layer per source release. Leave headroom for the storage
+    # driver's limits; never prune images belonging to this or another project.
+    require(len(layers)<90,'Source layer budget reached; reviewed runtime refresh required')
+
+def source_verify(previous,candidate):
+    old,oldconfig=source_image(previous)
+    new,newconfig=source_image(candidate)
+    require(new[:len(old)]==old and len(new) in (len(old),len(old)+1),'Source candidate replaced runtime layers')
+    require(oldconfig==newconfig,'Source candidate changed runtime configuration')
+
 def deploy_promoted():
     require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
     require(KEY.is_file() and (BASE/".managed").is_file() and (BASE/"ready").is_file()
@@ -230,25 +291,29 @@ def deploy_promoted():
     tag=read("docker","inspect","-f","{{.Config.Image}}",cid)
     require(tag in ("dawn-web-website","dawn-web-website:latest"),"Unexpected image")
     old=read("docker","inspect","-f","{{.Image}}",cid)
+    require(read('docker','image','inspect','-f','{{.Id}}',tag)==old,'Website rollback tag does not match the running container')
+    source_capacity(old)
     candidate="dawn-web-website:candidate"
     development_space()
     print("Building staging website",target,flush=True)
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
-        run(*git,"archive","--format=tar","--output="+tmp+"/build.tar",target,
-            "app","views","public","stack/Dockerfile","stack/Dockerfile.dockerignore","stack/publisher","stack/http.conf",*(["stack/fpm.conf"] if (SRC/"stack/fpm.conf").is_file() else []))
+        run(*git,"archive","--format=tar","--output="+tmp+"/build.tar",target,"app","views","public")
+        source_archive(tmp+"/build.tar",tag)
         with open(tmp+"/build.tar","rb") as context:
-            sp.run(["docker","build","--target","website","-f","stack/Dockerfile","-t",candidate,"-"],
+            sp.run(["docker","build","--builder","default","--pull=false","--network=none","-f","Dockerfile.dawn-source","-t",candidate,"-"],
                    stdin=context,check=True)
     development_space()
     candidate_id=read("docker","image","inspect","-f","{{.Id}}",candidate)
     try:
+        source_verify(old,candidate_id)
         website_preflight(old,candidate_id)
     except Exception:
         failed.write_text(target+"\n")
         raise
     require(active(),"Development window closed during website build")
     require(read(*dc,"ps","-q","website")==cid and
-            read("docker","inspect","-f","{{.Image}}",cid)==old,"Website changed during build")
+            read("docker","inspect","-f","{{.Image}}",cid)==old and
+            read('docker','image','inspect','-f','{{.Id}}',tag)==old,"Website changed during build")
     run("docker","tag",old,"dawn-web-website:previous")
     def activate(image):
         run("docker","tag",image,tag)
@@ -347,23 +412,32 @@ def api_release():
     slot=next_slot(list(old.values()))
     require(len(digests)==1 and read('docker','image','inspect','-f','{{.Id}}',name) in digests,
             'API rollback tag does not match the running containers')
+    base='dawn-api-local:'+next(iter(old.values()))
+    previous=next(iter(digests))
+    source_capacity(previous)
     image='dawn-api-local:'+slot
     development_space()
     with tempfile.TemporaryDirectory(dir=DEV) as tmp:
-        import shutil
-        for name in (*API_FILES,'relay.py','worker/enroll.py','enrollment/authority.py','enrollment/server.py',
-                     'debian/tasks.py','debian/Dockerfile','debian/Dockerfile.dockerignore'):
-            dst=Path(tmp)/name
-            dst.parent.mkdir(exist_ok=True)
-            if name in API_FILES:
-                dst.write_bytes(sp.check_output([*git,'show',target+':'+name]))
-            else: shutil.copyfile(src/name,dst)
-        run('docker','build','-t',image,'-f',Path(tmp)/'debian/Dockerfile',tmp)
-    run('docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',image,
-        'python3','-c','import basic,broker,observe,pgstore; assert callable(basic.application) and callable(broker.worker_api)')
+        for filename in API_FILES:
+            (Path(tmp)/filename).write_bytes(sp.check_output([*git,'show',target+':'+filename]))
+        dockerfile=Path(tmp)/'Dockerfile.dawn-source'
+        dockerfile.write_text(source_dockerfile('api',base))
+        run('docker','build','--builder','default','--pull=false','--network=none','-t',image,'-f',dockerfile,tmp)
     development_space()
     candidate_id=read('docker','image','inspect','-f','{{.Id}}',image)
     require(re.fullmatch(r'sha256:[a-f0-9]{64}',candidate_id),'Unexpected candidate image ID')
+    try:
+        source_verify(previous,candidate_id)
+        run('docker','run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL',candidate_id,
+            'python3','-c','import basic,broker,observe,pgstore; assert callable(basic.application) and callable(broker.worker_api)')
+    except Exception:
+        write(failed,target)
+        raise
+    require(read('docker','image','inspect','-f','{{.Id}}',base)==previous,'API rollback tag changed during build')
+    for service in services:
+        cid=read(*dc,'ps','-q',service)
+        require(read('docker','inspect','-f','{{.Config.Image}} {{.Image}}',cid)==base+' '+previous,
+                'API changed during build')
     def up(service,revision):
         os.environ['DAWN_REV']=revision
         run(*dc,'up','-d','--wait','--wait-timeout','100','--no-build','--no-deps','--force-recreate',service)
@@ -477,7 +551,7 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','fb165f5ee9778bcca39e49e9f8b99f58d51606efb08a9e74cacfefbd5963a6b8'),'Unrecognised installed updater')
+    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','fb165f5ee9778bcca39e49e9f8b99f58d51606efb08a9e74cacfefbd5963a6b8','54ca56b364d942897795fddcf341191723772ded07ee382c2e05f3c83c31a9ff'),'Unrecognised installed updater')
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')
