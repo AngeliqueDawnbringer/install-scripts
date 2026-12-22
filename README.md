@@ -148,15 +148,20 @@ The installed development poller has no schema deployment step. Do not reinstall
 
 Use only on the Debian server during an active development window. Check the monitoring report first. Resolve any pending patch recovery before continuing. Install the matching patch.py above first if the independent timer is present. The site updater checks the installed patcher for compatibility. Neither command changes the worker updater.
 
-In a new private directory run this block once. It checks the downloaded file and the previous updater version before atomically replacing only the polling executable. The two deadline checks must print the same value.
+In a new private directory run this block once using `REV` set to the complete commit SHA of a reviewed, successful installer main CI run. It checks the downloaded file and the previous updater version before atomically replacing only the polling executable. The two deadline checks must print the same value. The reviewed website supply-chain workflow at `.github/workflows/supply.yml` is permitted as CI metadata, not copied into the runtime build archive. Other workflow files, Compose, SQL and host changes are still outside the automatic website update scope. A metadata-only release does not recreate a container.
 
 ```bash
 (
   set -eu
   umask 077
+  test "${#REV}" = 64
   cd "$(mktemp -d)"
-  curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
-  echo '36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc  site.py' | sha256sum -c -
+  base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
+  curl -qfsSLo site.py "$base/site.py"
+  curl -qfsSLo SHA256SUMS "$base/SHA256SUMS"
+  grep -E '^[0-9a-f]{64}  site[.]py$' SHA256SUMS >site.sha256
+  test "$(wc -l <site.sha256)" = 1
+  sha256sum --strict -c site.sha256
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
   sudo /usr/bin/python3 -I site.py --refresh-server
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
