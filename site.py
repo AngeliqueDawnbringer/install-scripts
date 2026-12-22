@@ -644,8 +644,13 @@ def agent_status():
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
 
 FPM_REV='f01bcac289bb8c4f6815af16aace20814d292aa3'
+# SHA256SUMS at install-scripts 159b14f2eb991dacd9bd97c21f11db64c64f44d1ac1cfccfb8e708f079ac827d
+EARLY_PATCH='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
 OLD_PATCH='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
 APPROVED_DEV=(ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc')
+
+def verify_installed_patcher(digest):
+    require(digest in (EARLY_PATCH,OLD_PATCH,PATCH_SHA),'Review installed patcher')
 
 def switch_fpm():
     """Explicit, pinned staging migration. No database or timer changes."""
@@ -682,7 +687,8 @@ def switch_fpm():
                     'Unsafe development updater')
             require(hashlib.sha256(snapshot[live]).hexdigest() in APPROVED_DEV,'Review installed development updater')
         if PATCH_PATH.exists():
-            require(hashlib.sha256(snapshot[PATCH_PATH]).hexdigest() in (OLD_PATCH,PATCH_SHA),'Review installed patcher')
+            require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
+            verify_installed_patcher(hashlib.sha256(snapshot[PATCH_PATH]).hexdigest())
             replacement=pinned('patch.py',PATCH_SHA,PATCH_REV)
         development_space()
         REV=FPM_REV

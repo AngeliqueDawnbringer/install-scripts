@@ -908,3 +908,12 @@ class FpmSwitch(unittest.TestCase):
                         self.assertIn('--no-deps',c.args)
                         self.assertNotIn('db-web',c.args)
                         self.assertIn('--wait',c.args)
+
+    def test_patcher_history(self):
+        verify=g['verify_installed_patcher']
+        historical='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
+        for digest in (historical,g['OLD_PATCH'],g['PATCH_SHA']):
+            verify(digest)
+        for digest in ('',historical[:-1],historical[:-1]+'0','0'*64):
+            with self.assertRaisesRegex(RuntimeError,'Review installed patcher'):
+                verify(digest)
