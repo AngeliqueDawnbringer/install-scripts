@@ -179,7 +179,15 @@ def verify_reports(fetch=get):
         example=re.sub(r'<!--.*?-->','',fetch(sample),flags=re.S)
         report=Lists(page)
         demo=Lists(example)
-        if (report.sources!=[API+'reports/dawnbringer.net'] or
+        expected=API+'reports/dawnbringer.net'
+        if name=='reputation' and report.sources==[API+MAP]:
+            expected=API+MAP
+            for key in ('spf','dmarc'):
+                if '/tools/services/?domain=dawnbringer.net&saved='+key not in report.links:
+                    raise ValueError('Missing saved sender detail link')
+            if not all(token in page for token in ('{{#mailPolicy}}','{{#snapshotUnavailable}}','{{#stale}}')):
+                raise ValueError('Missing sender evidence states')
+        if (report.sources!=[expected] or
                 '<h3>'+REPORTS[name]+'</h3>' not in page or
                 '<h1>dawnbringer.net</h1>' not in page or 'northlight.example' in page or
                 'id="scope-report"' not in page or '{{#empty}}' not in page or '<div fallback>' not in page or
