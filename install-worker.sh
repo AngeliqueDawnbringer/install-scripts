@@ -8,7 +8,7 @@ log_notice() {
 }
 
 relay_record() {
-    dig +time=3 +tries=1 +short TXT _notify.workers.dawnbringer.net. 2>/dev/null | python3 -c '
+    dig +time=3 +tries=1 +short TXT _notify.broker.dawnbringer.net. 2>/dev/null | python3 -c '
 import sys,shlex
 try:
     records=["".join(shlex.split(line)) for line in sys.stdin]

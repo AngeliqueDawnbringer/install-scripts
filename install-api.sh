@@ -19,7 +19,7 @@ preflight() {
     nginx -t
     nginx -T 2>/dev/null | awk '
         /^# configuration file / {file=$4}
-        /^[[:space:]]*server_name[[:space:]]/ && /(^|[[:space:]])(api|workers)\.dawnbringer\.net[;[:space:]]/ {print file,$0}
+        /^[[:space:]]*server_name[[:space:]]/ && /(^|[[:space:]])(api|broker)\.dawnbringer\.net[;[:space:]]/ {print file,$0}
         /^[[:space:]]*user[[:space:]]/ {print $0}'
     df -h /var/lib
 }

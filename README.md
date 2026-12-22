@@ -36,3 +36,9 @@ Workers also support temporary accelerated checks via an optional expiring DNS h
 ## Optional signed management releases
 
 Bootstrap once and verify your administrator's dedicated Ed25519 public signing key fingerprint. Then run `sudo bash install-worker.sh --trust-release-key ./dawn-release.pub`. Only transfer the public key. This replaces the existing trust pin. The manager remains inactive without a pin. It checks hourly and during accelerated DNS checks. Signed management releases can change host services and run as root. The independent recovery component and trust pin are maintained manually. Application code still follows private main separately. See the private worker README for signing and recovery.
+
+## Existing Debian broker update
+
+On a managed d8a9da7 API host use sudo bash broker.sh to stage the pinned broker release and switch the controller. It builds a matching image for future operations. It leaves running containers, databases, CA material and nginx sites in place. It saves the previous controller path and template backup location. Before activating the new hostname, rollback consists of restoring those two templates, switching /opt/dawn-api/current back to the printed previous release and checking nginx -t. Do not remove any already active legacy mTLS site before its workers move.
+
+Run sudo /usr/local/sbin/dawn-api broker check and confirm broker.dawnbringer.net points to this host before enabling HTTPS. Use DNS only initially. For Cloudflare rollout, preserve mTLS through TCP passthrough or separately implement and validate trusted edge authentication. See the private Debian README for activation, renewal and verification.
