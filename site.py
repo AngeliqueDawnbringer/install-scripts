@@ -642,8 +642,11 @@ def agent_status():
     elif (DEV/'policy-v1.done').exists():status='verified at activation'
     print('Policy v1',status)
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
+    saved=DEV/'service-map-active'
+    print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')
 
 SERVICE_MAP_API_REV='c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84'
+SERVICE_MAP_SOURCE='498fc34e8dd1b2f4b2c6'
 SERVICE_MAP_DOMAIN='dawnbringer.net'
 SERVICE_MAP_FEATURES='addresses,dnssec,nameservers,rdap,tlsa'
 SERVICE_MAP_FIELDS=('addresses','nameservers','tlsa','registrar','expires','dnssec')
@@ -658,8 +661,7 @@ def enable_service_map():
         require(src.parent==API/'releases' and (API/'.managed').is_file(),
                 'Managed API required')
         rev=(DEV/'api-active').read_text().strip()
-        require(re.fullmatch('[a-f0-9]{64}',rev),'Unexpected API release marker')
-        run('git','-C',src,'merge-base','--is-ancestor',SERVICE_MAP_API_REV,rev)
+        require(rev==SERVICE_MAP_API_REV,'Service Map activation requires the reviewed API release')
         os.environ.update(STATE='/var/lib/dawn-api',
                           WEB_GID=Path('/etc/dawn-api/web-gid').read_text().strip(),
                           DAWN_REV=rev)
@@ -674,6 +676,10 @@ def enable_service_map():
         observed=json.loads(read(*observer,'run',SERVICE_MAP_DOMAIN).splitlines()[-1])
         require(all(isinstance(observed.get(key),str) and observed[key] for key in SERVICE_MAP_FIELDS),
                 'Passive observation did not return every approved field')
+        status=json.loads(read('curl','-qfsS','--max-time','15',
+            'https://api.dawnbringer.net/v1/basic/amp/status?proof='+str(time.time_ns())))
+        require(status.get('source_id')==SERVICE_MAP_SOURCE,
+                'Public API source does not match the reviewed release')
         proof=json.loads(read('curl','-qfsS','--max-time','15',
             'https://api.dawnbringer.net/v1/basic/amp/reports/'+SERVICE_MAP_DOMAIN+'?proof='+str(time.time_ns())))
         item=proof.get('items',[{}])[0]
@@ -681,6 +687,8 @@ def enable_service_map():
         require(all(published.get(label) for label in
                     ('Web addresses','Nameservers','TLSA','Registrar','Expiry','DNSSEC')),
                 'Public report did not expose every approved field')
+        write(DEV/'service-map-active',json.dumps(dict(api=rev,source=SERVICE_MAP_SOURCE,
+              checked=int(time.time())),sort_keys=True)+'\n')
     print('Service Map observations verified for',SERVICE_MAP_DOMAIN,'. Timer deadlines unchanged.')
 
 FPM_REV='f01bcac289bb8c4f6815af16aace20814d292aa3'
