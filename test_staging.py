@@ -186,6 +186,10 @@ class Stage(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError,'patch recovery'):g[name]()
 
     def test_enable_service_map_is_fixed_scoped_and_read_back(self):
+        for scenario in ('revision','dev-blue','dev-green','patch-current','mixed','stopped','tag-drift','wrong-local','wrong-public'):
+            with self.subTest(scenario=scenario):self.service_map_activation(scenario)
+
+    def service_map_activation(self,scenario):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
             root=Path(d)
             src=root/'api/releases/v1'
@@ -199,7 +203,17 @@ class Stage(unittest.TestCase):
             observed='{"addresses":"192.0.2.1","nameservers":"ns.example","tlsa":"present","registrar":"Example Registrar","expires":"2027-01-01","dnssec":"signed"}'
             status='{"source_id":"'+g['SERVICE_MAP_SOURCE']+'","items":[{"online":1,"available":1}]}'
             proof='{"items":[{"fields":[{"label":"Web addresses","latest":"192.0.2.1"},{"label":"Nameservers","latest":"ns.example"},{"label":"TLSA","latest":"present"},{"label":"Registrar","latest":"Example Registrar"},{"label":"Expiry","latest":"2027-01-01"},{"label":"DNSSEC","latest":"signed"}]}]}'
-            reads=Mock(side_effect=['a'*12,'dawn-api-local:'+g['SERVICE_MAP_API_REV']+' '+image,observed,status,proof])
+            tag=scenario if scenario in ('dev-blue','dev-green','patch-current') else g['SERVICE_MAP_API_REV']
+            name='dawn-api-local:'+tag
+            wrong='sha256:'+'2'*64
+            rows=[]
+            for idx in range(3):
+                rows+=['a'*12,name+' '+(wrong if scenario=='mixed' and idx==2 else image)+' '+('false' if scenario=='stopped' and idx==2 else 'true')]
+            wrong_status=status.replace(g['SERVICE_MAP_SOURCE'],'0'*20)
+            rows += [wrong if scenario=='tag-drift' else image,
+                     wrong_status if scenario=='wrong-local' else status,
+                     wrong_status if scenario=='wrong-public' else status,observed,proof]
+            reads=Mock(side_effect=rows)
             calls=Mock()
             real=Path.read_text
             def read_file(path,*args,**kwargs):
@@ -211,6 +225,11 @@ class Stage(unittest.TestCase):
             with patch.dict(g,DEV=root/'dev',API=root/'api',PATCH_PATH=root/'patch/patch.py',
                             active=Mock(return_value=True),read=reads,run=calls),\
                  patch.object(Path,'read_text',read_file),patch('builtins.open',side_effect=locked):
+                if scenario in ('mixed','stopped','tag-drift','wrong-local','wrong-public'):
+                    with self.assertRaises(RuntimeError):g['enable_service_map']()
+                    calls.assert_not_called()
+                    self.assertFalse((root/'dev/service-map-active').exists())
+                    return
                 g['enable_service_map']()
             observer=['docker','compose','--env-file','/dev/null','-p','dawn-api','-f',
                       src/'debian/compose.yaml','--profile','signed','exec','-T','observer',
@@ -220,6 +239,7 @@ class Stage(unittest.TestCase):
             self.assertFalse(any('up' in c.args or 'systemctl' in c.args for c in calls.call_args_list))
             marker=g['json'].loads((root/'dev/service-map-active').read_text())
             self.assertEqual((marker['api'],marker['source']),(g['SERVICE_MAP_API_REV'],g['SERVICE_MAP_SOURCE']))
+            self.assertEqual(marker['image'],image)
 
     def test_api(self):
         for failure in (False,True):
