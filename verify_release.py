@@ -150,13 +150,15 @@ def verify_experience(fetch=get):
 
 def verify_tools(fetch):
     # Parse markup only. Never request a worker lookup URL from a document.
-    overview=Lists(fetch('/tools/')).sources
-    expected=[API+'reports/dawnbringer.net']
+    html=fetch('/tools/')
+    overview=Lists(html).sources
+    expected=[API+'reports/dawnbringer.net']*2
     for key in CHECKS:
         url=API+key+'/dawnbringer.net'
         expected.extend([url,url+'?follow=1',url+'?follow=1&round=2'])
-    if sorted(overview)!=sorted(expected):
-        raise ValueError('Expected five checks with two bounded reads each and one report')
+    if (sorted(overview)!=sorted(expected) or 'id="web-dns-profile"' not in html or
+            'Opening this summary starts no new checks' not in html):
+        raise ValueError('Expected five checks, two passive report views and the Web and DNS summary')
     page=fetch('/tools/services/?domain=dawnbringer.net')
     if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
         raise ValueError('Expected one saved Service Map read')
