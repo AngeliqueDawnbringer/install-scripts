@@ -168,18 +168,25 @@ Future application deployments alternate dev-blue and dev-green API tags and che
 
 ## Host checks and development handover
 
-Use a private working directory on each host. The following monitor is read-only. It runs once unless you add `--watch`. Validate the checksum before running with sudo.
+Use a private working directory on each host. The following monitor is read-only. It runs once unless you add `--watch`. Select `REV` from a reviewed, successful installer main CI run (the complete commit SHA). Fetch both the monitor and its checksum manifest from that immutable revision, rather than pairing a changing main branch with an older hard-coded hash.
 
 ```bash
 (
   set -eu
   umask 077
+  test "${#REV}" = 64
   cd "$(mktemp -d)"
-  curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '850a0d025eeca6d1d654836d3be1d7cbf247f9cbd56212bc7d71b503d4f2ab83  monitor.py' | sha256sum -c -
+  base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
+  curl -qfsSLo monitor.py "$base/monitor.py"
+  curl -qfsSLo SHA256SUMS "$base/SHA256SUMS"
+  grep -E '^[0-9a-f]{64}  monitor[.]py$' SHA256SUMS >monitor.sha256
+  test "$(wc -l <monitor.sha256)" = 1
+  sha256sum --strict -c monitor.sha256
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
+
+On Debian, the full monitor check also reads the fixed Dawnbringer Service Map report through the local public API socket and through the normal cached public HTTPS URL. It reports the activation receipt separately from both current report projections, including observation age and the number of six expected fields published. A field marked unknown is inconclusive rather than absent. Missing fields are named; DNS record values are not printed. These are passive saved-report reads, not new worker jobs, container health checks or automated recovery actions. A local/public difference may be the HTTP cache; compare report dates before investigating. The activation receipt alone does not establish that the current report is populated.
 
 The rollback inventory checks the managed Compose path and file digest against the last successful patch before comparing image IDs. It holds a mixed API inventory or pending worker recovery. Missing evidence or a changed deployment needs operator review. Matching IDs and configuration alone cannot establish service health.
 
