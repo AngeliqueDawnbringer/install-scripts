@@ -666,20 +666,31 @@ def enable_service_map():
                           WEB_GID=Path('/etc/dawn-api/web-gid').read_text().strip(),
                           DAWN_REV=rev)
         dc=['docker','compose','--env-file','/dev/null','-p','dawn-api','-f',src/'debian/compose.yaml','--profile','signed']
-        cid=read(*dc,'ps','-q','observer')
-        require(re.fullmatch('[0-9a-f]{12,64}',cid or ''),'Observer is not running')
-        name,image=read('docker','inspect','-f','{{.Config.Image}} {{.Image}}',cid).split()
-        require(name=='dawn-api-local:'+rev and re.fullmatch('sha256:[a-f0-9]{64}',image),
-                'Observer does not match the active API release')
+        running=[]
+        allowed={'dawn-api-local:'+tag for tag in (rev,'dev-blue','dev-green','patch-current')}
+        for service in ('public','broker','observer'):
+            cid=read(*dc,'ps','-q',service)
+            require(re.fullmatch('[0-9a-f]{12,64}',cid or ''),service+' is not running')
+            name,image,state=read('docker','inspect','-f','{{.Config.Image}} {{.Image}} {{.State.Running}}',cid).split()
+            require(name in allowed and re.fullmatch('sha256:[a-f0-9]{64}',image) and state=='true',
+                    service+' does not match a managed running image')
+            running.append((name,image))
+        require(len(set(running))==1,'Mixed API release; review deployment before activation')
+        name,image=running[0]
+        require(read('docker','image','inspect','-f','{{.Id}}',name)==image,
+                'Managed API tag no longer matches the running image')
+        local=json.loads(read('curl','-qfsS','--max-time','10','--unix-socket',
+            '/var/lib/dawn-api/sockets/public/http.sock','http://localhost/v1/basic/amp/status'))
+        status=json.loads(read('curl','-qfsS','--max-time','15',
+            'https://api.dawnbringer.net/v1/basic/amp/status?proof='+str(time.time_ns())))
+        require(local.get('source_id')==status.get('source_id')==SERVICE_MAP_SOURCE,
+                'Local and public API sources must match the reviewed release')
+        require(active(),'Development window closed during preflight')
         observer=[*dc,'exec','-T','observer','python3','-I','observe.py']
         run(*observer,'extend',SERVICE_MAP_DOMAIN,SERVICE_MAP_FEATURES)
         observed=json.loads(read(*observer,'run',SERVICE_MAP_DOMAIN).splitlines()[-1])
         require(all(isinstance(observed.get(key),str) and observed[key] for key in SERVICE_MAP_FIELDS),
                 'Passive observation did not return every approved field')
-        status=json.loads(read('curl','-qfsS','--max-time','15',
-            'https://api.dawnbringer.net/v1/basic/amp/status?proof='+str(time.time_ns())))
-        require(status.get('source_id')==SERVICE_MAP_SOURCE,
-                'Public API source does not match the reviewed release')
         proof=json.loads(read('curl','-qfsS','--max-time','15',
             'https://api.dawnbringer.net/v1/basic/amp/reports/'+SERVICE_MAP_DOMAIN+'?proof='+str(time.time_ns())))
         item=proof.get('items',[{}])[0]
@@ -687,7 +698,7 @@ def enable_service_map():
         require(all(published.get(label) for label in
                     ('Web addresses','Nameservers','TLSA','Registrar','Expiry','DNSSEC')),
                 'Public report did not expose every approved field')
-        write(DEV/'service-map-active',json.dumps(dict(api=rev,source=SERVICE_MAP_SOURCE,
+        write(DEV/'service-map-active',json.dumps(dict(api=rev,source=SERVICE_MAP_SOURCE,image=image,
               checked=int(time.time())),sort_keys=True)+'\n')
     print('Service Map observations verified for',SERVICE_MAP_DOMAIN,'. Timer deadlines unchanged.')
 
