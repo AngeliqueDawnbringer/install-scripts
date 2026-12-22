@@ -71,6 +71,61 @@ class Stage(unittest.TestCase):
         for bad in [['latest']*3,['dev-blue','dev-green','dev-green']]:
             with self.assertRaises(RuntimeError):g['next_slot'](bad)
 
+    def test_scoped_migration(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            for name in ('api','site'):(base/name).touch()
+            (base/'until').write_text('5000')
+            (base/'dev.py').write_bytes(Path(g['__file__']).read_bytes())
+            with patch.dict(g,DEV=base,PATCH_PATH=base/'unused',pinned=Mock(return_value=b'fixture'),
+                            MX_SHA=g['hashlib'].sha256(b'fixture').hexdigest()),patch('time.time',return_value=1000),patch('subprocess.run') as run:
+                g['queue_mx']()
+                run.assert_not_called()
+                with patch('time.time',return_value=5001):g['mx_tick']()
+                (base/'until').write_text('6000')
+                g['mx_tick']()
+                run.assert_not_called()
+                (base/'until').write_text('5000')
+                (base/'mx.sh').write_bytes(b'other')
+                with self.assertRaisesRegex(RuntimeError,'checksum'):g['mx_tick']()
+                run.assert_not_called()
+                g['queue_mx']()
+                run.side_effect=RuntimeError('snapshot missing')
+                with self.assertRaisesRegex(RuntimeError,'snapshot'):g['mx_tick']()
+                g['mx_tick']()
+                self.assertEqual(run.call_count,1)
+                run.side_effect=None
+                with patch('time.time',return_value=3000):
+                    g['mx_tick']()
+                    g['queue_mx']()
+                    g['mx_tick']()
+                self.assertEqual(run.call_count,2)
+                self.assertEqual(run.call_args.args[0],['/bin/bash',str(base/'mx.sh'),'guarded'])
+                self.assertEqual((base/'until').read_text(),'5000')
+                self.assertFalse((base/'mx.request').exists())
+
+    def test_setup_roles(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            for name in ('api','site','update.sh'):(base/name).touch()
+            queue=Mock()
+            with patch.dict(g,DEV=base,WORKER=base,queue_mx=queue,pinned=Mock(return_value=b'fixture')),patch('subprocess.run') as run:
+                with self.assertRaises(RuntimeError):g['setup']('server')
+                run.assert_not_called()
+                g['setup']('worker')
+                queue.assert_not_called()
+                self.assertEqual(run.call_args.args[0][-2:],['install','worker'])
+                (base/'until').write_text('9999999999')
+                run.side_effect=RuntimeError('build failed')
+                with self.assertRaises(RuntimeError):g['setup']('server')
+                queue.assert_not_called()
+                run.side_effect=None
+                g['setup']('server')
+                queue.assert_called_once()
+                self.assertEqual(run.call_args.args[0][-2:],['install','server'])
+        with patch('subprocess.check_output',return_value=b'bad'):
+            with self.assertRaisesRegex(RuntimeError,'checksum'):g['pinned']('mx.sh',g['MX_SHA'])
+
     def test_refresh(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)

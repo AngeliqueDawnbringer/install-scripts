@@ -252,6 +252,8 @@ def api_poll():
     with open('/run/dawn-api-bootstrap.lock','w') as boot, open('/run/dawn-api-admin.lock','w') as admin:
         for fd in (boot,admin): fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         api_release()
+    # The migration acquires the same locks itself. Never nest them.
+    mx_tick()
 
 def next_slot(names):
     require(len(set(names))==1,'Mixed API releases. Review prior deployment.')
@@ -430,12 +432,72 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
+    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')
     write(live,updated,0o700)
     print('Updated server polling code. Development deadline unchanged.')
+
+REVIEWED='18676941fc05c5928e10c86bb38e4c1170d6c529b8454d2ca4adf1f9a8fa42b9'
+MX_SHA='7283517e537e40b8147914714661d1d92cd8ca8a9f159021d8ba05bedb96ce5f'
+
+def pinned(name,digest):
+    url='https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/'+REVIEWED+'/'+name
+    data=sp.check_output(['curl','-qfsS','--proto','=https','--max-time','45',url])
+    require(hashlib.sha256(data).hexdigest()==digest,'Unexpected installer checksum')
+    return data
+
+def mx_tick():
+    pending=DEV/'mx.request'
+    if not pending.exists() or not active():return
+    with open(DEV/'mx.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if not pending.exists() or not active():return
+        until=(DEV/'until').read_text().strip()
+        if pending.read_text().strip()!=until:return
+        retry=DEV/'mx.retry'
+        if retry.exists() and time.time()<int(retry.read_text()):
+            print('MX held. See earlier API unit log for the failed prerequisite.')
+            return
+        script=DEV/'mx.sh'
+        require(script.is_file() and not script.is_symlink() and
+                hashlib.sha256(script.read_bytes()).hexdigest()==MX_SHA,'MX helper checksum mismatch')
+        write(retry,str(int(time.time())+1800))
+        require(active(),'Development window has closed')
+        sp.run(['/bin/bash',str(script),'guarded'],check=True,timeout=240)
+        os.replace(pending,DEV/'mx.completed')
+        retry.unlink(missing_ok=True)
+        print('MX storage verified. Request consumed.')
+
+def queue_mx():
+    helper=pinned('mx.sh',MX_SHA)
+    refresh_server()
+    with open(DEV/'mx.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(active(),'Development window has closed')
+        until=(DEV/'until').read_text().strip()
+        done=DEV/'mx.completed'
+        if done.exists() and done.read_text().strip()==until:
+            print('MX request already completed')
+            return
+        write(DEV/'mx.sh',helper,0o700)
+        (DEV/'mx.retry').unlink(missing_ok=True)
+        write(DEV/'mx.request',until)
+        print('MX queued for the next successful API poll. Deadline unchanged.')
+
+def setup(role):
+    require(role in ('server','worker'),'Choose server or worker')
+    if role=='server':
+        require(active() and all((DEV/k).is_file() for k in ('site','api')) and not (DEV/'worker').exists(),
+                'Existing active server window required')
+    else:
+        require((WORKER/'update.sh').is_file(),'Existing worker required')
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/'patch.py'
+        write(path,pinned('patch.py',PATCH_SHA))
+        sp.run(['/usr/bin/python3','-I',str(path),'install',role],check=True)
+    if role=='server':queue_mx()
 
 def dispatch(args):
     require(os.geteuid()==0,'Run with sudo')
@@ -443,6 +505,8 @@ def dispatch(args):
     os.environ.clear()
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',GIT_TERMINAL_PROMPT='0')
     if not args: return main()
+    if args==['--queue-mx']: return queue_mx()
+    if len(args)==2 and args[0]=='--setup':return setup(args[1])
     if args==['--stop']: return stop()
     if args==['--refresh-server']: return refresh_server()
     if args==['--worker-update']: return worker_update()

@@ -128,7 +128,7 @@ In a new private directory run this block once. It checks the downloaded file an
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
-  echo '7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e  site.py' | sha256sum -c -
+  echo '4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497  site.py' | sha256sum -c -
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
   sudo /usr/bin/python3 -I site.py --refresh-server
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
@@ -160,3 +160,11 @@ Record a snapshot before and after the development deadline on both machines. Wa
 - The monitor looks for standard local Restic snapshots tagged by role, plus the corresponding isolated restore success message from the verification service. Eight hours for snapshots and eight days for restore checks allow for the six-hour and weekly schedules. Confirm the latest unit results too. Custom repositories require independent evidence. Missing logs, local-only snapshots or a recent save alone cannot establish recoverability. Verify off-host custody separately. Never test a restore against a running database.
 - Check default certificate files and investigate expiry warnings under 14 days. Confirm custom certificate paths and what TLS actually serves separately. No DNS or certificate changes are made.
 - Confirm the temporary timers stop after their next expired tick. Verify worker update and enrollment services, existing maintenance and the independent patch timers. Record any unverified hosts, failed updates, outstanding recovery and the last working revisions before handing over. Do not rerun development installation to check status.
+
+## Enabling automatic runtime checks and the approved MX change
+
+Use the verified site.py from this release. On Debian during the existing development window run `sudo /usr/bin/python3 -I site.py --setup server`. On the worker run `sudo /usr/bin/python3 -I site.py --setup worker`. Both download the pinned patch installer, verify its digest and test builds before enabling the separate daily timer. The server then refreshes its current polling executable and queues MX. If the second step fails, the daily timer may already be active. No development timer or deadline is created or extended. The daily timer continues after expiry. Worker enrollment and maintenance are unchanged.
+
+For MX alone on Debian use `sudo /usr/bin/python3 -I site.py --queue-mx`. This replaces the managed polling executable only if its version and patch compatibility are recognized. It approves exactly one digest-pinned migration helper for this window. It runs after a successful API poll even if the application revision is unchanged. The helper also verifies the SQL digest. Failure leaves the request pending with a thirty-minute retry interval. Missing backup evidence or a different API source holds activation. Inspect `sudo journalctl -u dawn-dev@api.service -n 40 --no-pager` and `sudo ls -l /opt/dawn-dev/mx.*`. Completion moves mx.request to mx.completed. No future migration is implicitly authorized. To cancel pending retries remove only the mx.request marker while the service is idle. This does not undo a running transaction. For a completed migration use the verified mx.sh disable procedure above.
+
+Check `sudo cat /opt/dawn-dev/until` before and after the operation. The values must match. Do not run --dev again. Check daily service status and health independently from application deployment.
