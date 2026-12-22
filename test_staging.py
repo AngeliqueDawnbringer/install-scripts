@@ -822,10 +822,70 @@ class ArchiveSearch(unittest.TestCase):
             with self.subTest(key=key,old=old),self.assertRaises(ValueError):
                 v.verify_search(cards,{**docs,key:docs[key].replace(old,new)}.__getitem__)
 
+class StandardsReadiness(unittest.TestCase):
+    def setUp(self):
+        import verify_release as v
+        self.v=v
+        self.page=f'''<amp-list src="{v.API}{v.STANDARDS_API}">
+        <button on="tap:standards-report.refresh">Try again</button>
+        <template><a href="/tools/services/?domain=dawnbringer.net&amp;{{{{link}}}}">Evidence</a>
+        '''+'{{^standards}}{{#standards}}{{#sections}}{{#checks}}{{checked}}{{#stale}}</template></amp-list>'
+        self.rows={}
+        groups=[]
+        for label,keys in v.STANDARDS_GROUPS.items():
+            group=dict(name=label,checks=[])
+            groups.append(group)
+            for key in keys:
+                row=dict(key=key,label=key,result='Not tested',tone='unknown',detail='Explanation')
+                group['checks'].append(row)
+                self.rows[key]=row
+        self.rows['ipv6'].update(result='IPv6 published',tone='observed',link='field=Web%20addresses',
+                                 checked='2026-12-22 23:59:59 UTC',stale=False)
+        self.rows['spf'].update(result='Check duplicates',tone='review',link='saved=spf',
+                                checked='2026-12-20 23:59:59 UTC',stale=True)
+        self.rows['mx'].update(result='No MX record',tone='absent',link='saved=mx',checked='00:00:00 UTC',stale=False)
+        self.profile=dict(version=1,sections=groups,total=16,known=3,review=1,historical=1)
+        self.api=dict(items=[dict(standards=self.profile)])
+
+    def verify(self):
+        v=self.v
+        def fetch(path,origin=v.SITE):
+            if (origin,path)==(v.SITE,v.STANDARDS_PAGE):return self.page
+            self.assertEqual((origin,path),(v.API,v.STANDARDS_API))
+            return json.dumps(self.api)
+        return v.verify_standards(fetch)
+
+    def test_scoped_report_counts(self):
+        self.assertEqual(self.verify(),dict(total=16,known=3,review=1,historical=1))
+
+    def test_bad_evidence_never_followed(self):
+        for key,field,value in [
+            ('ipv6','link','field=DNSSEC'),('spf','link','saved=spf&follow=1'),
+            ('spf','link','https://invalid.example/'),('spf','checked','23:59:59 UTC'),
+            ('mx','checked','25:02:09 UTC'),('mx','stale',True),('mx','stale',0),
+            ('ipv6','checked','2026-02-29 12:00:00 UTC'),('spf','result','Unavailable'),
+            ('certificate','result','Trusted'),('smtp','tone','observed'),('spf','raw','private')]:
+            with self.subTest(key=key,field=field,value=value),patch.dict(self.rows[key],{field:value}):
+                with self.assertRaises(ValueError):self.verify()
+
+    def test_wrong_version_totals_and_order(self):
+        for item,bad in [('version',True),('total',15),('known',2),('review',True),('historical',0),
+                         ('grade','A'),('sections',self.profile['sections'][::-1])]:
+            with self.subTest(item=item),patch.dict(self.profile,{item:bad}):
+                with self.assertRaises(ValueError):self.verify()
+        self.api={'items':[{'empty':True}]}
+        with self.assertRaises(ValueError):self.verify()
+
+    def test_old_website_or_duplicate_read(self):
+        original=self.page
+        for self.page in (original*2,original.replace('standards=1','routes=mx'),
+                          original.replace('{{link}}',''),original.replace('tap:standards-report.refresh','')):
+            with self.assertRaises(ValueError):self.verify()
+
 class PooledReadiness(unittest.TestCase):
-    def simulate(self,total=131,fault=None):
+    def simulate(self,total=131,fault=None,standards=False):
         import json,verify_release as v
-        args=Mock(feed_retry=True,search=True,reports=True,years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
+        args=Mock(standards=standards,feed_retry=True,search=True,reports=True,years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
         calls=[]
         def curl(cmd,**opts):
             self.assertEqual(cmd[:2],['curl','-qfsS'])
@@ -849,6 +909,13 @@ class PooledReadiness(unittest.TestCase):
         with patch('subprocess.run',side_effect=curl):
             captured=v.pooled(args)
         return calls,captured
+
+    def test_pooled_standards(self):
+        import verify_release as v
+        for enabled in (False,True):
+            calls,read=self.simulate(standards=enabled)
+            for path in (v.SITE+v.STANDARDS_PAGE,v.API+v.STANDARDS_API):
+                self.assertEqual(calls[0].count(path),int(enabled))
 
     def test_scoped_batches(self):
         import verify_release as v

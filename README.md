@@ -352,6 +352,8 @@ For publish.dawnbringer.net use --private-origin before --dot only behind an exi
 
 From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `verify_release.py`. Use `python3 verify_release.py --saved-details --api-source 207db55d8c3797ad1df1` for the December 22 transport map build. For later builds substitute the expected source fingerprint derived from the tested basic.py, broker.py, observe.py and pgstore.py files. Never copy the expected value from the running endpoint.
 
+Once the reviewed standards feature is deployed on both sides, add `--standards` to the command using the expected `--api-source`. This checks one fixed staging page and one saved JSON response for dawnbringer.net. It requires the versioned 16-check report, at least one observation, consistent totals and correctly scoped source links and times. An older API, an unavailable projection or a second data source fails verification. The checker never follows evidence links. An untested protocol is a valid outcome. This tests the delivery of evidence and does not measure TLS support or prove a service is reachable.
+
 With `--saved-details`, the checker also visits the five fixed saved-record pages and checks their data sources and live links without following those links.
 
 The check downloads the staging HTML and archive JSON, verifies archive ranges, navigation and numeric IDs, then checks the API source, worker counts and saved map projections. It rejects redirects and never follows lookup links or submits jobs. An expired transport cache is valid. An offline worker, missing projection or revision mismatch needs investigation. Omit --api-source for website-only checks. Use a browser separately to confirm AMP rendering and actual interactions.
