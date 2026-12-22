@@ -209,6 +209,53 @@ def verify(fetch=get):
     print('Verified archive and Tools markup.',total,'articles.',[len(p['cards']) for p in pages])
     return cards
 
+def verify_images(cards):
+    """Opt-in file audit on staging. Do not fetch arbitrary feed-supplied paths."""
+    import hashlib
+    from pathlib import Path
+    from subprocess import run
+    from tempfile import TemporaryDirectory
+    paths=[]
+    covers=set()
+    for c in cards:
+        cover,thumb=c['cover'],c['thumb']
+        for path in (cover,thumb):
+            if not re.fullmatch(r'/(?:covers/[1-9][0-9]{0,8}-v1|media/[a-z0-9-]{1,80}/v[1-9][0-9]{0,8}(?:-thumb)?)[.]webp',path):
+                raise ValueError('Unexpected public image path')
+        if cover in covers:raise ValueError('Repeated full-size cover')
+        covers.add(cover)
+        paths.extend([cover,thumb])
+    paths=list(dict.fromkeys(paths))
+    if not paths or len(paths)>200:raise ValueError('Review image request budget')
+    hashes=set()
+    size=0
+    for start in range(0,len(paths),32):
+        chunk=paths[start:start+32]
+        with TemporaryDirectory() as folder:
+            cmd=['curl','-qfsS','--fail-early','--proto','=https','--globoff',
+                 '--max-time','15','--max-filesize','2000000','--write-out','%{http_code} %{content_type}\\n']
+            for i,path in enumerate(chunk):
+                cmd+=['--output',str(Path(folder)/str(i)),SITE+path]
+            result=run(cmd,text=True,capture_output=True,timeout=120)
+            lines=result.stdout.splitlines()
+            for i,path in enumerate(chunk):
+                if i>=len(lines) or lines[i].split(';')[0].lower()!='200 image/webp':
+                    raise ValueError('Unexpected image response for '+path)
+                file=Path(folder)/str(i)
+                if file.stat().st_size>2_000_000:raise ValueError('Oversized image')
+                data=file.read_bytes()
+                if (data[:4]!=b'RIFF' or data[8:12]!=b'WEBP' or data[12:16] not in (b'VP8 ',b'VP8L',b'VP8X')
+                    or int.from_bytes(data[4:8],'little')+8!=len(data)):
+                    raise ValueError('Unexpected WebP container for '+path)
+                if path in covers:
+                    digest=hashlib.sha256(data).digest()
+                    if digest in hashes:raise ValueError('Repeated cover bytes at '+path)
+                    hashes.add(digest)
+                size+=len(data)
+            if result.returncode or len(lines)!=len(chunk):raise ValueError('Incomplete image transfer')
+    print('Verified',len(paths),'WebP responses,',len(hashes),'distinct covers,',size,'bytes.')
+
+
 def pooled(args):
     """Reuse HTTPS connections across fixed public paths. Any failed response fails the run."""
     from pathlib import Path
@@ -257,7 +304,9 @@ if __name__=='__main__':
     parser.add_argument('--details',action='store_true',help='check initial selectors and bounded reads on all mail views')
     parser.add_argument('--covers',action='store_true',help='compare homepage and archive cover references')
     parser.add_argument('--pooled',action='store_true',help='use curl to reuse HTTPS connections to staging')
+    parser.add_argument('--images',action='store_true',help='also audit up to 200 staging WebP files with curl')
     args=parser.parse_args()
+    if args.images:args.covers=True
     # Reuse a single response per website path in this process only.
     fetch=pooled(args) if args.pooled else lru_cache(maxsize=64)(get)
     if args.details:verify_details(fetch)
@@ -266,3 +315,4 @@ if __name__=='__main__':
     if args.covers:verify_covers(cards,fetch)
     if args.saved_details:verify_saved(fetch)
     if args.api_source:verify_api(args.api_source,fetch)
+    if args.images:verify_images(cards)

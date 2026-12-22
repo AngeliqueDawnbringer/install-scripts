@@ -528,3 +528,35 @@ class PooledReadiness(unittest.TestCase):
             with self.subTest(fault=fault),self.assertRaises(ValueError):self.simulate(fault=fault)
         for total in (49,1001):
             with self.subTest(total=total),self.assertRaises(ValueError):self.simulate(total)
+
+class ImageAudit(unittest.TestCase):
+    def test_scoped_webp_files(self):
+        import verify_release as v
+        cards=[dict(cover=f'/covers/{i}-v1.webp',thumb=f'/covers/{i}-v1.webp') for i in range(1,34)]
+        cards.append(dict(cover='/media/dawn/v2.webp',thumb='/media/dawn/v2-thumb.webp'))
+        def curl(cmd,**opts):
+            self.assertIn('--fail-early',cmd)
+            self.assertNotIn('--location',cmd)
+            codes=[]
+            for i,arg in enumerate(cmd):
+                if arg!='--output':continue
+                dest,url=cmd[i+1:i+3]
+                self.assertTrue(url.startswith(v.SITE+'/'))
+                data=b'WEBPVP8L'+(b'same' if fault=='duplicate' else url.encode())
+                raw=b'RIFF'+len(data).to_bytes(4,'little')+data
+                Path(dest).write_bytes(raw[:-2] if fault=='truncated' else raw)
+                codes.append('302 text/html' if fault=='redirect' else '200 image/webp')
+            return Mock(stdout='\n'.join(codes),returncode=int(fault=='transfer'))
+        fault=None
+        with patch('subprocess.run',side_effect=curl) as run:
+            v.verify_images(cards)
+            self.assertEqual(len(run.call_args_list),2)
+            self.assertEqual(sum(call.args[0].count('--output') for call in run.call_args_list),35)
+            for fault in ('duplicate','truncated','redirect','transfer'):
+                with self.subTest(fault=fault),self.assertRaises(ValueError):v.verify_images(cards)
+            run.reset_mock()
+            for thumb in ('https://invalid.example/test.webp','/media/../v1.webp','/covers/7-v1.webp?job=1','/tools/'):
+                with patch.dict(cards[-1],thumb=thumb),self.assertRaises(ValueError):v.verify_images(cards)
+            with self.assertRaises(ValueError):
+                v.verify_images([dict(cover=f'/covers/{i}-v1.webp',thumb=f'/covers/{i}-v1.webp') for i in range(1,202)])
+            run.assert_not_called()
