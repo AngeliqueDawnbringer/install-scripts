@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo 'ff7b0036454fcb6c661a704e9ee673681cb4bd76ec857923a5d75748baddb8a8  monitor.py' | sha256sum -c -
+  echo 'ebbc6132efaa42bff5feee823b33e6e1c1ce20dc35e82a5a567aea3c8d92eeee  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -354,3 +354,9 @@ For the saved SPF and DMARC release, add `--saved-policies` with `--api-source 2
 On the worker the full read-only monitor compares `/app/client.py` and `/app/observe.py` in the running Dawn mail container with the recorded revision in the existing local Git cache. It never fetches a revision. The check supports both of the worker updater's repository formats. Missing objects, more than one running mail container or a switch during inspection are reported as unknown.
 
 The heartbeat is written after the worker accepts a broker response and validates its job list. A recent heartbeat can include an idle exchange. It does not confirm delivery of any particular result. At 60 seconds the monitor marks it stale. Compare the worker update service, enrollment and certificate status before considering a rollout. Run the monitor again if a release was in progress.
+
+### Check the private publisher before review
+
+From a trusted checkout verified against the selected successful CI revision, run `sudo /usr/bin/python3 -I monitor.py` on Debian. Look for `Private publisher` and `anonymous HTTP 401`. The monitor checks the staging origin and loopback configuration, one internal data network, no published publisher port, read-only writer and token mounts, and the absence of known publishing mounts on the website and cache. It sends one anonymous GET inside the publisher, discards the response body and checks for a container change. It never uses the publisher token. In watch mode this runs on full checks only.
+
+Hold editorial access on REVIEW or UNKNOWN. Check the separate backup and restore evidence before approving any changes. These checks cover selected Docker settings and an anonymous response. They cannot verify a private gateway, SSH access policy, public DNS or a human review. Keep the editor behind the private SSH session described in [EDITOR.md](EDITOR.md).

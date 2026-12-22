@@ -115,11 +115,17 @@ http {
         p.docker('tag',old,ref)
         services[role]={'image':ref,'entrypoint':['php','-S','0.0.0.0:8080','/fixture.php'],
                         'read_only':True,'user':'33:33','volumes':[str(php)+':/fixture.php:ro']}
-    services['publisher'].update(network_mode='none',environment={'REVIEW':'1'})
+    services['publisher'].update(networks=['data'],environment={'REVIEW':'1','LISTEN_ADDR':'127.0.0.1:8080',
+                                                              'WEB_ORIGIN':'https://new.dawnbringer.net'})
+    services['publisher']['entrypoint'][2]='127.0.0.1:8080'
+    for name in ('publish_token','web_writer'):
+        dummy=root/name
+        dummy.write_text('fixture')
+        services['publisher']['volumes'].append(str(dummy)+':/run/secrets/'+name+':ro')
     services['cache']={'image':p.BASE['cache'],'ports':['127.0.0.1:18081:8080'],'read_only':True,
                        'entrypoint':['nginx','-g','daemon off;'],'user':'101:101','tmpfs':['/tmp'],
                        'volumes':[str(conf)+':/etc/nginx/nginx.conf:ro']}
-    cfg.write_text(json.dumps({'services':services,'networks':{'default':{'internal':False}}}))
+    cfg.write_text(json.dumps({'services':services,'networks':{'default':{'internal':False},'data':{'internal':True}}}))
     p.docker('pull',p.BASE['cache'])
     cache=p.docker('image','inspect','--format','{{.Id}}',p.BASE['cache'])
     prior={'website':old,'publisher':old,'cache':cache}
@@ -145,13 +151,17 @@ http {
         p.dc('web',cfg,'up','-d','--pull','never')
         time.sleep(3)
         p.health('web',cfg)
+        import monitor
         assert p.current('web',cfg)==prior
+        assert 'anonymous HTTP 401' in monitor.publisher_check()
         record=root/'web.pending'
         p.write(record,json.dumps(dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),old=prior,new=updated,changed=changed)).encode())
         p.apply('web',cfg,updated,changed)
         assert p.current('web',cfg)==updated
+        assert 'anonymous HTTP 401' in monitor.publisher_check()
         p.recover('web',cfg,record)
         assert not record.exists() and p.current('web',cfg)==prior
+        assert 'anonymous HTTP 401' in monitor.publisher_check()
         print('Activation and recovery passed for',changed)
     except Exception:
         print(p.dc('web',cfg,'logs','--tail','10'))

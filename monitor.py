@@ -399,6 +399,47 @@ def api_source():
         digest.update(hashlib.sha256(blob).digest())
     return source+(' matches recorded API code' if digest.hexdigest()[:20]==source else ' MISMATCH with recorded API code')
 
+# Docker prints fixed markers only. Never return environment or mount values.
+PUBLISHER_FLAGS=(
+    '{{if .HostConfig.PortBindings}}published {{end}}'
+    '{{if and (eq (len .NetworkSettings.Networks) 1) (index .NetworkSettings.Networks "dawn-web_data")}}data {{end}}'
+    '{{range .Config.Env}}{{if eq . "LISTEN_ADDR=127.0.0.1:8080"}}loopback {{end}}'
+    '{{if eq . "WEB_ORIGIN=https://new.dawnbringer.net"}}staging {{end}}{{end}}'
+    '{{range .Mounts}}{{if not .RW}}'
+    '{{if eq .Destination "/run/secrets/publish_token"}}token {{end}}'
+    '{{if eq .Destination "/run/secrets/web_writer"}}writer {{end}}{{end}}{{end}}')
+PUBLIC_FLAGS=(
+    'public {{range .Mounts}}{{if or (eq .Destination "/run/secrets/publish_token") '
+    '(eq .Destination "/run/secrets/web_writer") (eq .Source "/var/lib/dawn-web/publish_token") '
+    '(eq .Source "/var/lib/dawn-web/web_writer") (eq .Source "/var/lib/dawn-web")}}unexpected {{end}}{{end}}')
+
+def publisher_check():
+    """Inspect known Compose services, then make one anonymous GET inside the publisher."""
+    def containers():
+        return [command('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-web',
+                        '--filter','label=com.docker.compose.service='+name)
+                for name in ('publisher','website','cache')]
+    before=containers()
+    if not all(re.fullmatch('[a-f0-9]{64}',cid) for cid in before) or len(set(before))!=3:
+        return 'UNKNOWN expected one publisher, website and cache'
+    publisher,*readers=before
+    flags=command('docker','inspect','--format',PUBLISHER_FLAGS,publisher)
+    if not flags:return 'UNKNOWN publisher isolation'
+    if sorted(flags.split())!=['data','loopback','staging','token','writer']:
+        return 'REVIEW publisher bindings, network, environment or mounts'
+    internal=command('docker','network','inspect','--format','{{.Internal}}','dawn-web_data')
+    if internal!='true':return 'REVIEW publisher network isolation' if internal else 'UNKNOWN data network'
+    for cid in readers:
+        result=command('docker','inspect','--format',PUBLIC_FLAGS,cid)
+        if not result:return 'UNKNOWN public mounts'
+        if result!='public':return 'REVIEW possible publishing mount on public service'
+    status=command('docker','exec',publisher,'curl','-qsS','--noproxy','*','--max-time','5',
+                   '-o','/dev/null','-w','%{http_code}','http://127.0.0.1:8080/v1/settings')
+    if before!=containers():return 'UNKNOWN containers changed during inspection'
+    if not re.fullmatch('[1-5][0-9]{2}',status):return 'UNKNOWN anonymous publisher response'
+    if status!='401':return 'REVIEW anonymous publisher returned HTTP '+status
+    return 'staging loopback configuration, internal network and selected mounts match | anonymous HTTP 401'
+
 def report(full=True):
     print(dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
     end=read('/opt/dawn-dev/until')
@@ -438,7 +479,9 @@ def report(full=True):
                 for kind,images in running.items():
                     print(kind,'last tested candidate',runtime_check(kind,images))
     if full and 'worker' in detected:print('Worker source',worker_source())
-    if full and 'site' in detected:print('Website source',website_source())
+    if full and 'site' in detected:
+        print('Website source',website_source())
+        print('Private publisher',publisher_check())
     if 'api' in detected:
         print('MX migration',mx_status())
         print('SPF and DMARC migration',policy_status())

@@ -4,6 +4,30 @@ from unittest.mock import patch
 import monitor as m
 
 class Evidence(unittest.TestCase):
+    @patch('monitor.command')
+    def test_publisher_readiness(self,run):
+        ids=['a'*64,'b'*64,'c'*64]
+        flags='data loopback staging token writer'
+        normal=ids+[flags,'true','public','public','401']+ids
+        run.side_effect=normal
+        self.assertIn('anonymous HTTP 401',m.publisher_check())
+        self.assertEqual(len([c for c in run.call_args_list if c.args[:2]==('docker','exec')]),1)
+        self.assertIn('http://127.0.0.1:8080/v1/settings',run.call_args_list[7].args)
+        for i,bad,expected in [(0,'','UNKNOWN'),(0,ids[0]+'\n'+ids[1],'UNKNOWN'),
+                (3,'','UNKNOWN'),(3,flags+' published','REVIEW'),(3,flags.replace('token',''),'REVIEW'),
+                (4,'false','REVIEW'),(4,'','UNKNOWN'),(5,'public unexpected','REVIEW'),
+                (6,'','UNKNOWN'),(7,'200','REVIEW'),(7,'302','REVIEW'),(7,'private-value','UNKNOWN'),
+                (8,'d'*64,'UNKNOWN')]:
+            with self.subTest(field=i,bad=bad):
+                run.reset_mock()
+                altered=normal.copy()
+                altered[i]=bad
+                run.side_effect=altered
+                result=m.publisher_check()
+                self.assertIn(expected,result)
+                self.assertNotIn('private-value',result)
+                if i<7:self.assertFalse(any(c.args[:2]==('docker','exec') for c in run.call_args_list))
+
     def test_age(self):
         self.assertIn('recent',m.freshness(10,8,28810))
         self.assertIn('STALE',m.freshness(10,8,28811))
