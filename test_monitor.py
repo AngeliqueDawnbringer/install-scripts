@@ -4,6 +4,61 @@ from unittest.mock import patch
 import monitor as m
 
 class Evidence(unittest.TestCase):
+    def test_map_activation_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            marker=root/'service-map-active'
+            self.assertEqual('No activation receipt recorded',m.map_activation(root,200))
+            value=dict(api='1'*64,source='2'*20,image='sha256:'+'3'*64,checked=100)
+            marker.write_text(json.dumps(value))
+            self.assertIn('earlier or unconfirmed',m.map_activation(root,200))
+            (root/'api-active').write_text(value['api'])
+            self.assertIn('recorded API revision matches',m.map_activation(root,200))
+            self.assertNotIn(value['source'],m.map_activation(root,200))
+            for changed in [dict(checked=True),dict(checked=201),dict(api='private'),dict(image='sha256:private'),dict(extra='private')]:
+                marker.write_text(json.dumps(value|changed))
+                self.assertEqual('UNKNOWN activation receipt',m.map_activation(root,200))
+            marker.unlink()
+            marker.symlink_to(root/'api-active')
+            self.assertEqual('UNKNOWN activation receipt',m.map_activation(root,200))
+
+    def test_map_publication_coverage(self):
+        item=dict(domain='dawnbringer.net',latest='2026-12-22T00:00:00+00:00',
+                  fields=[dict(label=name,latest='private-value') for name in m.MAP_FIELDS])
+        encode=lambda row:json.dumps({'items':[row]})
+        now=1797897600 # 22 December 2026 UTC, 00:00
+        full=m.map_coverage(encode(item),now)
+        self.assertIn('6/6 published',full)
+        self.assertNotIn('private-value',full)
+        self.assertIn('REVIEW exceeds',m.map_coverage(encode(item),now+31*86400))
+        item['fields'].pop()
+        item['fields'][0]['latest']='unknown'
+        coverage=m.map_coverage(encode(item),now)
+        self.assertIn('5/6 published',coverage)
+        self.assertIn('missing: DNSSEC',coverage)
+        self.assertIn('inconclusive: Web addresses',coverage)
+        self.assertEqual('No published report',m.map_coverage(encode({'empty':True}),now))
+        for case in [dict(item,domain='private.example'),dict(item,latest='private'),
+                     dict(item,latest='2026-12-22T00:00:00'),dict(item,latest='2026-12-23T00:00:00+00:00'),
+                     dict(item,fields=item['fields']+[item['fields'][0]]),dict(item,fields=[{'label':'TLSA','latest':None}])]:
+            self.assertEqual('UNKNOWN report format',m.map_coverage(encode(case),now))
+        self.assertEqual('UNKNOWN report unavailable',m.map_coverage('x'*131073,now))
+        self.assertEqual('UNKNOWN report format',m.map_coverage('private',now))
+
+    @patch('monitor.command')
+    def test_map_only_reads_fixed_report(self,run):
+        run.side_effect=['{"items":[{"empty":true}]}','']
+        out=io.StringIO()
+        with patch.object(m,'map_activation',return_value='No activation receipt recorded'),contextlib.redirect_stdout(out):
+            m.map_evidence()
+        self.assertIn('Service Map local No published report',out.getvalue())
+        self.assertIn('Service Map public (cached) UNKNOWN report unavailable',out.getvalue())
+        self.assertEqual([call.args[-1] for call in run.call_args_list],
+                         ['http://localhost'+m.MAP_REPORT,'https://api.dawnbringer.net'+m.MAP_REPORT])
+        for call in run.call_args_list:
+            self.assertIn('--max-filesize',call.args)
+            self.assertNotIn('-X',call.args)
+
     def test_exact_recorded_revisions(self):
         site='1'*40
         api='2'*64
