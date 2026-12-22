@@ -81,7 +81,7 @@ Download into a private directory on each host and verify the checksum against t
 
 ```bash
 curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/patch.py
-echo '2fb36110b3b2493b5c13e58059ed7baa23a70a72b4fedcf41090c11435df7f74  patch.py' | sha256sum -c -
+echo 'e7ab719f9f0de23e4d633b544404cd0aee94cacef1c072ac447f42ccbd4bb3e1  patch.py' | sha256sum -c -
 ```
 
 Only after a successful checksum use one of the following commands.

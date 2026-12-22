@@ -84,6 +84,12 @@ class Patches(unittest.TestCase):
         self.assertTrue(p.validate('website',base,['debian 12','8.4.4','new','files']))
         self.assertFalse(p.validate('website',base,base))
 
+    def test_alpine_patch_series(self):
+        old=['alpine 3.23.3','nginx version: nginx/1.28.0','packages']
+        self.assertTrue(p.validate('cache',old,['alpine 3.23.8',*old[1:]]))
+        for bad in ['alpine 3.23.2','alpine 3.24.0','alpine 4.0.0','debian 13']:
+            with self.assertRaises(RuntimeError):p.validate('cache',old,[bad,*old[1:]])
+
     def test_scope(self):
         self.assertEqual({s for services in p.GROUPS.values() for s in services},
                          {'website','cache','publisher','broker','observer','public','mail'})

@@ -97,7 +97,14 @@ def fingerprint(image,k):
 
 def validate(k,old,new):
     require(len(old)==len(new)==(3 if k=='cache' else 4),'Unexpected runtime evidence')
-    require(old[0]==new[0],'Distribution change held for manual review')
+    if k=='cache':
+        # Alpine VERSION_ID includes its patch number, e.g. 3.23.3 -> 3.23.8.
+        versions=[re.fullmatch(r'alpine (\d+)[.](\d+)[.](\d+)',r[0]) for r in (old,new)]
+        require(all(versions),'Unexpected nginx distribution')
+        a,b=[tuple(map(int,m.groups())) for m in versions]
+        require(a[:2]==b[:2] and b>=a,'Alpine series change or downgrade')
+    else:
+        require(old[0]==new[0],'Distribution change held for manual review')
     if k!='cache':require(old[-1]==new[-1],'Application contents changed')
     def version(line):
         match=re.search(r'(\d+)\.(\d+)\.(\d+)',line)
