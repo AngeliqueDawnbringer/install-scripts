@@ -250,6 +250,47 @@ class Agent(unittest.TestCase):
         self.assertEqual(g['json'].loads((dest/'draft.json').read_text())['state'],'needs-review')
         g['run'].assert_not_called()
 
+class TransportShell(unittest.TestCase):
+    def test_isolated_restore_only(self):
+        import subprocess
+        source=Path('transport.sh').read_text()
+        subprocess.run(['bash','-n','transport.sh'],check=True)
+        self.assertIn('--pull never --network none',source)
+        self.assertIn("scratch=''; die 'Isolation failed'",source)
+        self.assertEqual(source.count('pg_restore'),1)
+        self.assertIn('docker exec -i "$scratch" pg_restore',source)
+        self.assertIn('$(date +%s) -lt 1798250217',source)
+        self.assertLess(source.index('verify_copy "$cid"'),source.index('sql <"$folder/step.sql"'))
+
+    def test_switch(self):
+        import subprocess
+        source=Path('transport.sh').read_text()
+        tail=source[source.index('[[ $action != rehearse ]]'):]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('step','rollback'):(Path(tmp)/(name+'.sql')).write_text(name+'\n')
+            fixture="""
+set -eu
+folder=$1
+scenario=$2
+current=ready
+action=enable
+if [[ $scenario = rehearse ]]; then action=rehearse; fi
+if [[ $scenario = disable ]]; then action=disable; current=enabled; fi
+status=$current
+if [[ $scenario = changed ]]; then status=inspect; fi
+window(){ [[ $scenario != expired ]]; }
+sql(){ read -r op; echo "$op"; status=enabled; if [[ $action = disable || $op = rollback ]]; then status=disabled; fi; }
+state(){ echo "$status"; }
+healthy(){ [[ $scenario != offline && ( $scenario != failure || $status != enabled ) ]]; }
+sleep(){ :; }
+die(){ exit 1; }
+"""
+            for case,expected,rc in [('expired',[],1),('success',['step'],0),('failure',['step','rollback'],1),
+                                     ('disable',['step'],0),('changed',[],1),('offline',[],1),('rehearse',[],0)]:
+                result=subprocess.run(['bash','-c',fixture+tail,'test',tmp,case],capture_output=True,text=True)
+                self.assertEqual(result.returncode,rc,(case,result.stderr))
+                self.assertEqual([x for x in result.stdout.splitlines() if x in ('step','rollback')],expected,case)
+
 class PolicyShell(unittest.TestCase):
     def test_guarded_switch(self):
         import subprocess
