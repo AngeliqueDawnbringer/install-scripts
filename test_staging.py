@@ -440,23 +440,45 @@ class PublicReadiness(unittest.TestCase):
 
     def test_archive_roundtrip(self):
         import verify_release as v,json
-        cards=[dict(url=f'/blog/{i}/example/') for i in range(1,132)]
-        feeds={'/api/articles/page/1?size=all':dict(cards=cards,total=131,toggle='/blog/?size=50#archive',range='1–131 of 131')}
-        for n in range(1,4):
-            start=50*(n-1)
-            item=dict(cards=cards[start:start+50],total=131,toggle='/blog/?size=all#archive',
-                      range=f'{start+1}–{min(start+50,131)} of 131',
-                      pages=[dict(label=k,current=k==n,href=f'/blog/?page={k}#archive') for k in range(1,4)])
-            if n>1:item['previous']=f'/blog/?page={n-1}#archive'
-            if n<3:item['next']=f'/blog/?page={n+1}#archive'
-            feeds[f'/api/articles/page/{n}?size=50']=item
-        def read(path):
-            if path=='/blog/':return '/api/articles/page/1?size=50'
-            return json.dumps(dict(items=[feeds[path]]))
-        with patch.object(v,'verify_tools'):
-            v.verify(read)
-            for key,broken in [('pages',[]),('toggle','/blog/'),('range','1–50 of 131'),('previous','/blog/')]:
-                with patch.dict(item,{key:broken}),self.assertRaises(ValueError):v.verify(read)
+        for total in (50,51,100,101,131,150,151):
+            with self.subTest(total=total),patch.object(v,'verify_tools'):
+                cards=[dict(url=f'/blog/{i}/example/',postId=i) for i in range(1,total+1)]
+                all_posts=dict(cards=cards,total=total,toggle='/blog/?size=50#archive',range=f'1–{total} of {total}')
+                feeds={'/api/articles/page/1?size=all':all_posts}
+                last=(total+49)//50
+                for n in range(1,last+1):
+                    start=50*(n-1)
+                    item=dict(cards=cards[start:start+50],total=total,toggle='/blog/?size=all#archive',
+                              range=f'{start+1}–{min(start+50,total)} of {total}')
+                    if last>1:
+                        item['pages']=[dict(label=k,current=k==n,href=f'/blog/?page={k}#archive') for k in range(1,last+1)]
+                    if n>1:item['previous']=f'/blog/?page={n-1}#archive'
+                    if n<last:item['next']=f'/blog/?page={n+1}#archive'
+                    feeds[f'/api/articles/page/{n}?size=50']=item
+                def read(path):
+                    if path=='/blog/':return '/api/articles/page/1?size=50'
+                    return json.dumps(dict(items=[feeds[path]]))
+                self.assertEqual(v.verify(read),cards)
+                for key,broken in [('pages',[{}]),('toggle','/blog/'),('range','invalid'),
+                                   ('previous','/blog/'),('next','/blog/'),('pastEnd',True)]:
+                    with patch.dict(item,{key:broken}),self.assertRaises(ValueError):v.verify(read)
+                for bad in [True,'1',2,None]:
+                    with patch.dict(cards[0],postId=bad),self.assertRaises(ValueError):v.verify(read)
+                for broken in [dict(next='/blog/'),dict(pages=[{}]),dict(pastEnd=True)]:
+                    with patch.dict(all_posts,broken),self.assertRaises(ValueError):v.verify(read)
+
+    def test_feed_recovery_markup(self):
+        import verify_release as v
+        pages={}
+        for path,key,src in v.RETRY_PATHS:
+            pages[path]=(f'<amp-list id="{key}" src="{src.replace("&","&amp;")}">'
+                         f'<div fallback><button type="button" on="tap:{key}.refresh">Try again</button></div></amp-list>')
+        v.verify_retry(pages.__getitem__)
+        for path,body in pages.items():
+            for old,new in [('fallback','placeholder'),('.refresh','.hide'),('src="','src="/other'),
+                            ('type="button"','type="submit"'),('id="','id="other')]:
+                with patch.dict(pages,{path:body.replace(old,new)}),self.assertRaises(ValueError):
+                    v.verify_retry(pages.__getitem__)
 
     def test_saved_records_are_passive(self):
         import verify_release as v
@@ -671,7 +693,7 @@ class ArchiveSearch(unittest.TestCase):
 class PooledReadiness(unittest.TestCase):
     def simulate(self,total=131,fault=None):
         import json,verify_release as v
-        args=Mock(search=True,reports=True,years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
+        args=Mock(feed_retry=True,search=True,reports=True,years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
         calls=[]
         def curl(cmd,**opts):
             self.assertEqual(cmd[:2],['curl','-qfsS'])
@@ -684,7 +706,7 @@ class PooledReadiness(unittest.TestCase):
                 dest,url=cmd[i+1:i+3]
                 urls.append(url)
                 body='text'
-                if url.endswith('?size=all'):body=json.dumps({'items':[{'cards':[{}]*total}]})
+                if url.endswith('/api/articles/page/1?size=all'):body=json.dumps({'items':[{'cards':[{}]*total}]})
                 if fault=='oversize' and len(urls)==1:body='a'*2000001
                 Path(dest).write_text(body)
                 bad=fault in ('302','503') and len(urls)==1
@@ -705,6 +727,7 @@ class PooledReadiness(unittest.TestCase):
             self.assertEqual([url for url in calls[0] if not url.startswith(v.SITE+'/')],[v.API+'status',v.API+v.MAP])
             self.assertEqual(calls[1],[v.SITE+f'/api/articles/page/{n}?size=50' for n in range(1,(total+49)//50+1)])
             with self.assertRaises(KeyError):read('mx/dawnbringer.net',v.API)
+            for path,_,_ in v.RETRY_PATHS:self.assertEqual(read(path),"text")
             for path,feed in v.SEARCH_CASES:self.assertEqual((read(path),read(feed)),('text','text'))
             for _,route,sample in v.report_paths():self.assertEqual((read(route),read(sample)),('text','text'))
             self.assertEqual(read('status',v.API),'text')

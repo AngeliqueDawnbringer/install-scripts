@@ -400,6 +400,47 @@ def verify_covers(cards,fetch=get):
             raise ValueError('Homepage and archive disagree at '+expected['url'])
     print('Verified',len(seen),'distinct archive cover references and all nine homepage cards.')
 
+RETRY_PATHS=(
+    ('/','older','/api/articles/latest'),
+    ('/blog/','archiveFeed','/api/articles/page/1?size=50'),
+    ('/blog/?page=2','archiveFeed','/api/articles/page/2?size=50'),
+    ('/blog/?size=all','archiveFeed','/api/articles/page/1?size=all'),
+    ('/blog/?topic=cloud&q=Linux&size=all','archiveFeed','/api/articles/page/1?size=all&q=Linux&topic=cloud'),
+)
+
+def verify_retry(fetch=get):
+    """Check deployment markers. Actual requests and keyboard recovery use the offline browser suite."""
+    class Recovery(HTMLParser):
+        def __init__(self,key,src):
+            super().__init__()
+            self.key=key
+            self.src=src
+            self.lists=self.buttons=0
+            self.inside=self.fallback=False
+
+        def handle_starttag(self,tag,attrs):
+            a=dict(attrs)
+            if tag=='amp-list':
+                self.inside=a.get('id')==self.key and a.get('src')==self.src
+                self.lists+=self.inside
+                self.fallback=False
+            elif self.inside and tag=='div' and 'fallback' in a:
+                self.fallback=True
+            elif self.fallback and tag=='button' and a.get('type')=='button' and 'disabled' not in a:
+                self.buttons+=a.get('on')=='tap:'+self.key+'.refresh'
+
+        def handle_endtag(self,tag):
+            if tag=='amp-list':self.inside=False
+            if tag in ('div','amp-list'):self.fallback=False
+
+    for path,key,src in RETRY_PATHS:
+        check=Recovery(key,src)
+        check.feed(fetch(path))
+        check.close()
+        if (check.lists,check.buttons)!=(1,1):
+            raise ValueError('Missing or ambiguous feed recovery control at '+path)
+    print('Verified AMP retry controls on the homepage and four archive views.')
+
 def verify(fetch=get):
     if '/api/articles/page/1?size=50' not in fetch('/blog/'):
         raise ValueError('Archive release not observed')
@@ -412,6 +453,8 @@ def verify(fetch=get):
     if total>1000:raise ValueError('Large archive, review request budget')
     if all_posts.get('toggle')!='/blog/?size=50#archive' or all_posts.get('range')!=f'1–{total} of {total}':
         raise ValueError('Incorrect archive return link or count')
+    if any(all_posts.get(k) for k in ('next','previous','pages','pastEnd')):
+        raise ValueError('Unexpected navigation in show-all archive')
     count=(total+49)//50
     with ThreadPoolExecutor(max_workers=3) as pool:
         pages=list(pool.map(lambda n:feed(n,50),range(1,count+1)))
@@ -419,6 +462,8 @@ def verify(fetch=get):
         if len(page['cards'])!=min(50,total-50*(n-1)):raise ValueError('Incorrect page size')
         if page.get('total')!=total or page.get('toggle')!='/blog/?size=all#archive' or page.get('range')!=f'{50*(n-1)+1}–{min(total,50*n)} of {total}':
             raise ValueError('Incorrect archive range or show-all link')
+        if page.get('pastEnd') or (count==1 and page.get('pages')):
+            raise ValueError('Unexpected archive navigation state')
         if count>1 and page.get('pages')!=[dict(label=k,current=k==n,href=f'/blog/?page={k}#archive') for k in range(1,count+1)]:
             raise ValueError('Incorrect numbered links')
         for relation,target in [('previous',n-1),('next',n+1)]:
@@ -430,6 +475,8 @@ def verify(fetch=get):
     for c in cards:
         m=re.fullmatch(r'/blog/([1-9][0-9]*)/[^/]+/',c['url'])
         if not m or m[1] in ids or 'body' in c:raise ValueError('Invalid article card')
+        if type(c.get('postId')) is not int or str(c['postId'])!=m[1]:
+            raise ValueError('Archive numeric ID and URL differ')
         ids.add(m[1])
     print('Verified archive and Tools markup.',total,'articles.',[len(p['cards']) for p in pages])
     return cards
@@ -568,6 +615,8 @@ def pooled(args):
     if args.article_links:paths.extend(ARTICLE_PATHS)
     if args.comparison:paths.append(saved+'&report=published')
     if args.details:paths.extend('/tools/?domain=dawnbringer.net&record='+k for k in CHECKS)
+    if getattr(args,'feed_retry',False) is True:
+        paths.extend(path for path,_,_ in RETRY_PATHS if path not in paths)
     targets=[(SITE,p) for p in paths]
     if args.api_source:targets.extend([(API,'status'),(API,MAP)])
     store={}
@@ -600,6 +649,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
     parser.add_argument('--result-states',action='store_true',help='check result guidance and the map snapshot guard')
+    parser.add_argument('--feed-retry',action='store_true',help='check deployed AMP refresh controls on five fixed views')
     parser.add_argument('--search',action='store_true',help='check filtered archives and recovery paths')
     parser.add_argument('--reports',action='store_true',help='check report-only tabs and example return links')
     parser.add_argument('--years',action='store_true',help='verify show-all jumps against numeric article IDs')
@@ -628,6 +678,7 @@ if __name__=='__main__':
     if args.reports:verify_reports(fetch)
     if args.experience:verify_experience(fetch)
     cards=verify(fetch)
+    if args.feed_retry:verify_retry(fetch)
     if args.search:verify_search(cards,fetch)
     if args.years:verify_years(cards,fetch)
     if args.covers:verify_covers(cards,fetch)

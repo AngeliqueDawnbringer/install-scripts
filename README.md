@@ -439,3 +439,16 @@ PYTHONPATH="$SITE_TESTS:$API_SRC" python3 roundtrip.py "$CAPTURES" --chromium "$
 ```
 
 The test intercepts browser requests and runs the API, broker and worker with a temporary SQLite queue and synthetic DNS. It checks all five records twice at each width, first without stored details and then with a dated storage fixture. The second pass substitutes only the saved report sources. Verify four PASS lines, the expected source identifier, no additional jobs and no reporting address on the page. These runs cannot establish the state of the hosted PostgreSQL tables, the installed worker or the live broker connection.
+
+
+### Feed recovery checks
+
+Run `python3 verify_release.py --pooled --feed-retry --years --search` on a workstation after the feed retry release. Check the home page, the first two archive pages, show-all and a filtered search for a refresh button bound to the correct AMP list. The verifier compares each numeric article ID with its URL and checks that show-all has no numbered navigation. It does not induce errors on staging. Use the offline browser tests for repeated 503 responses and keyboard recovery.
+
+For the tested API revision `67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6`, the expected public source ID is `f22685aae8bd6b37edb3`. Use the following workstation check for this revision with the feed recovery build or a compatible successor. Earlier examples using `207db55d8c3797ad1df1` apply to the previous API revision only.
+
+```bash
+python3 verify_release.py --pooled --feed-retry --details --result-states --saved-details --comparison --article-links --recent-writing --amp-access --saved-policies --search --years --reports --api-source f22685aae8bd6b37edb3
+```
+
+For host evidence, use the verified checkout and the full separately approved site and API revisions with the read-only monitor. Compare the worker to its own release. A successful public check does not confirm the broker, the worker image or a private review gateway. Retain the latest healthy images and their rollback records. At the original cutoff on 26 December 2026 at 02:56:57 Stockholm time, stop promotions. After the next polling cycle confirm temporary timers stopped and both daily image timers remain enabled. Do not restart development mode.
