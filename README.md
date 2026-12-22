@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo 'a14b60b666d4b9e1ee55d293c7ffce921e48d5375c9ece76079a00d121342dc9  monitor.py' | sha256sum -c -
+  echo '712aeb1c68bd7f43f74529bd4293f5a76a60267fc42c3ba86121d39919c8d4fc  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -229,3 +229,9 @@ and alt text remain suggestions. No automatic uploads or article writes.
 Use the verified one-shot monitor on each host. For each managed group it compares the running container image IDs with the most recent completed patch journal and checks the expected previous image tags. A later application deployment can supersede an otherwise successful patch. Matching IDs alone cannot authorize rollback. The patch command must still check the Compose configuration and service health. A pending journal takes precedence. Missing records are inconclusive. The policy marker records activation only and cannot certify a current backup or restore.
 
 At window close, capture the active revisions, API source match, service failures, Docker versions, patch inventory, development image counts, free space and certificate dates. Record local snapshot and isolated restore freshness separately from off-host evidence. Retain the matching website release for file-backed covers. Do not remove images in use, previous tags, pending recovery materials or shared-host caches. Confirm temporary polling has stopped and the daily application patch timers remain enabled.
+
+### Checking the end of temporary polling
+
+Run the read-only monitor on the Debian server and worker again after the first expired polling cycle. The temporary poller removes its deadline file when it stops. A missing deadline alone cannot confirm shutdown. The monitor checks each detected development timer for both inactive and disabled states, and checks that systemd has unloaded the worker development override. A REVIEW or UNKNOWN requires local inspection. Leave the regular worker maintenance units in place.
+
+The independent server and worker patch timers should each remain active and enabled on their respective host. Check the latest service result, image inventory and health separately. A timer can run even after a failed patch. No command in this check extends the development window.

@@ -138,3 +138,30 @@ class PatchInventory(unittest.TestCase):
             self.assertEqual('Activation recorded',m.policy_status(root))
             (root/'policy-v1.attempt').touch()
             self.assertIn('HELD',m.policy_status(root))
+
+    @patch('monitor.command')
+    def test_deadline_handover(self,run):
+        def show(*args):
+            self.assertEqual(args[:2],('systemctl','show'))
+            if args[2]=='dawn-worker-update.service':
+                return 'LoadState=loaded\nDropInPaths=/etc/systemd/system/dawn-worker-update.service.d/96-dawn-dev.conf'
+            if args[2]=='dawn-dev@api.timer':return 'LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled'
+            return 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled'
+        run.side_effect=show
+        for end in ('','bad','100','99'):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                m.handover({'api','worker'},end,100)
+            result=out.getvalue()
+            self.assertIn('dawn-dev@api.timer expected stopped | observed stopped and disabled',result)
+            self.assertIn('dawn-dev@worker.timer expected stopped | observed REVIEW',result)
+            self.assertIn('Worker development override loaded REVIEW',result)
+            self.assertIn('dawn-patch@worker.timer expected running | observed active and enabled',result)
+            self.assertIn('dawn-patch@server.timer expected running | observed active and enabled',result)
+            self.assertNotIn('/etc/',result)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            m.handover({'worker'},'101',100)
+        self.assertNotIn('REVIEW',out.getvalue())
+        self.assertNotIn('server',out.getvalue())
+        run.side_effect=None
+        run.return_value=''
+        self.assertIn('UNKNOWN',m.timer_state('dawn-dev@worker.timer',False))

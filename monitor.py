@@ -139,6 +139,41 @@ def policy_status(base=Path('/opt/dawn-dev')):
     if expiry!=read(base/'until') or time.time()>=int(expiry):return 'HELD expired or different window'
     return 'Awaiting activation'
 
+def timer_state(name,expected):
+    raw=command('systemctl','show',name,'-p','LoadState,ActiveState,UnitFileState')
+    fields=dict(line.split('=',1) for line in raw.splitlines() if '=' in line)
+    if fields.get('LoadState')!='loaded':return 'UNKNOWN timer unavailable'
+    active=fields.get('ActiveState')
+    enabled=fields.get('UnitFileState')
+    if not active or not enabled:return 'UNKNOWN timer state'
+    if (active,enabled)==(('active','enabled') if expected else ('inactive','disabled')):
+        return 'active and enabled' if expected else 'stopped and disabled'
+    return 'REVIEW '+active+' / '+enabled
+
+
+def handover(roles,deadline,now=None):
+    now=time.time() if now is None else now
+    # The poller removes its deadline on shutdown. Check systemd independently.
+    valid=deadline.isascii() and deadline.isdecimal() and len(deadline)<12
+    active=valid and int(deadline)>now
+    if not valid:print('Development deadline absent or invalid. Confirm shutdown independently.')
+    for role in sorted(roles):
+        timer='dawn-dev@'+role+'.timer'
+        print(timer,'expected', 'running | observed' if active else 'stopped | observed',timer_state(timer,active))
+    for role,found in [('server',roles & {'site','api'}),('worker','worker' in roles)]:
+        if found:
+            timer='dawn-patch@'+role+'.timer'
+            print(timer,'expected running | observed',timer_state(timer,True))
+    if 'worker' in roles:
+        paths=command('systemctl','show','dawn-worker-update.service','-p','DropInPaths,LoadState')
+        if 'LoadState=loaded' not in paths.splitlines() or 'DropInPaths=' not in paths:
+            print('Worker development override UNKNOWN')
+        else:
+            loaded='/96-dawn-dev.conf' in paths
+            print('Worker development override', 'loaded' if loaded else 'absent',
+                  'REVIEW' if loaded!=active else 'as expected')
+
+
 def readiness(server,worker):
     print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
@@ -229,7 +264,9 @@ def report(full=True):
         if full:
             print('Public API source',api_source())
             if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')
-    if full:readiness(bool(detected & {"api","site"}),"worker" in detected)
+    if full:
+        handover(detected,end)
+        readiness(bool(detected & {"api","site"}),"worker" in detected)
     root=command('docker','info','--format','{{.DockerRootDir}}')
     print()
     for path in dict.fromkeys(['/opt','/var/lib','/var/backups',root]):
