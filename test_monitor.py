@@ -99,6 +99,25 @@ class Evidence(unittest.TestCase):
             (root/'until').unlink()
             self.assertIn('previous',status())
 
+    @patch('monitor.command')
+    def test_api_service_files_and_drift(self,run):
+        ids=['a'*64,'b'*64,'c'*64]
+        expected=[str(k)*64 for k in range(4)]
+        rows='\n'.join(digest+'  /app/'+path for path,digest in zip(m.API_FILES,expected))
+        good=ids+[rows]*3+ids
+        run.side_effect=good
+        self.assertIn('observer files match',m.api_runtime(expected))
+        self.assertEqual([c.args[2] for c in run.call_args_list if c.args[1]=='exec'],ids)
+        for index,value,word in [(0,'','UNKNOWN'),(1,ids[0],'UNKNOWN'),(1,ids[1]+'\n'+ids[0],'UNKNOWN'),
+                (3,'private','UNKNOWN'),(4,rows.replace('1'*64,'f'*64),'MISMATCH broker /app/broker.py'),
+                (5,rows.replace('observe.py','private'),'UNKNOWN'),(8,'e'*64,'changed during inspection')]:
+            case=good.copy()
+            case[index]=value
+            run.side_effect=case
+            result=m.api_runtime(expected)
+            self.assertIn(word,result)
+            self.assertNotIn('private',result)
+
     def test_running_source(self):
         import hashlib
         code=[b'1',b'2',b'3',b'4']
@@ -111,6 +130,9 @@ class Evidence(unittest.TestCase):
             self.assertIn('MISMATCH',m.api_source())
             git.side_effect=OSError()
             self.assertIn('unavailable',m.api_source())
+            git.side_effect=code
+            with patch.object(m,'read',side_effect=['a'*64,'b'*64]):
+                self.assertIn('changed during inspection',m.api_source())
             status.return_value='{"source_id":"private"}'
             self.assertEqual(m.api_source(),'UNKNOWN')
 

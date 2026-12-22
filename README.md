@@ -67,7 +67,7 @@ Run `python3 test_staging.py` for simulated rollout, rollback and expiry checks.
 
 ## Local deployment evidence
 
-Run verified `python3 -I monitor.py --watch` with sudo on either machine. This reads local Docker and systemd state every 15 seconds. It prints no container environment, application logs, keys or tokens. Recorded release, image ID, start time and health are distinct. A missing health check is not a passing check. The full check also compares 12 selected public PHP and template files in the running staging website container with the Git blobs at the recorded revision. A match covers those files only. A changed container or missing file yields UNKNOWN. Press Ctrl+C to exit. Nothing is installed by this monitor.
+Run verified `python3 -I monitor.py --watch` with sudo on either machine. This reads local Docker and systemd state every 15 seconds. It prints no container environment, application logs, keys or tokens. Recorded release, image ID, start time and health are distinct. A missing health check is not a passing check. The full check also compares 22 selected public PHP and template files in the running staging website container with the Git blobs at the recorded revision. A match covers those files only. A changed container or missing file yields UNKNOWN. Press Ctrl+C to exit. Nothing is installed by this monitor.
 
 ## Publishing assistant
 
@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo 'ebbc6132efaa42bff5feee823b33e6e1c1ce20dc35e82a5a567aea3c8d92eeee  monitor.py' | sha256sum -c -
+  echo '6b89b78c5eee86edb10aa4e0869bcb587093832499033517859af29369e2d805  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -370,3 +370,7 @@ python3 verify_release.py --pooled --details --saved-details --comparison --arti
 ```
 
 Replace the expected fingerprint for later API builds using the reviewed source. The recent writing check compares three dated links and thumbnail versions with the archive. The AMP access check sends one additional read to the fixed saved report with the staging Origin. It rejects redirects, missing or ambiguous origin headers, invalid JSON and unavailable projections. Passing these checks confirms a public response at check time. Verify browser rendering separately with the site's offline AMP suite. No live mail checks or new worker jobs are requested.
+
+### Review the three API containers
+
+Run the read-only monitor on Debian. Compare the public startup fingerprint, recorded Git revision and file check separately. The monitor reads the selected four files by checksum in each running public, broker and observer container. A missing or duplicate service, unreadable checksum, changed container or revision switch can prevent a comparison. Retry after a switch. Investigate any persistent mismatch before changing the deployment. This check covers the four files that the development agent updates, and leaves the private relay and database alone. A file match cannot establish process health or job delivery.

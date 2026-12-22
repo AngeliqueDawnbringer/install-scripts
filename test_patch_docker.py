@@ -63,14 +63,20 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
                 print(p.dc('api',cfg,'logs','--tail','10'))
                 raise RuntimeError('Fixture sockets unavailable')
             p.health('api',cfg)
+            import monitor
+            expected=[hashlib.sha256(data).hexdigest() for data in (
+                b'application=lambda: True\n',b'worker_api=lambda: True\n',b'',b'import psycopg\n')]
+            assert 'observer files match' in monitor.api_runtime(expected)
             assert p.current('api',cfg)==prior
             os.environ['DAWN_REV']='patch-current'
             record=root/'api.pending'
             p.write(record,json.dumps(dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),old=prior,new=updated,changed=list(services))).encode())
             p.apply('api',cfg,updated,list(services))
             assert p.current('api',cfg)==updated
+            assert 'observer files match' in monitor.api_runtime(expected)
             p.recover('api',cfg,record)
             assert not record.exists() and p.current('api',cfg)==prior
+            assert 'observer files match' in monitor.api_runtime(expected)
             print('API, broker and observer activation and journal recovery passed')
     finally:p.dc('api',cfg,'down')
 

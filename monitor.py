@@ -317,7 +317,9 @@ WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php
            'views/header.php','views/footer.php','views/home.php','views/about.php',
            'views/published.php','views/observation-map.php','views/saved-record.php',
            'views/published-report.php','views/blog.php','views/article.php',
-           'views/styles/blog.php','views/styles/tools.php')
+           'views/styles/blog.php','views/styles/tools.php','views/styles/shared.php',
+           'views/styles/inside.php','views/styles/about.php','views/styles/article.php',
+           'views/styles/home.php','views/image-meta.php')
 
 def worker_source(now=None,root=Path('/opt/dawn-worker')):
     """Check the worker's existing local bare repository and validated-exchange heartbeat."""
@@ -379,6 +381,29 @@ def website_source():
     return str(len(names))+' selected files match '+rev[:12]+' in website '+cid[:12]
 
 
+API_FILES=('basic.py','broker.py','observe.py','pgstore.py')
+
+def api_runtime(expected):
+    """Match the updater's four files in all three managed services."""
+    if len(expected)!=len(API_FILES):return 'UNKNOWN reference files'
+    roles=('public','broker','observer')
+    def containers():
+        return tuple(command('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
+                             '--filter','label=com.docker.compose.service='+role) for role in roles)
+    before=containers()
+    if not all(re.fullmatch('[a-f0-9]{64}',cid) for cid in before) or len(set(before))!=len(roles):
+        return 'UNKNOWN expected one running public API, broker and observer'
+    paths=['/app/'+name for name in API_FILES]
+    changed=[]
+    for role,cid in zip(roles,before):
+        rows=command('docker','exec',cid,'sha256sum',*paths).splitlines()
+        if len(rows)!=len(paths):return 'UNKNOWN '+role+' files'
+        for path,row,checksum in zip(paths,rows,expected):
+            if not re.fullmatch('[0-9a-f]{64}  '+re.escape(path),row):return 'UNKNOWN '+role+' checksums'
+            if row[:64]!=checksum:changed.append(role+' '+path)
+    if containers()!=before:return 'UNKNOWN API containers changed during inspection'
+    return ('MISMATCH '+', '.join(changed)) if changed else 'public, broker and observer files match'
+
 def api_source():
     import hashlib
     try:
@@ -391,13 +416,19 @@ def api_source():
     missing=source+' comparison unavailable'
     if not re.fullmatch('[0-9a-f]{40}(?:[0-9a-f]{24})?',rev):return missing
     digest=hashlib.sha256()
-    for path in ('basic.py','broker.py','observe.py','pgstore.py'):
+    expected=[]
+    for path in API_FILES:
         try:
             blob=sp.check_output(['git','-C','/opt/dawn-api/current','--no-replace-objects','cat-file','blob',rev+':'+path],
                                  stderr=sp.DEVNULL,timeout=5)
         except (OSError,sp.SubprocessError):return missing
-        digest.update(hashlib.sha256(blob).digest())
-    return source+(' matches recorded API code' if digest.hexdigest()[:20]==source else ' MISMATCH with recorded API code')
+        checksum=hashlib.sha256(blob)
+        digest.update(checksum.digest())
+        expected.append(checksum.hexdigest())
+    files=api_runtime(expected)
+    if read('/opt/dawn-dev/api-active')!=rev:return 'UNKNOWN API revision changed during inspection'
+    public=' matches recorded API code' if digest.hexdigest()[:20]==source else ' MISMATCH with recorded API code'
+    return source+public+' '+rev[:12]+' | '+files
 
 # Docker prints fixed markers only. Never return environment or mount values.
 PUBLISHER_FLAGS=(
