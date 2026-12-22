@@ -210,6 +210,27 @@ def handover(roles,deadline,now=None):
                   'REVIEW' if loaded!=active else 'as expected')
 
 
+def runtime_check(kind,images,now=None):
+    """Report a tested candidate separately from evidence of activation."""
+    if kind not in ('website','publisher','cache','api','mail'):return 'UNKNOWN'
+    role='worker' if kind=='mail' else 'server'
+    raw=command('journalctl','--no-pager','-o','json','-n','1','--grep','^'+kind+' .* -> .* sha256:',
+                '_SYSTEMD_UNIT=dawn-patch@'+role+'.service')
+    try:
+        entry=json.loads(raw)
+        stamp=int(entry['__REALTIME_TIMESTAMP'])/1000000
+        # Accept only known version formats. Never print an unparsed message.
+        os_version=r"(?:debian [0-9]{1,3}|alpine [0-9]+[.][0-9]+[.][0-9]+)"
+        prefix={'api':'Python ','mail':'Python ','cache':'nginx version: nginx/'}.get(kind,'')
+        version=prefix+r'[0-9]+[.][0-9]+[.][0-9]+'
+        pair=r"\['("+os_version+r")', '("+version+r")'\]"
+        hit=re.fullmatch(kind+' '+pair+' -> '+pair+' (sha256:[a-f0-9]{64}) (changed|unchanged)',entry['MESSAGE'])
+        if not hit:return 'UNKNOWN'
+        old_os,old,new_os,new,image,change=hit.groups()
+    except (ValueError,TypeError,KeyError,OverflowError,RecursionError):return 'UNKNOWN'
+    match='matches running image' if images=={image} else 'running match unconfirmed'
+    return f'{old_os} {old} -> {new_os} {new} {change} {image[7:19]} {match} · '+freshness(stamp,30,now)
+
 def readiness(server,worker):
     print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
@@ -293,9 +314,23 @@ def report(full=True):
         for name in (unit+'.timer',unit+'.service'):
             print(name,command('systemctl','show',name,'-p','ActiveState,Result,ExecMainExitTimestamp,NextElapseUSecRealtime') or 'status unavailable')
         if not containers: print('No containers visible')
+        group={'site':'web','api':'api','worker':'worker'}[role]
+        running={service:set() for service in PATCH_SCOPES[group][1]}
         for cid in containers:
             detail=command('docker','inspect','--format','{{.Name}} {{.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}} {{.State.StartedAt}} restarts={{.RestartCount}}',cid)
+            if full:
+                status=command('docker','inspect','--format','{{index .Config.Labels "com.docker.compose.service"}} {{.Image}} {{.State.Running}}',cid).split()
+                if len(status)==3 and status[0] in running and status[2]=='true':
+                    running[status[0]].add(status[1])
             print(re.sub('sha256:([a-f0-9]{12})[a-f0-9]{52}',r'\1',detail) or 'Container unavailable')
+        if full:
+            if role=='api':
+                # Public, broker and observer share the same tested API image.
+                images=set().union(*running.values()) if all(running.values()) else set()
+                print('api last tested candidate',runtime_check('api',images))
+            else:
+                for kind,images in running.items():
+                    print(kind,'last tested candidate',runtime_check(kind,images))
     if 'api' in detected:
         print('MX migration',mx_status())
         print('SPF and DMARC migration',policy_status())

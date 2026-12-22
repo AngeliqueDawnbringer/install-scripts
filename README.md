@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo 'cffc5525ab252ad32686bbfd35076333edcb17d15bf0c446feaac164fa5a3fb9  monitor.py' | sha256sum -c -
+  echo 'a2a226f8fcb52f80e26c0a241e242f7108da4b66fa1b4f58686f4b48ec8b9e10  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -245,6 +245,10 @@ Run the read-only monitor on the Debian server and worker again after the first 
 The independent server and worker patch timers should each remain active and enabled on their respective host. Check the latest service result, image inventory and health separately. A timer can run even after a failed patch. No command in this check extends the development window.
 
 ### Evidence of daily application patching
+
+The full monitor reads the last tested candidate for each application from the local patch service journal. It shows the base and runtime versions before and after the build. Only an exact full image ID match with the running service earns “matches running image”. The API requires public, broker and observer to agree. A candidate may have passed tests without being activated, including when a rebuild found no changes. A later development rollout may also replace it. Treat unconfirmed matches and missing logs as unknowns. Check service completion, health and rollback inventory separately. This check starts no containers and runs no commands inside them.
+
+The public release verifier expects one initial request and two conditional reads per mail check in the overview markup. It rejects missing, duplicate and unexpected sources without triggering live lookups.
 
 Run the read-only monitor separately on the Debian server and the worker. Compare the installed patcher fingerprint with the reviewed release. A mismatch merits inspection before any installer change. The monitor reads the most recent systemd service result and reports the time since completion on this boot. A successful check may find no new image. A running timer alone cannot establish that the last build passed. Investigate FAILED immediately and STALE after 30 hours. UNKNOWN includes reboots or missing unit properties. Check the journal for the matching service locally and inspect rollback inventory before attempting recovery.
 

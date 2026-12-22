@@ -37,11 +37,12 @@ class Lists(HTMLParser):
 def verify_tools(fetch):
     # Parse markup only. Never request a worker lookup URL from a document.
     overview=Lists(fetch('/tools/')).sources
+    expected=[API+'reports/dawnbringer.net']
     for key in CHECKS:
         url=API+key+'/dawnbringer.net'
-        if overview.count(url)!=1 or overview.count(url+'?follow=1')!=1:
-            raise ValueError('Unexpected automatic lookup markup for '+key)
-    if API+'status' in overview:raise ValueError('Worker status exposed on overview')
+        expected.extend([url,url+'?follow=1',url+'?follow=1&round=2'])
+    if sorted(overview)!=sorted(expected):
+        raise ValueError('Expected five checks with two bounded reads each and one report')
     page=fetch('/tools/services/?domain=dawnbringer.net')
     if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
         raise ValueError('Expected one saved Service Map read')

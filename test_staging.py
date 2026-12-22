@@ -321,9 +321,13 @@ class PublicReadiness(unittest.TestCase):
     def test_map_markup(self):
         import verify_release as v
         overview=''.join(f'<amp-list src="{v.API}{k}/dawnbringer.net{suffix}"></amp-list>'
-                         for k in v.CHECKS for suffix in ('','?follow=1'))
+                         for k in v.CHECKS for suffix in ('','?follow=1','?follow=1&amp;round=2'))
+        overview+='<amp-list src="'+v.API+'reports/dawnbringer.net"></amp-list>'
         page='<amp-list src="'+v.API+v.MAP.replace('&','&amp;')+'"></amp-list><span class="comparison-ready"></span>'
-        for first,second,valid in [(overview,page,True),(overview,page+overview,False),
+        for first,second,valid in [(overview,page,True),
+                (overview.replace('&amp;round=2','',1),page,False),
+                (overview.replace('?follow=1&amp;round=2','?round=2',1),page,False),
+                (overview+'<amp-list src="unexpected"></amp-list>',page,False),(overview,page+overview,False),
                 (overview.replace('spf/','mx/'),page,False),(overview,page.replace('transport=1','transport=0'),False),
                 (overview+'<amp-list src="'+v.API+'status"></amp-list>',page,False)]:
             fetch=Mock(side_effect=[first,second])

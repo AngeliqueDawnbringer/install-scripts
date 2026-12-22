@@ -201,3 +201,41 @@ class PatchInventory(unittest.TestCase):
             m.handover({'api'},'1798250218',1798250217)
         self.assertIn('REVIEW',out.getvalue())
         self.assertIn('expected stopped',out.getvalue())
+
+class RuntimeEvidence(unittest.TestCase):
+    @patch('monitor.command')
+    def test_candidate_requires_exact_running_id(self,run):
+        for kind,before,after,role in [
+            ('api','debian 13','Python 3.13.5','server'),
+            ('mail','debian 13','Python 3.12.8','worker'),
+            ('website','debian 12','8.4.4','server'),
+            ('publisher','debian 12','8.4.6','server'),
+            ('cache','alpine 3.23.1','nginx version: nginx/1.28.1','server')]:
+            image='sha256:'+'1'*64
+            line=f'{kind} {[before,after]} -> {[before,after]} {image} changed'
+            run.return_value=json.dumps(dict(MESSAGE=line,__REALTIME_TIMESTAMP='1000000'))
+            self.assertIn('matches running image',m.runtime_check(kind,{image},now=2))
+            self.assertIn('_SYSTEMD_UNIT=dawn-patch@'+role+'.service',run.call_args.args)
+            for ids in [set(),{image[:19]},{image,'sha256:'+'2'*64}]:
+                self.assertIn('unconfirmed',m.runtime_check(kind,ids,now=2))
+            run.return_value=json.dumps(dict(MESSAGE=line+' private',__REALTIME_TIMESTAMP='1000000'))
+            self.assertEqual('UNKNOWN',m.runtime_check(kind,{image}))
+        for raw in ['','{}','[]','bad',json.dumps(dict(MESSAGE=['private']))]:
+            run.return_value=raw
+            self.assertEqual('UNKNOWN',m.runtime_check('api',set()))
+
+    def test_api_needs_all_services(self):
+        image='sha256:'+'1'*64
+        def fake(*args):
+            if args[:2]==('docker','ps') and args[-1].endswith('=dawn-api'):
+                return 'public\nbroker\nobserver'
+            if args[:2]==('docker','inspect') and '.State.Running' in args[-2]:
+                return args[-1]+' '+image+' '+('true' if args[-1]!='observer' or ready else 'false')
+            return ''
+        for ready in (True,False):
+            with patch.object(m,'command',side_effect=fake),patch.object(m,'runtime_check') as check, \
+                 patch.object(m,'readiness'),patch.object(m,'api_source'),patch.object(m,'handover'), \
+                 patch.object(m,'policy_status'),patch.object(m,'mx_status'),patch.object(m,'read',return_value=''), \
+                 patch.object(m.Path,'exists',return_value=False),contextlib.redirect_stdout(io.StringIO()):
+                m.report()
+                check.assert_called_once_with('api',{image} if ready else set())
