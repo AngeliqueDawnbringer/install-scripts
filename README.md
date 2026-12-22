@@ -212,10 +212,18 @@ The private origin still requires its own access gateway. Never expose the
 publisher or forward its credentials.
 
 The dedicated dot-review branch of the private website repository contains
-data only. Never merge it. Each review/ARTICLE_ID.json contains exactly
+data only. Never merge it. Each review/ARTICLE_ID.json requires
 id (integer), title (full current title), summary, rationale, cover and alt
 (plain strings, no line breaks, maximum 2000 characters each, file limit
 16384 bytes). Leave summary empty for an illustration-only idea.
+An optional integer `expected` pins the source article edition from an
+authenticated publisher read. Never infer it from the date, article ID or
+cover version. The portal rejects mismatches before presenting the draft
+and again on submission. Older proposals without an edition display a
+warning. Duplicate fields or any other extra keys are rejected.
+For shared initial covers, compare the live illustration with the media
+edition before recommending changes. The website may use a file-backed
+cover that differs from the original publisher image.
 The reviewer fetches the branch with the existing read-only website key,
 without checking it out. No deployment or development timer is involved.
 The private editor checks the article and media through authenticated GETs
@@ -235,3 +243,22 @@ At window close, capture the active revisions, API source match, service failure
 Run the read-only monitor on the Debian server and worker again after the first expired polling cycle. The temporary poller removes its deadline file when it stops. A missing deadline alone cannot confirm shutdown. The monitor checks each detected development timer for both inactive and disabled states, and checks that systemd has unloaded the worker development override. A REVIEW or UNKNOWN requires local inspection. Leave the regular worker maintenance units in place.
 
 The independent server and worker patch timers should each remain active and enabled on their respective host. Check the latest service result, image inventory and health separately. A timer can run even after a failed patch. No command in this check extends the development window.
+
+### Private review rehearsal for article 1108
+
+Use the Debian staging host and a reviewer account. The commands below use the tested files in a checkout of this installer revision. Check the website has a current article 1108 and its matching proposal in the private dot-review branch. Start with the one-session SSH tunnel. The public website and its network configuration stay untouched.
+
+```bash
+(
+  set -eu
+  sha256sum -c - <<'SUMS'
+6446fcd80be6e67a6d174f874c1eb99e95c66f8940b2424d9014f6f36019dc12  editor.py
+5c523785afd694ab727c23547b25321598074ed712add2c1df33aa85701e13f2  drafts.py
+SUMS
+  sudo /usr/bin/python3 -I editor.py 1108 --dot
+)
+```
+
+Use the printed tunnel from your workstation. Before signing in, check that the local review page challenges for authentication. Keep the temporary password in the private terminal. Check the article ID, edition and current summary. Open a previous edition if available. Return to the current edition and preview the proposed difference without approving. Confirm the current edition number has not changed. Close the session with Ctrl+C and confirm the tunnel can no longer reach the review page. A conflict requires a new proposal or a fresh media review.
+
+For publish.dawnbringer.net use --private-origin before --dot only behind an existing restricted TLS gateway. Require reviewer authentication at that gateway and forward only this session’s Unix socket with the original Host and Origin. Never route the publisher directly. Confirm unauthorised users cannot reach the review screen and an authorised reviewer still sees the session challenge. If those checks cannot be performed, retain the SSH-only workflow.

@@ -1,4 +1,5 @@
 import base64,copy,hashlib,io,json,os,re,secrets,subprocess,tempfile,time,unittest
+from unittest.mock import patch
 from pathlib import Path
 from urllib.parse import urlencode
 import editor as ed
@@ -69,6 +70,28 @@ class Review(unittest.TestCase):
         self.assertFalse(self.writes)
         for bad in [dict(proposal,id=42),dict(proposal,approve=True),dict(proposal,alt='x'*3000),dict(proposal,summary={},cover='')]:
             with self.assertRaises(ValueError):ed.dot_proposal(json.dumps(bad).encode(),1113)
+
+    def test_dot_edition_guard(self):
+        doc=dict(id=1113,title=row()['data']['title'],summary='Revision',rationale='Useful',cover='',alt='')
+        self.app.dot=ed.dot_proposal(json.dumps(doc).encode(),1113)
+        self.assertIn('Source edition unknown',self.req())
+        with self.assertRaises(ValueError):
+            ed.dot_proposal(b'{"expected":1,"expected":2,'+json.dumps(doc).encode()[1:],1113)
+        for invalid in [True,0,-1,'2',2.0,None,1000000000]:
+            with self.assertRaises(ValueError):
+                ed.dot_proposal(json.dumps(dict(doc,expected=invalid)).encode(),1113)
+        self.app.dot=ed.dot_proposal(json.dumps(dict(doc,expected=2)).encode(),1113)
+        page=self.req()
+        self.assertIn('prepared for edition 2',page)
+        preview=self.req(form(page,'preview'))
+        self.current['version']=3
+        self.req(code=409)
+        self.req(form(preview,'approve'),code=409)
+        self.assertFalse(self.writes)
+        self.current['version']=2
+        self.current['data'].update(cover='linux.webp',cover_version=1)
+        with patch.object(self.app,'backend',side_effect=lambda path: {'version':1} if path=='media/linux' else self.current):
+            self.assertIn('separate illustration',self.req())
 
     def test_auth(self):
         self.req(HTTP_AUTHORIZATION='',code=401)

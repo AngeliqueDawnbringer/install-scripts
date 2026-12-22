@@ -60,11 +60,19 @@ def fields(text):
 
 def dot_proposal(raw,article):
     if not isinstance(raw,bytes) or len(raw)>16384: raise ValueError('Proposal size')
-    doc=json.loads(raw)
+    def unique_fields(pairs):
+        record=dict(pairs)
+        if len(record)!=len(pairs):raise ValueError('Repeated proposal field')
+        return record
+    doc=json.loads(raw,object_pairs_hook=unique_fields)
     fields={'id','title','summary','rationale','cover','alt'}
+    if isinstance(doc,dict) and 'expected' in doc:
+        if type(doc['expected']) is not int or not 1<=doc['expected']<=999999999:
+            raise ValueError('Invalid source edition')
+        fields.add('expected')
     if not isinstance(doc,dict) or set(doc)!=fields or type(doc['id']) is not int or doc['id']!=article:
         raise ValueError('Unexpected proposal')
-    for key in fields-{'id'}:
+    for key in fields-{'id','expected'}:
         text=doc[key]
         if not isinstance(text,str) or len(text)>2000 or any(ord(c)<32 for c in text):
             raise ValueError('Expected short plain text')
@@ -139,6 +147,8 @@ class Portal:
             need(form['action'] in ('preview','approve'))
         current=self.get(0)
         version=current['version']
+        if self.dot and not selected and 'expected' in self.dot:
+            need(self.dot['expected']==version,'409 Conflict','This suggestion targets a different edition. Prepare a new proposal.')
         need(0<=selected<=version)
         restoring=0<selected<version
         edition=self.get(selected) if restoring else current
@@ -164,6 +174,12 @@ class Portal:
                 media=self.backend('media/'+key)
                 need(media['version']==data['cover_version'],'409 Conflict','Review the current cover separately.')
                 panel=f'<section><h2>Dot suggestion · unapproved</h2><p>{e(doc["rationale"])}</p>'
+                if 'expected' in doc:
+                    panel+=f'<p>Proposal prepared for edition {version}.</p>'
+                else:
+                    panel+='<p><b>Source edition unknown.</b> Compare this suggestion with the current article before approving any edits.</p>'
+                if key in ('dawn','linux','firewall','threats') and media['version']==1:
+                    panel+='<p>The site may display a separate illustration from the website release. Check the visible cover before proposing a replacement.</p>'
                 panel+=f'<h3>Current summary</h3><p>{e(data.get("summary",""))}</p>'
                 suggestion=doc['summary'] or data.get('summary','')
                 if doc['cover']:
