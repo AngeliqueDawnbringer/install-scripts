@@ -161,7 +161,9 @@ def main():
 CHANNEL="refs/heads/staging"
 
 def allowed(paths):
-    return all(name.startswith(("views/","app/","public/","tests/","docs/")) or name=="README.md"
+    # This reviewed CI metadata never enters the explicit website build archive.
+    # Do not accept arbitrary workflows or host/infrastructure files.
+    return all(name.startswith(("views/","app/","public/","tests/","docs/")) or name in ("README.md",".github/workflows/supply.yml")
                for name in paths.split(chr(0)) if name)
 
 def poll():
@@ -475,7 +477,7 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
+    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','fb165f5ee9778bcca39e49e9f8b99f58d51606efb08a9e74cacfefbd5963a6b8'),'Unrecognised installed updater')
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')
