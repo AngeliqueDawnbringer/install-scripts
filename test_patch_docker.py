@@ -71,13 +71,87 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
             print('API, broker and observer activation and journal recovery passed')
     finally:p.dc('api',cfg,'down')
 
+def web_switch(root,cfg,old,k):
+    """Exercise Compose activation and rollback on a disposable runner with a PHP fixture."""
+    import json
+    p.ROOT=root
+    php=root/'fixture.php'
+    php.write_text("""<?php
+if (getenv('REVIEW')) { http_response_code(401); exit; }
+echo match($_SERVER['REQUEST_URI']) {
+    '/' => 'DNS record inspector',
+    '/blog/?page=1' => 'Article archive',
+    '/api/articles/latest' => '{"items":[{"cards":[{"title":"Fixture"}]}]}',
+    default => 'Unknown'
+};
+""")
+    php.chmod(0o644)
+    conf=root/'cache.conf'
+    conf.write_text("""pid /tmp/test.pid;
+events {}
+http {
+    client_body_temp_path /tmp/body;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    resolver 127.0.0.11 valid=1s ipv6=off;
+    server {
+        listen 8080;
+        location / {
+            set $backend website:8080;
+            proxy_pass http://$backend;
+        }
+    }
+}
+""")
+    conf.chmod(0o644)
+    services={}
+    for role in ('website','publisher'):
+        ref='dawn-web-'+role
+        p.docker('tag',old,ref)
+        services[role]={'image':ref,'entrypoint':['php','-S','0.0.0.0:8080','/fixture.php'],
+                        'read_only':True,'user':'33:33','volumes':[str(php)+':/fixture.php:ro']}
+    services['publisher'].update(network_mode='none',environment={'REVIEW':'1'})
+    services['cache']={'image':p.BASE['cache'],'ports':['127.0.0.1:18081:8080'],'read_only':True,
+                       'entrypoint':['nginx','-g','daemon off;'],'user':'101:101','tmpfs':['/tmp'],
+                       'volumes':[str(conf)+':/etc/nginx/nginx.conf:ro']}
+    cfg.write_text(json.dumps({'services':services,'networks':{'default':{'internal':False}}}))
+    p.docker('pull',p.BASE['cache'])
+    cache=p.docker('image','inspect','--format','{{.Id}}',p.BASE['cache'])
+    prior={'website':old,'publisher':old,'cache':cache}
+    updated=prior.copy()
+    updated[k]=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-'+k+':tested')
+    changed=[k]
+    if k=='website':
+        p.build('cache',cache,cfg)
+        updated['cache']=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-cache:runtime')
+        changed.append('cache')
+    assert old!=updated[k]
+    try:
+        p.dc('web',cfg,'up','-d','--pull','never')
+        time.sleep(3)
+        p.health('web',cfg)
+        assert p.current('web',cfg)==prior
+        record=root/'web.pending'
+        p.write(record,json.dumps(dict(config=str(cfg),old=prior,new=updated,changed=changed)).encode())
+        p.apply('web',cfg,updated,changed)
+        assert p.current('web',cfg)==updated
+        p.recover('web',cfg,record)
+        assert not record.exists() and p.current('web',cfg)==prior
+        print('Activation and recovery passed for',changed)
+    except Exception:
+        print(p.dc('web',cfg,'logs','--tail','10'))
+        raise
+    finally:p.dc('web',cfg,'down')
+
 def exercise(k,root):
     # All fixtures contain public dummy files. No live mounts or applications.
     cfg=root/'compose.yaml'
     (root/'cache.conf').write_text('pid /tmp/test.pid; events {} http { client_body_temp_path /tmp/body; proxy_temp_path /tmp/proxy; fastcgi_temp_path /tmp/fcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi; server { listen 8080; } }')
     stub={
       'cache':'',
-      'website':"""RUN mkdir -p /srv/web/public && touch /srv/web/public/index.php && printf 'ServerRoot /etc/apache2\\nServerName localhost\\nLoadModule mpm_prefork_module /usr/lib/apache2/modules/mod_mpm_prefork.so\\nErrorLog /dev/stderr\\n' >/etc/dawn.conf""",
+      'website':"""RUN command -v curl && mkdir -p /srv/web/public && touch /srv/web/public/index.php && printf 'ServerRoot /etc/apache2\\nServerName localhost\\nLoadModule mpm_prefork_module /usr/lib/apache2/modules/mod_mpm_prefork.so\\nErrorLog /dev/stderr\\n' >/etc/dawn.conf""",
       'api':"""RUN apt-get update && apt-get install -y --no-install-recommends python3 && mkdir /app && touch /app/observe.py && echo 'application=lambda: True' >/app/basic.py && echo 'worker_api=lambda: True' >/app/broker.py && echo 'import psycopg' >/app/pgstore.py""",
       'mail':"""RUN mkdir /app && touch /app/observe.py && printf 'def run(): pass\\nif __name__=="__main__":\\n import pathlib,time\\n while True:\\n  pathlib.Path("/tmp/heartbeat").touch()\\n  time.sleep(1)\\n' >/app/client.py
 WORKDIR /app
@@ -89,6 +163,7 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     p.docker('build','-t',tag,'-',body='FROM '+p.BASE[k]+'\n'+stub[k]+'\n',timeout=300)
     old=p.docker('image','inspect','--format','{{.Id}}',tag)
     new=p.build(k,old,cfg)
+    if k in ('website','publisher'):return web_switch(root,cfg,old,k)
     if k=='api':return api_switch(root,cfg,old)
     if k!='mail':return
     p.ROOT=root
