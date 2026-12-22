@@ -354,6 +354,14 @@ From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `
 
 Once the reviewed standards feature is deployed on both sides, add `--standards` to the command using the expected `--api-source`. This checks one fixed staging page and one saved JSON response for dawnbringer.net. It requires the versioned 16-check report, at least one observation, consistent totals and correctly scoped source links and times. An older API, an unavailable projection or a second data source fails verification. The checker never follows evidence links. An untested protocol is a valid outcome. This tests the delivery of evidence and does not measure TLS support or prove a service is reachable.
 
+For offline browser rehearsal, use reviewed website, API and installer checkouts with Playwright, a local Chromium executable and the local AMP runtime files listed in the website’s `tests/amp_browser.py`. Include the rendered candidate HTML for `/tools/services/?domain=dawnbringer.net&report=standards` as `standards.html`. Run from the installer checkout.
+
+```bash
+python3 -I standards_browser.py --website ../dawnbringer.net --api ../dawnbringer-api --fixtures ./fixtures --chromium /path/to/chromium
+```
+
+The test intercepts all page requests, invokes the local API in memory against synthetic storage, and blocks broker and DNS calls. It checks that the verifier rejects incomplete responses, accepts the recovered report, and that keyboard refresh shows the new data at 320, 375 and 1280 pixels. This does not exercise a live PHP server, PostgreSQL, host networking or the deployed browser path.
+
 With `--saved-details`, the checker also visits the five fixed saved-record pages and checks their data sources and live links without following those links.
 
 The check downloads the staging HTML and archive JSON, verifies archive ranges, navigation and numeric IDs, then checks the API source, worker counts and saved map projections. It rejects redirects and never follows lookup links or submits jobs. An expired transport cache is valid. An offline worker, missing projection or revision mismatch needs investigation. Omit --api-source for website-only checks. Use a browser separately to confirm AMP rendering and actual interactions.
