@@ -7,6 +7,39 @@ import sys
 import time
 import patch as p
 
+def failed_server_switch(root,cfg,prior,k):
+    """A healthy image can fail its application contract after Compose starts it."""
+    from unittest.mock import patch
+    group='api' if k=='api' else 'web'
+    reason={'api':'Broker authorization failed','publisher':'Publisher authorization failed',
+            'website':'Empty article feed'}[k]
+    tag='dawn-fixture-'+k+':unavailable'
+    p.docker('build','--pull=false','--network=none','-t',tag,'-',body=
+             'FROM dawn-patch-'+k+':tested\\nENV DAWN_FIXTURE_UNAVAILABLE=1\\n')
+    candidate=p.docker('image','inspect','--format','{{.Id}}',tag)
+    assert candidate not in prior.values()
+    p.smoke(candidate,k,cfg)
+    assert p.current(group,cfg)==prior
+    # Change just one runtime. Leave Compose, health checks, retries,
+    # image tagging, journal writes and the entire recovery path intact.
+    def chosen(kind,image,config):
+        assert config==cfg
+        return candidate if k==kind else image
+    with patch.object(p,'build',side_effect=chosen):
+        try:
+            p.patch(group,cfg,True)
+        except RuntimeError as err:
+            assert str(err)==reason,str(err)
+        else:
+            raise AssertionError('Unhealthy fixture passed application checks')
+    assert not (root/(group+'.pending')).exists()
+    assert not (root/(group+'.last')).exists()
+    assert p.current(group,cfg)==prior
+    previous=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-'+k+':previous')
+    assert previous==prior['public' if k=='api' else k]
+    p.health(group,cfg)
+    print('Rejected',k,reason,'and verified original images and health')
+
 def api_switch(root,cfg,old):
     # No live socket directory. Remap only the host side of the loopback probes.
     import json
@@ -27,7 +60,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data.get(self.path,b''))
     def do_POST(self):
         assert sys.argv[1]=='broker' and self.path=='/exchange'
-        self.send_response(403)
+        self.send_response(503 if os.getenv('DAWN_FIXTURE_UNAVAILABLE') else 403)
         self.end_headers()
 path='/socket/http.sock'
 if os.path.exists(path):os.unlink(path)
@@ -78,6 +111,8 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
             assert not record.exists() and p.current('api',cfg)==prior
             assert 'observer files match' in monitor.api_runtime(expected)
             print('API, broker and observer activation and journal recovery passed')
+            failed_server_switch(root,cfg,prior,'api')
+            assert 'observer files match' in monitor.api_runtime(expected)
     finally:p.dc('api',cfg,'down')
 
 def web_switch(root,cfg,old,k):
@@ -86,7 +121,11 @@ def web_switch(root,cfg,old,k):
     p.ROOT=root
     php=root/'fixture.php'
     php.write_text("""<?php
-if (getenv('REVIEW')) { http_response_code(401); exit; }
+if (getenv('REVIEW')) { http_response_code(getenv('DAWN_FIXTURE_UNAVAILABLE') ? 503 : 401); exit; }
+if (getenv('DAWN_FIXTURE_UNAVAILABLE') && $_SERVER['REQUEST_URI']==='/api/articles/latest') {
+    echo '{"items":[{"cards":[]}]}';
+    exit;
+}
 echo match($_SERVER['REQUEST_URI']) {
     '/' => 'DNS record inspector',
     '/blog/?page=1' => 'Article archive',
@@ -169,6 +208,8 @@ http {
         assert not record.exists() and p.current('web',cfg)==prior
         assert 'anonymous HTTP 401' in monitor.publisher_check()
         print('Activation and recovery passed for',changed)
+        failed_server_switch(root,cfg,prior,k)
+        assert 'anonymous HTTP 401' in monitor.publisher_check()
     except Exception:
         print(p.dc('web',cfg,'logs','--tail','10'))
         raise

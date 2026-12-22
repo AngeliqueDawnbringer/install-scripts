@@ -161,6 +161,36 @@ def verify_tools(fetch):
     if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
         raise ValueError('Expected one saved Service Map read')
 
+# Only fixed HTML paths, never follow document links or load their AMP data sources.
+REPORTS={
+    'tlsa':'No published TLSA assessment',
+    'traceroute':'No published route',
+    'reputation':'No published provider results',
+}
+
+def report_paths():
+    for name in REPORTS:
+        path='/tools/'+name+'/?domain=dawnbringer.net'
+        yield name,path,path+'&example=1'
+
+def verify_reports(fetch=get):
+    for name,path,sample in report_paths():
+        page=re.sub(r'<!--.*?-->','',fetch(path),flags=re.S)
+        example=re.sub(r'<!--.*?-->','',fetch(sample),flags=re.S)
+        report=Lists(page)
+        demo=Lists(example)
+        if (report.sources!=[API+'reports/dawnbringer.net'] or
+                '<h3>'+REPORTS[name]+'</h3>' not in page or
+                '<h1>dawnbringer.net</h1>' not in page or 'northlight.example' in page or
+                'id="scope-report"' not in page or '{{#empty}}' not in page or '<div fallback>' not in page or
+                sample not in report.links or
+                '/tools/services/?domain=dawnbringer.net&report=published' not in report.links):
+            raise ValueError('Missing passive evidence or unexpected request in '+name)
+        if (demo.sources or '<h1>northlight.example</h1>' not in example or
+                'Saved example · Fictional data' not in example or path not in demo.links):
+            raise ValueError('Missing fictional label or return path in '+name)
+    print('Verified three report-only tabs and their fictional examples with domain return links.')
+
 def verify_result_states(fetch=get):
     """Check release-specific passive HTML without submitting any worker jobs."""
     root='/tools/services/?domain=dawnbringer.net'
@@ -480,6 +510,8 @@ def pooled(args):
     paths=['/blog/', '/tools/', saved, '/api/articles/page/1?size=all']
     if args.experience:
         paths.extend(['/','/about/','/about/angelique/experience/','/experience/','/about/experience/','/sitemap.xml'])
+    if args.reports:
+        for _,path,sample in report_paths():paths.extend([path,sample])
     if args.years:paths.append('/blog/?size=all')
     if args.covers:paths.append('/api/articles/latest')
     if args.details or args.saved_details:paths.extend(saved+'&saved='+k for k in CHECKS)
@@ -518,6 +550,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
     parser.add_argument('--result-states',action='store_true',help='check result guidance and the map snapshot guard')
+    parser.add_argument('--reports',action='store_true',help='check report-only tabs and example return links')
     parser.add_argument('--years',action='store_true',help='verify show-all jumps against numeric article IDs')
     parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
     parser.add_argument('--experience',action='store_true',help='check Experience aliases and canonical navigation')
@@ -541,6 +574,7 @@ if __name__=='__main__':
     fetch=pooled(args) if args.pooled else lru_cache(maxsize=64)(get)
     if args.details:verify_details(fetch)
     if args.result_states:verify_result_states(fetch)
+    if args.reports:verify_reports(fetch)
     if args.experience:verify_experience(fetch)
     cards=verify(fetch)
     if args.years:verify_years(cards,fetch)

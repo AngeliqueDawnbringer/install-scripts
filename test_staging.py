@@ -536,6 +536,24 @@ class FeedParity(unittest.TestCase):
 
 
 class ResultGuidance(unittest.TestCase):
+    def test_domain_and_fictional_reports_are_separate(self):
+        import verify_release as v
+        docs={}
+        for name,path,sample in v.report_paths():
+            docs[path]=('<h1>dawnbringer.net</h1><h3>'+v.REPORTS[name]+'</h3>'
+                '<amp-list id="scope-report" src="'+v.API+'reports/dawnbringer.net">'
+                '<div fallback></div>{{#empty}}</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
+                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>')
+            docs[sample]='Saved example · Fictional data<h1>northlight.example</h1><a href="'+path+'">Return</a>'
+        self.assertEqual(len(docs),6)
+        v.verify_reports(docs.__getitem__)
+        for name,path,sample in v.report_paths():
+            for route,old,new in [(path,'reports/','mx/'),(path,'fallback','placeholder'),
+                    (path,'{{#empty}}',''),(path,'&amp;example=1',''),(path,'<h3>','<!--<h3>'),
+                    (sample,path,'/tools/'),(sample,'Fictional data',''),(sample,'</a>','</a><amp-list src="/job"></amp-list>')]:
+                with self.subTest(route=route,old=old),self.assertRaises(ValueError):
+                    v.verify_reports({**docs,route:docs[route].replace(old,new)}.__getitem__)
+
     def test_result_guide(self):
         import verify_release as v
         path='/tools/services/?domain=dawnbringer.net'
@@ -572,7 +590,7 @@ class YearNavigation(unittest.TestCase):
 class PooledReadiness(unittest.TestCase):
     def simulate(self,total=131,fault=None):
         import json,verify_release as v
-        args=Mock(years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
+        args=Mock(reports=True,years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
         calls=[]
         def curl(cmd,**opts):
             self.assertEqual(cmd[:2],['curl','-qfsS'])
@@ -606,6 +624,7 @@ class PooledReadiness(unittest.TestCase):
             self.assertEqual([url for url in calls[0] if not url.startswith(v.SITE+'/')],[v.API+'status',v.API+v.MAP])
             self.assertEqual(calls[1],[v.SITE+f'/api/articles/page/{n}?size=50' for n in range(1,(total+49)//50+1)])
             with self.assertRaises(KeyError):read('mx/dawnbringer.net',v.API)
+            for _,route,sample in v.report_paths():self.assertEqual((read(route),read(sample)),('text','text'))
             self.assertEqual(read('status',v.API),'text')
             self.assertEqual(read('/tools/services/?domain=dawnbringer.net&report=published'),'text')
 

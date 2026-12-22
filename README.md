@@ -383,7 +383,11 @@ The saved detail check also verifies separate AMP fallback, unavailable and miss
 On a workstation use the checksum-verified installer checkout. The following optional checks distinguish the deployed article navigation and result guidance from an older website build.
 
 ```bash
-python3 verify_release.py --pooled --years --result-states --saved-details --comparison --article-links
+python3 verify_release.py --pooled --years --reports --result-states --saved-details --comparison --article-links
 ```
 
-The archive check compares publication years, article counts and numeric jump targets with the ordered show-all feed. The result check reads fixed staging HTML for the overview, all five live detail pages and the Service Map. It checks automatic follow-up URLs, missing-result guidance, navigation to saved observations and suppression of unavailable snapshots. It does not execute AMP or submit a lookup. To test browser behaviour separately, use the website's `tests/amp_browser.py` and `tests/amp_integration.py` with local captures and the matching API checkout.
+The reports check verifies the TLSA, network path and reputation pages use the saved report, distinguish missing data and return from explicitly fictional examples to the right domain. The archive check compares publication years, article counts and numeric jump targets with the ordered show-all feed. The result check reads fixed staging HTML for the overview, all five live detail pages and the Service Map. It checks automatic follow-up URLs, missing-result guidance, navigation to saved observations and suppression of unavailable snapshots. It does not execute AMP or submit a lookup. To test browser behaviour separately, use the website's `tests/amp_browser.py` and `tests/amp_integration.py` with local captures and the matching API checkout.
+
+### Container rollback evidence
+
+The isolated GitHub Docker matrix checks a stalled worker, an unavailable broker, an unavailable private publisher and a website with an empty article feed. Each fixture passes its image smoke test first. The normal switch must then fail its health check, restore the original image IDs, remove the pending journal and pass health checks again. The website exercise also switches and restores its nginx container with PHP. Use the job logs to confirm the final recovery assertions. Check the installed revision and local health separately on each host. Never run these disposable Compose fixtures on a shared server.
