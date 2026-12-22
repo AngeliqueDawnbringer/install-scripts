@@ -195,7 +195,7 @@ if __name__=='__main__':
     if sys.argv[1]=='cache':
         import subprocess
         checks=Path('mx-recovery.sh').read_text().split('[[ $EUID = 0 ]]')[0]
-        subprocess.run(['bash','-ec',checks+r"""
+        fixture=r"""
         src=$(docker run --rm -d --network none -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=dawnbringer_api postgres:17-bookworm -c listen_addresses=)
         folder=$(mktemp -d)
         trap 'cleanup; docker rm -fv "$src"; rm -rf "$folder"' EXIT
@@ -211,4 +211,7 @@ CREATE FUNCTION api.lookup(text,text,boolean) RETURNS jsonb LANGUAGE sql AS $$ S
 SQL
         verify_copy "$src" "$(docker inspect -f '{{.Image}}' "$src")" "$folder/api.dump" "$folder/mx.sql"
         test "$(docker exec "$src" psql -XAtq -U postgres -d dawnbringer_api -c "SELECT to_regclass('api.mx_observations') IS NULL")" = t
-        """],check=True)
+        """
+        subprocess.run(['bash','-ec',checks+fixture],check=True)
+        checks=Path('policies.sh').read_text().split('[[ $EUID = 0 ]]')[0]
+        subprocess.run(['bash','-ec',checks+fixture.replace('mx_observations','policy_observations')],check=True)
