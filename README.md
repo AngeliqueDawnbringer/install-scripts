@@ -64,3 +64,11 @@ Promote tested commits by fast-forwarding the private staging branch in each rep
 The site may bootstrap the pinned cache release once. Subsequent polls build application changes with the pinned Dockerfile. The API updates basic.py, broker.py, pgstore.py and observe.py in public, broker and observer containers. The worker uses its installed updater for observe.py and worker/client.py with a temporary branch override. Host scripts, schema, credentials, signing services, nginx configuration and other infrastructure require separate review. This does not deploy database migrations or implement blue-green switching. Brief interruptions are possible. Failed website and API activation attempts restore prior images and hold that revision. Review the journal and promote a corrected commit. Monitor disk space during frequent builds. No global pruning is performed.
 
 Run `python3 test_staging.py` for simulated rollout, rollback and expiry checks.
+
+## Local deployment evidence
+
+Run verified `python3 -I monitor.py --watch` with sudo on either machine. This reads local Docker and systemd state every 15 seconds. It prints no container environment, application logs, keys or tokens. Recorded release, image ID, start time and health are distinct. A missing health check is not a passing check. Press Ctrl+C to exit. Nothing is installed by this monitor.
+
+## Publishing assistant
+
+The intended approval portal is publish.dawnbringer.net. The draft assistant is an offline component only. Feed the JSON from the existing private publisher's GET for one live article to `python3 -I drafts.py` via standard input. It proposes an extractive summary when one is missing and marks illustration or layout review tasks. Keep the output private. It contains editorial suggestions and a revision fingerprint, never an executable publication request. It cannot publish, withdraw or connect to a database. The review portal still needs to authenticate reviewers, compare the current source revision and fingerprint, and submit approved edits through the private publisher with optimistic concurrency checks. Keep the publisher token and all write routes off the public site.
