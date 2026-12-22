@@ -275,7 +275,7 @@ For publish.dawnbringer.net use --private-origin before --dot only behind an exi
 
 ### Checking a promoted release independently
 
-From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `verify_release.py`. Use `python3 verify_release.py --saved-details --api-source bf74e0fc6ab8607817ad` for the December 22 transport map build. For later builds substitute the expected source fingerprint derived from the tested basic.py, broker.py, observe.py and pgstore.py files. Never copy the expected value from the running endpoint.
+From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `verify_release.py`. Use `python3 verify_release.py --saved-details --api-source c71ab629dbeb7e63351b` for the December 22 transport map build. For later builds substitute the expected source fingerprint derived from the tested basic.py, broker.py, observe.py and pgstore.py files. Never copy the expected value from the running endpoint.
 
 With `--saved-details`, the checker also visits the five fixed saved-record pages and checks their data sources and live links without following those links.
 
@@ -283,16 +283,16 @@ The check downloads the staging HTML and archive JSON, verifies archive ranges, 
 
 ### Optional mail transport storage on the Debian API host
 
-The Service Map also distinguishes a current null MX verdict from an absent MX record. Both use the existing short-lived queue result. Neither is retained as a historical route. The optional migration below only covers MTA-STS and TLS-RPT.
+The Service Map also distinguishes a current null MX verdict from an absent MX record. Both use the existing short-lived queue result. After the optional migration, an expired negative answer appears as last known with its original UTC date. An accepted positive MX answer clears that negative even if it lacks individual mail servers. The map never submits a job. Live checks still use the one-minute cache.
 
-The normal poller deploys the reader. It does not activate this schema. This one-time installer targets API commit `8ad64730ed7e0be8bd41b28df18b23afc0c0bd2a75ab0250b852af1bb1bb29f1`, source `bf74e0fc6ab8607817ad`. It only stores the latest confirmed MTA-STS and TLS-RPT verdict, domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
+The normal poller deploys the reader. It does not activate this schema. This one-time installer targets API commit `90dee971b75d93750d4d2e9e4bda9d4b7a2d18a3dae743ee2bacf2072e5ed588`, source `c71ab629dbeb7e63351b`. It stores the latest confirmed MTA-STS, TLS-RPT and negative MX verdicts with domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
 
 Use the reviewed installer revision in a trusted directory. Verify the pinned checksums. Before activation review `sudo python3 -I monitor.py` on both hosts for failed units, backup and restore evidence, free space, certificate expiry, pending rollback and timer status. Hold for missing or stale backup evidence. Check that the normal API purge job is operating. On Debian only, run the following separately.
 
-1. Run `sudo bash transport.sh check`. Expect `ready` after the SPF and DMARC migration. Stop on any other state. An enabled installation does not need another activation.
+1. Run `sudo bash transport.sh check`. If it reports an earlier transport trigger, leave it in place. A separate upgrade is needed for saved negative MX on that installation. Expect `ready` after the SPF and DMARC migration. Stop on any other state. An enabled installation does not need another activation.
 2. Run `sudo bash transport.sh rehearse`. Expect a private backup path and a successful isolated restore, forward migration and rollback. This uses the current database image without network access and makes no live schema change.
 3. After successful rehearsal and review, `sudo bash transport.sh enable` repeats the backup and rehearsal, checks the original deadline, release, storage and health, then applies the additive migration in a transaction. The postflight checks broker access denial, worker availability, API identity and the read-only map. A failed postflight attempts to disable storage and leaves the observation rows subject to purge.
-4. Repeat `sudo bash transport.sh check` and expect `enabled`. Run `python3 verify_release.py --api-source bf74e0fc6ab8607817ad` from a workstation. Once ordinary traffic has supplied a confirmed verdict, check the Service Map again after a minute for a dated last-known result. A missing result before any observation is expected.
+4. Repeat `sudo bash transport.sh check` and expect `enabled`. Run `python3 verify_release.py --api-source c71ab629dbeb7e63351b` from a workstation. Once ordinary traffic has supplied a confirmed verdict, check the Service Map again after a minute for a dated last-known result. A missing result before any observation is expected.
 5. For a manual rollback from enabled state, run `sudo bash transport.sh disable` and verify `disabled`. This rehearses the change on an isolated copy and reverts reads to the live cache. A disabled installation requires review before any reactivation. Check status and the broker again. Preserve backup directories under the site's private backup retention policy.
 
 Do not rearm development timers, apply this on the worker or restore a dump to the running database. If the active API revision differs, review and retest a new pin. Do not edit the checked values in place.

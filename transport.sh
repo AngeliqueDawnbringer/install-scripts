@@ -32,7 +32,7 @@ verify_copy(){
     docker exec -i "$scratch" pg_restore --exit-on-error --single-transaction -U postgres -d dawnbringer_api < "$dump" 2>/dev/null || die 'Isolated restore failed'
     "${db[@]}" < "$migration" >/dev/null || die 'Migration rehearsal failed'
     [[ $("${db[@]}" -c "SELECT NOT has_table_privilege('dawn_public','api.transport_observations','SELECT')") = t ]] || die 'Unexpected permissions'
-    "${db[@]}" -c "SET ROLE dawn_public; SELECT api.map_lookup('restore.example','tls_rpt');" >/dev/null
+    "${db[@]}" -c "SET ROLE dawn_public; SELECT api.map_lookup('restore.example','tls_rpt'); SELECT api.map_lookup('restore.example','mx');" >/dev/null
     if [[ $action != disable ]]; then
         "${db[@]}" < "$folder/rollback.sql" >/dev/null || die 'Rollback rehearsal failed'
         "${db[@]}" -c "SET ROLE dawn_public; SELECT api.map_lookup('restore.example','mta_sts');" >/dev/null
@@ -50,7 +50,7 @@ cd /opt/dawn-api/current
 exec 8>/run/dawn-api-bootstrap.lock 9>/run/dawn-api-admin.lock
 flock -w 15 8 && flock -w 15 9 || die 'API update busy'
 [[ ! -e /opt/dawn-patch/api.pending ]] || die 'Review interrupted patch'
-revision=8ad64730ed7e0be8bd41b28df18b23afc0c0bd2a75ab0250b852af1bb1bb29f1
+revision=90dee971b75d93750d4d2e9e4bda9d4b7a2d18a3dae743ee2bacf2072e5ed588
 export STATE=/var/lib/dawn-api
 cid=$(docker compose --env-file /dev/null -p dawn-api-db -f debian/postgres.yaml ps -q db-api)
 [[ $cid =~ ^[a-f0-9]{64}$ ]] || die 'Expected one API database'
@@ -73,12 +73,19 @@ healthy(){
     [[ $(curl -qsS --max-time 8 --unix-socket "$broker" -o /dev/null -w "%{http_code}" -d "{}" http://localhost/exchange) = 403 ]] || return 1
     local socket="$STATE/sockets/public/http.sock"
     curl -qfsS --max-time 8 --unix-socket "$socket" http://localhost/v1/basic/amp/status |
-      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!="bf74e0fc6ab8607817ad" or not v["items"][0]["online"])' || return 1
+      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!="c71ab629dbeb7e63351b" or not v["items"][0]["online"])' || return 1
     curl -qfsS --max-time 8 --unix-socket "$socket" 'http://localhost/v1/basic/amp/reports/dawnbringer.net?routes=mx&policies=1&transport=1' |
       python3 -I -c 'import json,sys; v=json.load(sys.stdin)["items"][0]; sys.exit(set(v.get("transport",{}))!={"mta_sts","tls_rpt"})'
 }
 current=$(state)
 echo "Transport storage $current"
+if [[ $action = check && $current = enabled ]]; then
+    sql <<'SQL'
+SELECT CASE WHEN position('null MX' in pg_get_triggerdef(oid))>0
+ THEN 'Negative MX trigger present' ELSE 'Earlier transport trigger only. Do not reapply.' END
+ FROM pg_trigger WHERE tgrelid='api.jobs'::regclass AND tgname='transport_complete';
+SQL
+fi
 [[ $action != check ]] || exit 0
 window
 if [[ $action = disable ]]; then
@@ -90,7 +97,7 @@ else
     [[ $(cat /opt/dawn-dev/api-active) = "$revision" && ! -e /opt/dawn-dev/api-failed ]] || die 'Review API release'
     healthy || die 'Review API source, saved map and worker health'
     file=transport.sql
-    hash=bb3485953e1e8a77d69c20b14e6af2c8abcb854686066f3279a481e2af91a998
+    hash=de48fede1f66c6ae4b459724cd5b64d8107604cb24e4a09c0574ebc9a5db1b01
 fi
 size=$(docker exec "$cid" sh -ec 'export PGPASSWORD=$(cat /pg-admin); exec psql -XAtq -U postgres -d dawnbringer_api -c "SELECT pg_database_size(current_database())"')
 [[ $size =~ ^[0-9]+$ ]] || die 'Unknown database size'
