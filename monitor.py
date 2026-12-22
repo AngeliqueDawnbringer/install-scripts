@@ -165,6 +165,32 @@ def patch_version(path=Path('/opt/dawn-patch/patch.py')):
         return 'UNKNOWN installer'
     return digest[:12]+(' matches reviewed patch.py' if digest==PATCH_SHA else ' REVIEW different patch.py')
 
+def poll_execution(role,deadline,now=None,uptime=None):
+    """Report the temporary poll separately from release and runtime evidence."""
+    name='dawn-dev@'+role+'.service'
+    raw=command('systemctl','show',name,'-p',
+                'LoadState,ActiveState,Result,ExecMainStatus,ExecMainExitTimestampMonotonic')
+    state=dict(line.split('=',1) for line in raw.splitlines() if '=' in line)
+    if state.get('LoadState')!='loaded':return 'UNKNOWN unit unavailable'
+    now=time.time() if now is None else now
+    live=bool(re.fullmatch('[0-9]{1,11}',deadline)) and now<min(int(deadline),SPRINT_END)
+    active=state.get('ActiveState')
+    if active in ('active','activating','deactivating','reloading'):
+        return 'running, awaiting result' if live else 'REVIEW still running outside confirmed window'
+    if (active=='failed' or state.get('Result') not in ('success',None,'')
+            or state.get('ExecMainStatus') not in ('0',None,'')):
+        return 'FAILED inspect '+name
+    if active!='inactive':return 'UNKNOWN service state'
+    if not live:return 'inactive outside confirmed window'
+    stamp=state.get('ExecMainExitTimestampMonotonic','')
+    if (state.get('Result')!='success' or state.get('ExecMainStatus')!='0'
+            or not re.fullmatch('[0-9]{1,20}',stamp) or int(stamp)==0):
+        return 'UNKNOWN no confirmed poll this boot'
+    uptime=time.monotonic() if uptime is None else uptime
+    elapsed=uptime-int(stamp)/1000000
+    if elapsed<0:return 'UNKNOWN clock mismatch'
+    return ('STALE' if elapsed>300 else 'recent')+f' poll completed {int(elapsed)} s ago'
+
 def patch_execution(role,now=None):
     """Use completed systemd executions from this boot, including no-change runs."""
     name='dawn-patch@'+role+'.service'
@@ -489,8 +515,8 @@ def report(full=True):
         unit='dawn-dev@'+role
         print('\n'+role,'last recorded revision',revision(marker))
         if failed and Path(failed).exists(): print('HELD',revision(failed))
-        for name in (unit+'.timer',unit+'.service'):
-            print(name,command('systemctl','show',name,'-p','ActiveState,Result,ExecMainExitTimestamp,NextElapseUSecRealtime') or 'status unavailable')
+        print(unit+'.timer',command('systemctl','show',unit+'.timer','-p','ActiveState,Result,NextElapseUSecRealtime') or 'status unavailable')
+        print(unit+'.service',poll_execution(role,end))
         if not containers: print('No containers visible')
         group={'site':'web','api':'api','worker':'worker'}[role]
         running={service:set() for service in PATCH_SCOPES[group][1]}

@@ -213,6 +213,29 @@ class PatchInventory(unittest.TestCase):
         self.assertIn('UNKNOWN',m.timer_state('dawn-dev@worker.timer',False))
 
     @patch('monitor.command')
+    def test_development_poll(self,run):
+        def probe(deadline='200',state='inactive',result='success',status='0',stamp='100000000',uptime=400):
+            run.return_value=(f'LoadState=loaded\nActiveState={state}\nResult={result}\n'
+                              f'ExecMainStatus={status}\nExecMainExitTimestampMonotonic={stamp}')
+            return m.poll_execution('api',deadline,now=100,uptime=uptime)
+        self.assertIn('recent poll completed 300 s',probe())
+        self.assertIn('STALE',probe(uptime=401))
+        self.assertIn('UNKNOWN',probe(uptime=99))
+        for bad in ('0','-1','abc','9'*21,''):
+            self.assertIn('UNKNOWN',probe(stamp=bad))
+        self.assertIn('FAILED',probe(status='1'))
+        self.assertIn('FAILED',probe(result='timeout'))
+        self.assertIn('FAILED',probe(deadline='',state='failed'))
+        self.assertIn('awaiting',probe(state='activating'))
+        for expired in ('','100','99','malformed'):
+            self.assertIn('outside confirmed window',probe(expired))
+            self.assertIn('REVIEW',probe(expired,state='activating'))
+        self.assertIn('REVIEW',m.poll_execution('site',str(m.SPRINT_END+86400),now=m.SPRINT_END))
+        run.return_value=''
+        self.assertIn('UNKNOWN',m.poll_execution('worker','200',now=100))
+        self.assertTrue(all(c.args[:2]==('systemctl','show') for c in run.call_args_list))
+
+    @patch('monitor.command')
     def test_patch_execution(self,run):
         def check(state='inactive',result='success',status='0',stamp='3600000000'):
             run.return_value=(f'LoadState=loaded\nActiveState={state}\nResult={result}\n'

@@ -148,13 +148,14 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '6b89b78c5eee86edb10aa4e0869bcb587093832499033517859af29369e2d805  monitor.py' | sha256sum -c -
+  echo '03dcbd0e263b95884ed8e52afeb3358301775a756b581cbccdfdc58bb21ce9d4  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
 
 Record a snapshot before and after the development deadline on both machines. Watch mode refreshes release and container state every 15 seconds and the more expensive readiness checks every 15 minutes. Unavailable evidence is marked UNKNOWN. Keep the report private.
 
+- During development, check each temporary poll separately. The monitor flags an idle poll older than five minutes against the two-minute poll interval. A running poll may still be building. A completed poll can still have a held release. After expiry investigate any service still running and check that its timer has stopped. A missing deadline alone does not confirm shutdown.
 - Compare the staging SHA, recorded release and running image IDs independently. Inspect failed service results, held releases, patch journals and the most recent successful health checks. Use the role-specific patch status command above if installed.
 - Check free space on the Docker and backup filesystems, including the default restore staging area at `/var/cache/dawn-backup`. The monitor flags fewer than 5% available inodes even if plenty of bytes remain. Verify any custom work directory separately. Review the API inventory above five revision tags. This is a warning threshold. Older development updaters leave revision tags. The current version alternates two API tags. Keep all active, stopped-container, pending, recovery and known-good images. The monitor never deletes images or build cache. Do not globally prune the shared host.
 - The monitor looks for standard local Restic snapshots tagged by role, plus the corresponding isolated restore success message from the verification service. Eight hours for snapshots and eight days for restore checks allow for the six-hour and weekly schedules. Confirm the latest unit results too. Custom repositories require independent evidence. Missing logs, local-only snapshots or a recent save alone cannot establish recoverability. Verify off-host custody separately. Never test a restore against a running database.
