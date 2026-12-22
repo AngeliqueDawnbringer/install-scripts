@@ -74,12 +74,21 @@ SELECT CASE
    FROM pg_trigger t WHERE tgrelid='api.jobs'::regclass AND tgname='transport_complete'),'inspect') END;
 SQL
 }
+expected_source(){
+    case "$1" in
+        97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a) echo 207db55d8c3797ad1df1 ;;
+        67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6) echo f22685aae8bd6b37edb3 ;;
+        *) return 1 ;;
+    esac
+}
 healthy(){
+    local expected_id
+    expected_id=$(expected_source "$(cat /opt/dawn-dev/api-active)") || return 1
     local broker="$STATE/sockets/broker/http.sock"
     [[ $(curl -qsS --max-time 8 --unix-socket "$broker" -o /dev/null -w "%{http_code}" -d "{}" http://localhost/exchange) = 403 ]] || return 1
     local socket="$STATE/sockets/public/http.sock"
     curl -qfsS --max-time 8 --unix-socket "$socket" http://localhost/v1/basic/amp/status |
-      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!="207db55d8c3797ad1df1" or not v["items"][0]["online"])' || return 1
+      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!=sys.argv[1] or not v["items"][0]["online"])' "$expected_id" || return 1
     curl -qfsS --max-time 8 --unix-socket "$socket" 'http://localhost/v1/basic/amp/reports/dawnbringer.net?routes=mx&policies=1&transport=1' |
       python3 -I -c 'import json,sys; v=json.load(sys.stdin)["items"][0]; sys.exit(set(v.get("transport",{}))!={"mta_sts","tls_rpt"})'
 }
@@ -114,7 +123,7 @@ case "$action:$current" in
     *) die 'Action incompatible with current storage. Stop and inspect.' ;;
 esac
 preflight(){
-    [[ $(cat /opt/dawn-dev/api-active) = "$revision" && ! -e /opt/dawn-dev/api-failed ]] || die 'Review API release'
+    [[ ! -e /opt/dawn-dev/api-failed ]] || die 'Review API release'
     healthy || die 'Review API source, saved map and worker health'
 }
 if [[ -n $rollback ]]; then preflight; fi

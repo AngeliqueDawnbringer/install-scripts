@@ -280,6 +280,38 @@ class Agent(unittest.TestCase):
         g['run'].assert_not_called()
 
 class TransportShell(unittest.TestCase):
+    def test_transport_uses_matching_release_and_runtime(self):
+        import subprocess
+        source=Path('transport.sh').read_text()
+        checks=source[source.index('expected_source(){'):source.index('current=$(state sql)')]
+        fixture='''
+set -eu -o pipefail
+STATE=/fixture
+marker=$1
+fingerprint=$2
+online=$3
+cat(){ [[ $1 = /opt/dawn-dev/api-active ]] && echo "$marker"; }
+curl(){
+    case "${!#}" in
+      */exchange) echo 403 ;;
+      */status) printf '{"source_id":"%s","items":[{"online":%s}]}' "$fingerprint" "$online" ;;
+      */reports/*) echo '{"items":[{"transport":{"mta_sts":{},"tls_rpt":{}}}]}' ;;
+      *) exit 1 ;;
+    esac
+}
+'''
+        versions=[('97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a','207db55d8c3797ad1df1'),
+                  ('67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6','f22685aae8bd6b37edb3')]
+        for marker,expected in versions:
+            for _,fingerprint in versions:
+                for online in ('0','1'):
+                    result=subprocess.run(['bash','-c',fixture+checks+'healthy','test',marker,fingerprint,online],
+                                          capture_output=True,text=True)
+                    self.assertEqual(result.returncode==0,expected==fingerprint and online=='1',result.stderr)
+            for bad in ('',marker[:12],'f'*64):
+                self.assertNotEqual(subprocess.run(['bash','-c',fixture+checks+'healthy','test',bad,expected,'1'],
+                                    capture_output=True).returncode,0)
+
     def test_isolated_restore_only(self):
         import subprocess
         source=Path('transport.sh').read_text()
