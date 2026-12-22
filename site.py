@@ -672,7 +672,11 @@ def switch_fpm():
         old=SRC
         prior=active_file.read_text().strip() if active_file.exists() else REV
         require(re.fullmatch('[a-f0-9]{40}',prior),'Invalid staging marker')
-        snapshot={p:p.read_bytes() if p.exists() else None for p in (marker,active_file,live,PATCH_PATH,last)}
+        managed=(marker,active_file,live,PATCH_PATH,last)
+        for p in managed:
+            require(p.resolve()==p and (not p.exists() or (p.is_file() and
+                    p.stat().st_uid==os.geteuid() and not p.stat().st_mode&0o022)), 'Unsafe migration path')
+        snapshot={p:p.read_bytes() if p.exists() else None for p in managed}
         if live.exists():
             require(live.resolve()==live and live.stat().st_uid==0 and not live.stat().st_mode&0o022,
                     'Unsafe development updater')
@@ -718,6 +722,9 @@ def switch_fpm():
             run(*dc(SRC,'build','--pull','website','publisher'))
             website_preflight(before['website'],read('docker','image','inspect','-f','{{.Id}}','dawn-web-website'))
             require(all(inspect(old,k)==before[k] for k in services),'Running release changed')
+            require(all((p.read_bytes() if p.exists() else None)==data for p,data in snapshot.items()),
+                    'Installer state changed during build')
+            development_space()
             run('docker','tag',before['cache'],'dawn-patch-cache:active')
             switched=True
             start(SRC)
