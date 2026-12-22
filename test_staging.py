@@ -76,10 +76,11 @@ class Stage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'context.tar'
             with tarfile.open(path,'w'):pass
-            g['source_archive'](path,'dawn-web-website')
-            with tarfile.open(path) as a:
-                self.assertEqual(a.getnames(),['Dockerfile.dawn-source'])
-                self.assertEqual(a.extractfile('Dockerfile.dawn-source').read(),web.encode())
+            packed=Path(g['source_archive'](path,'dawn-web-website'))
+            self.assertEqual(packed.read_bytes()[:2],b'\x1f\x8b')
+            with tarfile.open(packed,'r:gz') as a:
+                self.assertEqual(a.getnames(),['Dockerfile'])
+                self.assertEqual(a.extractfile('Dockerfile').read(),web.encode())
             with self.assertRaises(RuntimeError):g['source_archive'](path,'dawn-web-website')
 
     def test_source_layer_and_configuration_proof(self):
