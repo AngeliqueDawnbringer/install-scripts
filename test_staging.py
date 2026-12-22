@@ -487,7 +487,7 @@ class FeedParity(unittest.TestCase):
 class PooledReadiness(unittest.TestCase):
     def simulate(self,total=131,fault=None):
         import json,verify_release as v
-        args=Mock(experience=True,covers=True,details=True,saved_details=True,api_source='a'*20)
+        args=Mock(experience=True,covers=True,comparison=True,details=True,saved_details=True,api_source='a'*20)
         calls=[]
         def curl(cmd,**opts):
             self.assertEqual(cmd[:2],['curl','-qfsS'])
@@ -522,12 +522,30 @@ class PooledReadiness(unittest.TestCase):
             self.assertEqual(calls[1],[v.SITE+f'/api/articles/page/{n}?size=50' for n in range(1,(total+49)//50+1)])
             with self.assertRaises(KeyError):read('mx/dawnbringer.net',v.API)
             self.assertEqual(read('status',v.API),'text')
+            self.assertEqual(read('/tools/services/?domain=dawnbringer.net&report=published'),'text')
 
     def test_reject_incomplete_or_unexpected_results(self):
         for fault in ('302','503','oversize','short','transport'):
             with self.subTest(fault=fault),self.assertRaises(ValueError):self.simulate(fault=fault)
         for total in (49,1001):
             with self.subTest(total=total),self.assertRaises(ValueError):self.simulate(total)
+
+class PublishedComparison(unittest.TestCase):
+    def test_scoped_report(self):
+        import verify_release as v
+        root='/tools/services/?domain=dawnbringer.net'
+        path=root+'&report=published'
+        link='<a href="'+root+'&amp;report=published">Compare</a>'
+        html=('<a href="'+root+'">Back</a><input name="report" value="published">'
+              '<amp-list id="comparison" src="'+v.API+'reports/dawnbringer.net">'
+              '{{#empty}}{{^compared}}{{#changed}} has-change{{previous}}</amp-list>')
+        v.verify_comparison({root:link,path:html}.__getitem__)
+        for bad in [html.replace('reports/','spf/'),html.replace('reports/dawnbringer.net','reports'),
+                    html.replace('previous','latest'),html.replace(root,'/tools/'),html+html]:
+            with self.assertRaises(ValueError):
+                v.verify_comparison({root:link,path:bad}.__getitem__)
+        with self.assertRaises(ValueError):
+            v.verify_comparison({root:link.replace('published','missing')}.__getitem__)
 
 class ImageAudit(unittest.TestCase):
     def test_scoped_webp_files(self):

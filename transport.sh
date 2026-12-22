@@ -52,7 +52,7 @@ cd /opt/dawn-api/current
 exec 8>/run/dawn-api-bootstrap.lock 9>/run/dawn-api-admin.lock
 flock -w 15 8 && flock -w 15 9 || die 'API update busy'
 [[ ! -e /opt/dawn-patch/api.pending ]] || die 'Review interrupted patch'
-revision=1d03588ed0f429a2f31fbb534f38bd45fe1c7928b5b8cb849bd90bfcb40d172d
+revision=e03409d53104e1403253c00172ee3a253ccc24faf9a134333e5c681545b0fb91
 export STATE=/var/lib/dawn-api
 cid=$(docker compose --env-file /dev/null -p dawn-api-db -f debian/postgres.yaml ps -q db-api)
 [[ $cid =~ ^[a-f0-9]{64}$ ]] || die 'Expected one API database'
@@ -79,7 +79,7 @@ healthy(){
     [[ $(curl -qsS --max-time 8 --unix-socket "$broker" -o /dev/null -w "%{http_code}" -d "{}" http://localhost/exchange) = 403 ]] || return 1
     local socket="$STATE/sockets/public/http.sock"
     curl -qfsS --max-time 8 --unix-socket "$socket" http://localhost/v1/basic/amp/status |
-      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!="c71ab629dbeb7e63351b" or not v["items"][0]["online"])' || return 1
+      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!="2d9d3b9e282c30a35ded" or not v["items"][0]["online"])' || return 1
     curl -qfsS --max-time 8 --unix-socket "$socket" 'http://localhost/v1/basic/amp/reports/dawnbringer.net?routes=mx&policies=1&transport=1' |
       python3 -I -c 'import json,sys; v=json.load(sys.stdin)["items"][0]; sys.exit(set(v.get("transport",{}))!={"mta_sts","tls_rpt"})'
 }

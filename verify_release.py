@@ -121,6 +121,19 @@ def verify_tools(fetch):
     if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
         raise ValueError('Expected one saved Service Map read')
 
+def verify_comparison(fetch=get):
+    root='/tools/services/?domain=dawnbringer.net'
+    path=root+'&report=published'
+    if path not in Lists(fetch(root)).links:
+        raise ValueError('Missing published comparison from Service Map')
+    html=fetch(path)
+    page=Lists(html)
+    if (page.sources!=[API+'reports/dawnbringer.net'] or root not in page.links or
+        any(token not in html for token in ('id="comparison"', 'name="report" value="published"',
+                '{{#empty}}', '{{^compared}}', '{{#changed}} has-change', '{{previous}}'))):
+        raise ValueError('Unexpected published comparison or unscoped request')
+    print('Verified scoped report comparison and return navigation.')
+
 def verify_saved(fetch=get):
     # Fixed staging paths only. Never follow page-supplied links or call live checks.
     root='/tools/services/?domain=dawnbringer.net'
@@ -267,6 +280,7 @@ def pooled(args):
         paths.extend(['/','/about/','/about/angelique/experience/','/experience/','/about/experience/','/sitemap.xml'])
     if args.covers:paths.append('/api/articles/latest')
     if args.details or args.saved_details:paths.extend(saved+'&saved='+k for k in CHECKS)
+    if args.comparison:paths.append(saved+'&report=published')
     if args.details:paths.extend('/tools/?domain=dawnbringer.net&record='+k for k in CHECKS)
     targets=[(SITE,p) for p in paths]
     if args.api_source:targets.extend([(API,'status'),(API,MAP)])
@@ -302,6 +316,7 @@ if __name__=='__main__':
     parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
     parser.add_argument('--experience',action='store_true',help='check Experience aliases and canonical navigation')
     parser.add_argument('--details',action='store_true',help='check initial selectors and bounded reads on all mail views')
+    parser.add_argument('--comparison',action='store_true',help='check read-only report comparison')
     parser.add_argument('--covers',action='store_true',help='compare homepage and archive cover references')
     parser.add_argument('--pooled',action='store_true',help='use curl to reuse HTTPS connections to staging')
     parser.add_argument('--images',action='store_true',help='also audit up to 200 staging WebP files with curl')
@@ -314,5 +329,6 @@ if __name__=='__main__':
     cards=verify(fetch)
     if args.covers:verify_covers(cards,fetch)
     if args.saved_details:verify_saved(fetch)
+    if args.comparison:verify_comparison(fetch)
     if args.api_source:verify_api(args.api_source,fetch)
     if args.images:verify_images(cards)
