@@ -59,3 +59,33 @@ class Evidence(unittest.TestCase):
             out=io.StringIO()
             with contextlib.redirect_stdout(out):m.certificate('worker',Path(__file__))
             self.assertIn(state,out.getvalue())
+
+    def test_request_lifecycle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            status=lambda:m.mx_status(root,1700000000)
+            for name in ('until','mx.request'):(root/name).write_text('1700010000')
+            self.assertEqual(status(),'queued')
+            for stamp,expected in [('1700000001','HELD retry after'),('1699999999','retry due'),('1700010000','outside'),('private','invalid')]:
+                (root/'mx.retry').write_text(stamp)
+                self.assertIn(expected,status())
+                self.assertNotIn('private',status())
+            (root/'mx.request').rename(root/'mx.completed')
+            self.assertEqual(status(),'completion recorded')
+            (root/'until').unlink()
+            self.assertIn('previous',status())
+
+    def test_running_source(self):
+        import hashlib
+        code=[b'1',b'2',b'3',b'4']
+        digest=hashlib.sha256(b''.join(hashlib.sha256(x).digest() for x in code)).hexdigest()[:20]
+        with patch.object(m,'read',return_value='a'*64),patch.object(m,'command') as status,patch.object(m.sp,'check_output') as git:
+            status.return_value=json.dumps(dict(source_id=digest))
+            git.side_effect=code
+            self.assertIn('matches',m.api_source())
+            git.side_effect=code[::-1]
+            self.assertIn('MISMATCH',m.api_source())
+            git.side_effect=OSError()
+            self.assertIn('unavailable',m.api_source())
+            status.return_value='{"source_id":"private"}'
+            self.assertEqual(m.api_source(),'UNKNOWN')

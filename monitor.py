@@ -110,6 +110,44 @@ def readiness(server,worker):
         certificate('Worker',Path('/etc/dawn-worker/worker.crt'))
     if not (server or worker):print('Dawn installation not detected. Verify local Docker access.')
 
+def mx_status(base=Path('/opt/dawn-dev'),now=None):
+    now=time.time() if now is None else now
+    request=read(base/'mx.request')
+    done=read(base/'mx.completed')
+    until=read(base/'until')
+    valid=lambda value:bool(re.fullmatch('[0-9]{9,11}',value))
+    if request:
+        if not valid(request) or request!=until or int(request)<=now:return 'HELD expired or different window'
+        retry=read(base/'mx.retry')
+        if not retry:return 'queued'
+        if not valid(retry):return 'HELD invalid retry marker'
+        if int(retry)>=int(request):return 'HELD retry outside development window'
+        if int(retry)<=now:return 'retry due on successful API poll'
+        stamp=dt.datetime.fromtimestamp(int(retry),dt.timezone.utc)
+        return 'HELD retry after '+stamp.isoformat(timespec='seconds')
+    if valid(done):return 'completion recorded' if done==until else 'previous completion recorded'
+    return 'no readable request or completion marker'
+
+def api_source():
+    import hashlib
+    try:
+        status=json.loads(command('curl','-qfsS','--max-time','5','--unix-socket',
+            '/var/lib/dawn-api/sockets/public/http.sock','http://localhost/v1/basic/amp/status'))
+        source=status['source_id']
+        if not isinstance(source,str) or not re.fullmatch('[0-9a-f]{20}',source):return 'UNKNOWN'
+    except (ValueError,TypeError,KeyError):return 'UNKNOWN'
+    rev=read('/opt/dawn-dev/api-active')
+    missing=source+' comparison unavailable'
+    if not re.fullmatch('[0-9a-f]{40}(?:[0-9a-f]{24})?',rev):return missing
+    digest=hashlib.sha256()
+    for path in ('basic.py','broker.py','observe.py','pgstore.py'):
+        try:
+            blob=sp.check_output(['git','-C','/opt/dawn-api/current','--no-replace-objects','cat-file','blob',rev+':'+path],
+                                 stderr=sp.DEVNULL,timeout=5)
+        except (OSError,sp.SubprocessError):return missing
+        digest.update(hashlib.sha256(blob).digest())
+    return source+(' matches recorded API code' if digest.hexdigest()[:20]==source else ' MISMATCH with recorded API code')
+
 def report(full=True):
     print(dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
     end=read('/opt/dawn-dev/until')
@@ -134,6 +172,11 @@ def report(full=True):
         for cid in containers:
             detail=command('docker','inspect','--format','{{.Name}} {{.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}} {{.State.StartedAt}} restarts={{.RestartCount}}',cid)
             print(re.sub('sha256:([a-f0-9]{12})[a-f0-9]{52}',r'\1',detail) or 'Container unavailable')
+    if 'api' in detected:
+        print('MX migration',mx_status())
+        if full:
+            print('Public API source',api_source())
+            if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')
     if full:readiness(bool(detected & {"api","site"}),"worker" in detected)
     root=command('docker','info','--format','{{.DockerRootDir}}')
     print()

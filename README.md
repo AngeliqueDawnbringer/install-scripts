@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '33d086e9b3ab9f8338feb15e2193476bf2df812b42f488e78b26100b299a1896  monitor.py' | sha256sum -c -
+  echo '41886dbd6ba41bee74046194bc1537fc0d084419f7150abc3d58d002f3f6f7aa  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
