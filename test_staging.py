@@ -1,6 +1,6 @@
 """Simulate deployment without using the host Docker daemon or network."""
 from pathlib import Path
-import tempfile,unittest,os
+import tempfile,unittest,os,tarfile,json
 from unittest.mock import patch,Mock
 import runpy
 poll=runpy.run_path(str(Path(__file__).with_name('site.py')))['poll']
@@ -25,35 +25,79 @@ class Stage(unittest.TestCase):
             def cmd(*args,**kw):
                 if 'diff' in args and scenario in ('docs','metadata') and 'public' in args:return ''
                 if 'diff' in args:return ('stack/compose.yaml' if scenario=='blocked' else '.github/workflows/supply.yml\0tests/supply/lock.json' if scenario=='metadata' else '.github/workflows/supply.yml\0tests/supply/lock.json\0views/home.php')+'\0'
-                if 'archive' in args:(Path(args[5].split('=',1)[1])).touch()
+                if 'archive' in args:
+                    with tarfile.open(Path(args[5].split('=',1)[1]),'w'):pass
             old,new='sha256:'+'1'*64,'sha256:'+'2'*64
-            sequence=[target,'web','cache','127.0.0.1:18081','dawn-web-website',old,new,
+            sequence=[target,'web','cache','127.0.0.1:18081','dawn-web-website',old,old,new,
                       '8.4.10','8.4.9' if scenario=='downgrade' else '8.4.11','',
-                      'other' if scenario=='drift' else 'web',old,'running',
+                      'other' if scenario=='drift' else 'web',old,old,'running',
                       old if scenario=='wrong' else new,'restored',old]
             calls=Mock(side_effect=cmd)
             checks=Mock(side_effect=[RuntimeError('test'),None] if scenario=='failure' else None)
             with patch.dict(os.environ), patch.dict(g,active=lambda:scenario!="expiry",development_space=Mock(),BASE=base,SRC=base/rev,KEY=base/'deploy',checkout=Mock(),
                 read=Mock(side_effect=sequence),
+                source_capacity=Mock(),source_verify=Mock(side_effect=RuntimeError('runtime changed') if scenario=='runtime' else None),
                 run=calls,check=checks),patch('os.geteuid',return_value=0),patch('subprocess.run') as build,patch('builtins.open',side_effect=lambda path,*a:Path(base/'lock' if str(path).startswith('/run/') else path).open(*a)):
-                if scenario in ('blocked','failure','downgrade','drift','wrong','expiry'):
+                if scenario in ('blocked','failure','downgrade','drift','wrong','expiry','runtime'):
                     with self.assertRaises(RuntimeError):poll()
                 else:poll()
                 self.assertEqual(build.call_count,int(scenario not in ('blocked','docs','metadata','unchanged')))
                 self.assertEqual(checks.call_count,dict(success=1,failure=2,wrong=1).get(scenario,0))
                 self.assertEqual((base/'staging-active').exists(),scenario=='success')
-                self.assertEqual((base/'staging-failed').exists(),scenario in ('failure','wrong','downgrade'))
+                self.assertEqual((base/'staging-failed').exists(),scenario in ('failure','wrong','downgrade','runtime'))
                 self.assertTrue(all(c.args[-1]=='website' for c in calls.call_args_list if 'up' in c.args))
                 for c in calls.call_args_list:
                     if 'archive' in c.args:
                         self.assertNotIn('.github',c.args)
                         self.assertNotIn('tests',c.args)
+                        self.assertEqual(c.args[-3:],('app','views','public'))
                 if scenario in ('failure','wrong'):calls.assert_any_call('docker','tag',old,'dawn-web-website')
                 if scenario not in ('success','failure','wrong'):
                     self.assertFalse(any('tag' in c.args or 'up' in c.args for c in calls.call_args_list))
     def test_scenarios(self):
-        for case in ('unchanged','blocked','docs','metadata','success','failure','downgrade','drift','wrong','expiry'):
+        for case in ('unchanged','blocked','docs','metadata','success','failure','downgrade','drift','wrong','expiry','runtime'):
             with self.subTest(case=case):self.simulate(case)
+
+    def test_source_only_build(self):
+        create=g['source_dockerfile']
+        web=create('website','dawn-web-website')
+        api=create('api','dawn-api-local:dev-blue')
+        self.assertIn('FROM dawn-web-website\n',web)
+        self.assertIn('rm -rf /srv/web/app /srv/web/views /srv/web/public',web)
+        self.assertIn('FROM dawn-api-local:dev-blue\n',api)
+        for recipe in (web,api):
+            self.assertEqual(recipe.count('\nRUN '),1)
+            self.assertNotIn('apt-get',recipe)
+            self.assertNotIn('curl',recipe)
+            self.assertIn('type=bind,target=/source,readonly',recipe)
+        for kind,base in [('website','php:latest'),('api','debian:latest'),('api','dawn-api-local:latest'),
+                          ('api','dawn-api-local:dev-blue\nRUN anything'),('mail','dawn-api-local:dev-green')]:
+            with self.assertRaises(RuntimeError):create(kind,base)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'context.tar'
+            with tarfile.open(path,'w'):pass
+            packed=Path(g['source_archive'](path,'dawn-web-website'))
+            self.assertEqual(packed.read_bytes()[:2],b'\x1f\x8b')
+            with tarfile.open(packed,'r:gz') as a:
+                self.assertEqual(a.getnames(),['Dockerfile'])
+                self.assertEqual(a.extractfile('Dockerfile').read(),web.encode())
+            with self.assertRaises(RuntimeError):g['source_archive'](path,'dawn-web-website')
+
+    def test_source_layer_and_configuration_proof(self):
+        old,new='sha256:'+'1'*64,'sha256:'+'2'*64
+        layers=['sha256:'+'3'*64]
+        config={'User':'www-data','Healthcheck':{'Test':['CMD','probe']},'Entrypoint':['web']}
+        def image(id,root,cfg):
+            return json.dumps([{'Id':id,'RootFS':{'Layers':root},'Config':cfg}])
+        for root,cfg,ok in [(layers+[new],config,True),(layers,config,True),([new],config,False),
+                            (layers+[new,new],config,False),(layers+[new],dict(config,User='root'),False),
+                            (layers+[new],dict(config,Healthcheck=None),False)]:
+            with self.subTest(root=root,cfg=cfg),patch.dict(g,read=Mock(side_effect=[image(old,layers,config),image(new,root,cfg)])):
+                if ok:g['source_verify'](old,new)
+                else:
+                    with self.assertRaises(RuntimeError):g['source_verify'](old,new)
+        with patch.dict(g,read=Mock(return_value=image(old,layers*90,config))):
+            with self.assertRaisesRegex(RuntimeError,'layer budget'):g['source_capacity'](old)
 
     def test_website_isolation(self):
         old='sha256:'+'1'*64
@@ -253,8 +297,9 @@ class Stage(unittest.TestCase):
             self.assertEqual(marker['image'],image)
 
     def test_api(self):
-        for failure in (False,True):
-            with self.subTest(failure=failure),tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
+        for scenario in ('success','switch-failure','source-failure'):
+            failure=scenario!='success'
+            with self.subTest(scenario=scenario),tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
                 p=Path(d)
                 src=p/'releases/v1'
                 src.mkdir(parents=True)
@@ -265,20 +310,26 @@ class Stage(unittest.TestCase):
                 calls=Mock()
                 before='sha256:'+old
                 after='sha256:'+target
-                responses=[target,old,'','basic.py']+['id','dawn-api-local:'+old+' '+before]*3+[before,after]
+                responses=[target,old,'','basic.py']+['id','dawn-api-local:'+old+' '+before]*3+[before,after,before]+['id','dawn-api-local:'+old+' '+before]*3
                 ok=['{"status":"ok"}','{"items":[{"online":1}]}','403']
                 responses+=ok+['id',after]*3+(['{"status":"bad"}']+['id',before]*3+ok if failure else ok)
                 real=Path.read_text
                 def read_file(path,*a,**kw):
                     return '33' if path.name=='web-gid' else real(path,*a,**kw)
-                with patch.dict(g,active=Mock(return_value=True),development_space=Mock(),DEV=p,API=p,run=calls,read=Mock(side_effect=responses)),patch('subprocess.check_output',return_value=b''),patch('shutil.copyfile'),patch.object(Path,'read_text',read_file):
+                with patch.dict(g,active=Mock(return_value=True),development_space=Mock(),source_capacity=Mock(),
+                                source_verify=Mock(side_effect=RuntimeError('runtime changed') if scenario=='source-failure' else None),
+                                DEV=p,API=p,run=calls,read=Mock(side_effect=responses)),patch('subprocess.check_output',return_value=b''),patch.object(Path,'read_text',read_file):
                     if failure:
                         with self.assertRaises(RuntimeError):g['api_release']()
                     else:g['api_release']()
                 self.assertEqual((p/'api-active').exists(),not failure)
                 self.assertEqual((p/'api-failed').exists(),failure)
                 self.assertEqual([x.args[-1] for x in calls.call_args_list if 'up' in x.args],
-                    ['public','broker','observer']+(['observer','broker','public'] if failure else []))
+                    [] if scenario=='source-failure' else ['public','broker','observer']+(['observer','broker','public'] if failure else []))
+                build=[x.args for x in calls.call_args_list if x.args[:2]==('docker','build')]
+                self.assertEqual(len(build),1)
+                self.assertIn('--pull=false',build[0])
+                self.assertIn('--network=none',build[0])
 
 class Agent(unittest.TestCase):
     def setUp(self):

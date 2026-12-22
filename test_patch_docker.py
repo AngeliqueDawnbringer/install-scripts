@@ -247,6 +247,54 @@ def failed_worker_switch(root,cfg,old):
     p.health('worker',cfg)
     print('Stalled worker rejected and original heartbeat verified')
 
+def source_release(k,root,base):
+    """Rebuild fixture source on a tested runtime, not an upstream image."""
+    import runpy
+    import subprocess
+    import tarfile
+    agent=runpy.run_path(str(Path(__file__).with_name('site.py')))
+    tag='dawn-web-website:latest' if k=='website' else 'dawn-api-local:dev-blue'
+    candidate='dawn-source-fixture:'+k
+    p.docker('tag',base,tag)
+    context=root/('source-'+k)
+    context.mkdir()
+    before=p.probe(base,"dpkg-query -W | LC_ALL=C sort | sha256sum")
+    if k=='website':
+        for directory in ('app','views','public/assets'):
+            (context/directory).mkdir(parents=True)
+        for filename in ('content.php','article.php','media.php','network.php','BetaGate.php'):
+            (context/'app'/filename).write_text('<?php // source fixture')
+        (context/'views/new.php').write_text('<?php echo "new fixture";')
+        (context/'public/index.php').write_text('<?php http_response_code(204);')
+        (context/'public/assets/font.woff').write_text('fixture')
+        (context/'public/assets/mark.svg').write_text('<svg/>')
+        stale='FROM '+tag+'\nUSER root\nRUN touch /srv/web/views/removed.php\nUSER www-data\n'
+        p.docker('build','--pull=false','--network=none','-t',tag,'-',body=stale)
+        previous=p.docker('image','inspect','-f','{{.Id}}',tag)
+        archive=root/'source.tar'
+        with tarfile.open(archive,'w') as f:
+            for name in ('app','views','public'):f.add(context/name,arcname=name)
+        packed=agent['source_archive'](archive,tag)
+        with open(packed,'rb') as f:
+            subprocess.run(['docker','build','--builder','default','--pull=false','--network=none',
+                            '-t',candidate,'-'],stdin=f,check=True)
+        check="test -f /srv/web/views/new.php && test ! -e /srv/web/views/removed.php && php -l /srv/web/public/index.php"
+    else:
+        previous=base
+        for filename,data in {'basic.py':'application=lambda: True\nSOURCE="new fixture"\n',
+                              'broker.py':'worker_api=lambda: True\n','observe.py':'',
+                              'pgstore.py':'import psycopg\n'}.items():
+            (context/filename).write_text(data)
+        recipe=context/'Dockerfile.dawn-source'
+        recipe.write_text(agent['source_dockerfile'](k,tag))
+        p.docker('build','--builder','default','--pull=false','--network=none','-f',str(recipe),'-t',candidate,str(context))
+        check="python3 -B -c 'import basic, broker, pgstore; assert basic.SOURCE == \"new fixture\"'"
+    actual=p.docker('image','inspect','-f','{{.Id}}',candidate)
+    agent['source_verify'](previous,actual)
+    assert before==p.probe(actual,"dpkg-query -W | LC_ALL=C sort | sha256sum")
+    p.probe(actual,check)
+    print('Source-only release retained package inventory, runtime configuration and prior layers',k)
+
 def exercise(k,root):
     # All fixtures contain public dummy files. No live mounts or applications.
     cfg=root/'compose.yaml'
@@ -265,6 +313,8 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     p.docker('build','-t',tag,'-',body='FROM '+p.BASE[k]+'\n'+stub[k]+'\n',timeout=300)
     old=p.docker('image','inspect','--format','{{.Id}}',tag)
     new=p.build(k,old,cfg)
+    if k in ('website','api'):
+        source_release(k,root,p.docker('image','inspect','-f','{{.Id}}','dawn-patch-'+k+':tested'))
     if k in ('website','publisher'):return web_switch(root,cfg,old,k)
     if k=='api':return api_switch(root,cfg,old)
     if k!='mail':return
@@ -374,6 +424,7 @@ RUN mkdir -p /seed /srv/web/views /srv/web/app && touch /seed/example.webp
         old=p.docker('image','inspect','--format','{{.Id}}','fpm-fixture')
         new=p.build(k,old,root/'compose.yaml')
         assert new!=old
+        if k=='website':source_release(k,root,new)
         name='fpm-check-'+k
         p.docker('run','--name',name,'--network','none','--read-only','--cap-drop','ALL',
                  '--tmpfs','/tmp:mode=1777,size=16m','--tmpfs','/run/dawn:uid=33,gid=33,mode=0750,size=1m','-d',new)
