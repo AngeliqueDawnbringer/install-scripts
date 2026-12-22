@@ -4,7 +4,7 @@ from pathlib import Path
 
 HOST = "new.dawnbringer.net"
 REPO = "AngeliqueDawnbringer/dawnbringer.net"
-REV = "5f5bc6128134f409899ddb2294977bb7d5cb3d70"
+REV = "781e8b7c0f5464997d60fa9b487b80b41e9c850e"
 BASE = Path("/opt/dawn-web")
 STATE = Path("/var/lib/dawn-web")
 SRC = BASE / REV
@@ -58,7 +58,7 @@ def profile():
 
 def check():
     for path, marker in [("/", "Interactive Service Map"), ("/about/", "Why I write"),
-                         ("/experience/", "Networks and infrastructure"),
+                         ("/experience/", "Networks and infrastructure"), ("/tools/", "Worker status"),
                          ("/tools/services/", "Fictional owner map"), ("/blog/", "Article archive"),
                          ("/sitemap.xml", "/experience/")]:
         result = read("curl","-qfsS","--retry","5","--retry-connrefused","--max-time","15",
@@ -89,6 +89,15 @@ def main():
     with backup.open("rb") as f:
         sp.run(dc+["exec","-T","db-web","pg_restore","-l"],stdin=f,stdout=sp.DEVNULL,check=True)
     print("Staging database backup",backup,flush=True)
+    # Recheck the same deployment in place.
+    marker = BASE/"website-revision"
+    if marker.is_file() and marker.read_text().strip() == REV:
+        check()
+        run("python3","-I",SRC/"stack/import_published.py")
+        check()
+        marker.write_text(REV+"\n")
+        print("Staging content checked without restarting containers.")
+        return
     run("docker","tag",image,"dawn-web-website:before-"+stamp)
     run(*dc,"build","website")
     run("python3","-I",SRC/"stack/import_published.py")
