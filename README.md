@@ -18,14 +18,14 @@ After migration, check that the website, cache and publisher show healthy in `su
 
 ## Enable the saved Dawnbringer Service Map observations
 
-After API release `c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84` or a tested descendant is active, run the fixed-scope helper from the same verified installer checkout:
+After the exact API release `ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b` is active, run the fixed-scope helper from the same verified installer checkout:
 
 ```bash
 sha256sum --strict -c SHA256SUMS &&
 sudo /usr/bin/python3 -I site.py --enable-service-map
 ```
 
-The helper only extends the existing administrator approval for `dawnbringer.net` with passive address, nameserver, TLSA, registrar, expiry and DNSSEC observations. It preserves the approval token and mode, runs the existing observer once, and reads all six saved fields back through the public report API. It acquires the API deployment locks and refuses a missing managed installation, pending patch recovery, mismatched observer image, untested API revision or closed development window. Re-running it is safe and idempotent. It does not change host packages, nginx, Docker, PostgreSQL versions, unrelated domains, timers or the development deadline.
+The helper only extends the existing administrator approval for `dawnbringer.net` with passive address, nameserver, TLSA, registrar, expiry and DNSSEC observations. It preserves the approval token and mode, runs the existing observer once, and reads all six saved fields back through the public report API. It requires the exact reviewed API commit and public source ID, records that proof for `--agent-status`, acquires the API deployment locks and refuses a missing managed installation, pending patch recovery, mismatched observer image, untested API revision or closed development window. Re-running it is safe and idempotent. It does not change host packages, nginx, Docker, PostgreSQL versions, unrelated domains, timers or the development deadline.
 
 
 Only launchers live here. Review the scripts before running them. Use a trusted private repository with a protected main branch. Its code runs with installation privileges.
@@ -479,6 +479,6 @@ For the tested API revision `67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810
 python3 verify_release.py --pooled --feed-retry --details --result-states --saved-details --comparison --article-links --recent-writing --amp-access --saved-policies --search --years --reports --api-source f22685aae8bd6b37edb3
 ```
 
-API revision `c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84` has public source ID `498fc34e8dd1b2f4b2c6`. The transport helper recognises this exact tested pair; it still rejects crossed, shortened or unknown revision/source combinations.
+API revision `ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b` has public source ID `d779b745e61754142a61`. The transport helper recognises this exact tested pair and the earlier reviewed pairs; it still rejects crossed, shortened or unknown revision/source combinations.
 
 For host evidence, use the verified checkout and the full separately approved site and API revisions with the read-only monitor. Compare the worker to its own release. A successful public check does not confirm the broker, the worker image or a private review gateway. Retain the latest healthy images and their rollback records. At the original cutoff on 26 December 2026 at 02:56:57 Stockholm time, stop promotions. After the next polling cycle confirm temporary timers stopped and both daily image timers remain enabled. Do not restart development mode.

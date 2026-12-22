@@ -197,8 +197,9 @@ class Stage(unittest.TestCase):
             (root/'web-gid').write_text('33')
             image='sha256:'+'1'*64
             observed='{"addresses":"192.0.2.1","nameservers":"ns.example","tlsa":"present","registrar":"Example Registrar","expires":"2027-01-01","dnssec":"signed"}'
+            status='{"source_id":"'+g['SERVICE_MAP_SOURCE']+'","items":[{"online":1,"available":1}]}'
             proof='{"items":[{"fields":[{"label":"Web addresses","latest":"192.0.2.1"},{"label":"Nameservers","latest":"ns.example"},{"label":"TLSA","latest":"present"},{"label":"Registrar","latest":"Example Registrar"},{"label":"Expiry","latest":"2027-01-01"},{"label":"DNSSEC","latest":"signed"}]}]}'
-            reads=Mock(side_effect=['a'*12,'dawn-api-local:'+g['SERVICE_MAP_API_REV']+' '+image,observed,proof])
+            reads=Mock(side_effect=['a'*12,'dawn-api-local:'+g['SERVICE_MAP_API_REV']+' '+image,observed,status,proof])
             calls=Mock()
             real=Path.read_text
             def read_file(path,*args,**kwargs):
@@ -217,6 +218,8 @@ class Stage(unittest.TestCase):
             calls.assert_any_call(*observer,'extend','dawnbringer.net','addresses,dnssec,nameservers,rdap,tlsa')
             self.assertTrue(any(c.args[-2:]==('run','dawnbringer.net') for c in reads.call_args_list))
             self.assertFalse(any('up' in c.args or 'systemctl' in c.args for c in calls.call_args_list))
+            marker=g['json'].loads((root/'dev/service-map-active').read_text())
+            self.assertEqual((marker['api'],marker['source']),(g['SERVICE_MAP_API_REV'],g['SERVICE_MAP_SOURCE']))
 
     def test_api(self):
         for failure in (False,True):
@@ -335,7 +338,8 @@ curl(){
 '''
         versions=[('97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a','207db55d8c3797ad1df1'),
                   ('67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6','f22685aae8bd6b37edb3'),
-                  ('c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84','498fc34e8dd1b2f4b2c6')]
+                  ('c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84','498fc34e8dd1b2f4b2c6'),
+                  ('ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b','d779b745e61754142a61')]
         for marker,expected in versions:
             for _,fingerprint in versions:
                 for online in ('0','1'):
