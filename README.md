@@ -81,7 +81,7 @@ Download into a private directory on each host and verify the checksum against t
 
 ```bash
 curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/patch.py
-echo '3b4ebb6bda8aa4fa7a9077fc7bf15b074417a99a8c339d5adfb7e619556f6cbb  patch.py' | sha256sum -c -
+echo 'e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56  patch.py' | sha256sum -c -
 ```
 
 Only after a successful checksum use one of the following commands.
@@ -108,6 +108,14 @@ The installer compares application file hashes, package inventories and runtime 
 
 On failure the updater attempts to restore the prior group. Inspect /opt/dawn-patch/*.pending and service logs if rollback fails. The next run attempts recovery before another switch, holding if another deployment replaced the affected images. Do not remove pending records or previous images during recovery. Investigate lock contention and free space before retrying. Keep all backup, certificate and credential management procedures intact.
 
+### Reverting a completed runtime update
+
+The automatic failure handler remains active. For a regression discovered after a successful switch, inspect status and the affected group's last record first. On the managed host run `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py rollback web`, replacing `web` with `api` or `worker` as appropriate. Only that group is touched. The command checks Compose configuration, previous image tags, disk capacity and current running image IDs. It refuses to overwrite a newer deployment or interrupt pending recovery. It requires a record created by this release or later. A failed undo attempts to recover the pre-command images. Check status and journal afterwards. A later scheduled patch can reapply the release. Investigate the regression before the next timer run.
+
+### One-time MX activation on the API server
+
+The installed development poller has no schema deployment step. Do not reinstall it or change the deadline. After verifying mx.sh against this release's SHA256SUMS, run `sudo bash mx.sh guarded` once on Debian. It verifies the active API revision, source ID, connected worker, database state, pending recovery, a local tagged API snapshot within eight hours and a restore verification log within eight days. These two records are independent. They cannot establish that the exact latest snapshot was restored. Missing evidence stops activation. The script runs only the pinned MX transaction, then checks the installed functions. Repeating it on an enabled database leaves it in place. It installs no timer and fetches no code. For rollback use `sudo bash mx.sh disable` with the same verified file. It retains the observation table and purge hooks. Running the original database bootstrap again can replace the wrappers. Verify with `sudo bash mx.sh check` after any database maintenance.
+
 ## Refresh an existing server without resetting the deadline
 
 Use only on the Debian server during an active development window. Check the monitoring report first. Resolve any pending patch recovery before continuing. Install the matching patch.py above first if the independent timer is present. The site updater checks the installed patcher for compatibility. Neither command changes the worker updater.
@@ -120,7 +128,7 @@ In a new private directory run this block once. It checks the downloaded file an
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
-  echo '282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a  site.py' | sha256sum -c -
+  echo '7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e  site.py' | sha256sum -c -
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
   sudo /usr/bin/python3 -I site.py --refresh-server
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"

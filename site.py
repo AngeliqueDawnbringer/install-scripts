@@ -416,7 +416,7 @@ WantedBy=timers.target
     print('Development mode expires',time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(until)))
 
 ORIGINAL_DEV='3602a814e91964c8b8102a689554bf95f1686ac597e9b1737ae4f563caa0cc20'
-PATCH_SHA='3b4ebb6bda8aa4fa7a9077fc7bf15b074417a99a8c339d5adfb7e619556f6cbb'
+PATCH_SHA='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
 PATCH_PATH=Path('/opt/dawn-patch/patch.py')
 
 def refresh_server():
@@ -430,7 +430,7 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest()==ORIGINAL_DEV,'Unrecognised installed updater')
+    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')

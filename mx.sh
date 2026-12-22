@@ -8,7 +8,7 @@ umask 077
 die(){ echo "$*" >&2; exit 1; }
 [[ $EUID = 0 ]] || die 'Run with sudo on the API host'
 action=${1:-check}
-case "$action" in check|enable|disable) ;; *) die 'Usage: mx.sh check|enable|disable';; esac
+case "$action" in check|guarded|enable|disable) ;; *) die 'Usage: mx.sh check|guarded|enable|disable';; esac
 root=/opt/dawn-api/current
 rev=0e93151340a87bb5d3842b05abc5b0c8138d98abb145c77a78e5bab1f79c255d
 export STATE=/var/lib/dawn-api
@@ -39,6 +39,30 @@ if [[ $action != disable ]]; then
     [[ $current != inspect ]] || die 'Review database functions'
 fi
 [[ $action != check ]] || exit 0
+if [[ $action = guarded ]]; then
+    [[ $current != enabled ]] || exit 0
+    [[ $current = baseline ]] || die 'Review database state before continuing'
+    [[ ! -e /opt/dawn-patch/api.pending ]] || die 'Pending API recovery'
+    # No shell sourcing, package installation, restore or remote repository access.
+    python3 -I - <<'PYTHON'
+import datetime,json,subprocess,time
+def read(*args):
+    return json.loads(subprocess.check_output(args,timeout=30))
+now=time.time()
+snapshots=read('restic','--no-cache','--no-lock','-r','/var/backups/dawn-api',
+               '--password-file','/etc/dawn-backup/api.key','snapshots','--tag','dawn-api','--latest','1','--json')
+def recent(item):
+    stamp=datetime.datetime.fromisoformat(item['time'].replace('Z','+00:00'))
+    return stamp.tzinfo and 'dawn-api' in item['tags'] and 0<=now-stamp.timestamp()<=8*3600
+if not any(map(recent,snapshots)):raise SystemExit('Recent API snapshot required')
+msg='dawn-api restore verification passed'
+entry=read('journalctl','--no-pager','-o','json','-n','1','--grep','^'+msg+'$','_SYSTEMD_UNIT=dawn-api-verify.service')
+if entry['MESSAGE']!=msg or not 0<=now-int(entry['__REALTIME_TIMESTAMP'])/1e6<=192*3600:
+    raise SystemExit('Recent API restore verification required')
+print('API snapshot and restore log within thresholds')
+PYTHON
+    action=enable
+fi
 if [[ $action = enable ]]; then
     [[ $current = baseline ]] || die 'Requires the original schema. Do not apply twice.'
     echo '5b62db94773dba8d5951925a0ca9d524560db7d88bf554f7a64d1d9e30b664b6  debian/api.sql' | sha256sum -c -

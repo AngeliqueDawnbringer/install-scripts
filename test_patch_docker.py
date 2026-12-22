@@ -177,7 +177,14 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
         p.health('worker',cfg)
         candidate=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-mail:tested')
         p.apply('worker',cfg,{'mail':candidate},['mail'])
-        p.apply('worker',cfg,{'mail':old},['mail'])
+        import json,hashlib
+        assert p.current('worker',cfg)=={'mail':candidate}
+        p.docker('tag',old,'dawn-patch-mail:previous')
+        plan=dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),
+                  old={'mail':old},new={'mail':candidate},changed=['mail'])
+        p.write(root/'worker.last',json.dumps(plan).encode())
+        p.rollback('worker',cfg)
+        assert p.current('worker',cfg)=={'mail':old} and (root/'worker.undone').is_file()
     finally:
         p.dc('worker',cfg,'down')
 

@@ -65,6 +65,40 @@ class Patches(unittest.TestCase):
         self.assertEqual(json.loads((self.root/'web.last').read_text())['new'],self.new)
         p.apply.assert_called_once_with('web',self.cfg,self.new,list(self.old))
 
+    def completed(self):
+        p.patch('web',self.cfg,True)
+        p.apply.reset_mock()
+        p.current.return_value=self.new
+        p.docker.side_effect=lambda *args: '/' if args[0]=='info' else A
+
+    def test_undo(self):
+        self.completed()
+        p.rollback('web',self.cfg)
+        p.apply.assert_called_once_with('web',self.cfg,self.old,list(self.old))
+        self.assertTrue((self.root/'web.undone').exists())
+        with self.assertRaises(RuntimeError):p.rollback('web',self.cfg)
+
+    def test_undo_guards(self):
+        self.completed()
+        p.current.return_value=self.old
+        with self.assertRaisesRegex(RuntimeError,'newer'):p.rollback('web',self.cfg)
+        p.current.return_value=self.new
+        p.docker.side_effect=lambda *args: '/' if args[0]=='info' else B
+        with self.assertRaisesRegex(RuntimeError,'superseded'):p.rollback('web',self.cfg)
+        self.cfg.write_text('different')
+        with self.assertRaisesRegex(RuntimeError,'Compose changed'):p.rollback('web',self.cfg)
+        (self.root/'web.pending').touch()
+        with self.assertRaisesRegex(RuntimeError,'recovery'):p.rollback('web',self.cfg)
+        p.apply.assert_not_called()
+
+    def test_undo_unhealthy(self):
+        self.completed()
+        p.apply.side_effect=[RuntimeError('bad health'),None]
+        with self.assertRaisesRegex(RuntimeError,'bad health'):p.rollback('web',self.cfg)
+        self.assertEqual([x.args[2] for x in p.apply.call_args_list],[self.old,self.new])
+        self.assertTrue((self.root/'web.last').exists())
+        self.assertFalse((self.root/'web.pending').exists())
+
     def test_race(self):
         p.current.side_effect=[self.old,self.new]
         with self.assertRaises(RuntimeError):p.patch('web',self.cfg,True)
@@ -118,5 +152,39 @@ class Patches(unittest.TestCase):
                 self.assertNotIn('secrets',p.overlay(k))
         self.assertNotIn('dawn-dev',p.TIMER+p.SERVICE)
         self.assertNotIn('reboot',p.TIMER+p.SERVICE)
+
+"""Simulate guarded activation with no host services, roots, credentials or network."""
+import pathlib,subprocess,unittest
+from unittest.mock import patch
+import json,time,datetime
+
+class Evidence(unittest.TestCase):
+    def setUp(self):
+        src=pathlib.Path('mx.sh').read_text()
+        self.body=src.split("<<'PYTHON'\n",1)[1].split('\nPYTHON',1)[0]
+        self.snapshot=dict(time=datetime.datetime.now(datetime.timezone.utc).isoformat(),tags=['dawn-api'])
+        self.event=dict(MESSAGE='dawn-api restore verification passed',__REALTIME_TIMESTAMP=int(time.time()*1e6))
+
+    def guard(self):
+        with patch.object(subprocess,'check_output',side_effect=[json.dumps([self.snapshot]),json.dumps(self.event)]):
+            exec(self.body,{})
+
+    def test_allowed(self):
+        self.guard()
+
+    def test_stale_restore(self):
+        self.event['__REALTIME_TIMESTAMP']=0
+        with self.assertRaises(SystemExit):self.guard()
+
+    def test_missing_or_unrelated(self):
+        self.snapshot['tags']=['dawn-web']
+        with self.assertRaises(SystemExit):self.guard()
+        with patch.object(subprocess,'check_output',return_value='[]'):
+            with self.assertRaises(SystemExit):exec(self.body,{})
+
+    def test_future_or_expired(self):
+        for hours in [-10,2]:
+            self.snapshot['time']=(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=hours)).isoformat()
+            with self.assertRaises(SystemExit):self.guard()
 
 if __name__=='__main__':unittest.main()

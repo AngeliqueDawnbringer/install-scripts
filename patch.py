@@ -4,6 +4,7 @@ import contextlib
 import datetime
 import fcntl
 import json
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -244,6 +245,39 @@ def capacity():
     disk=shutil.disk_usage(docker('info','--format','{{.DockerRootDir}}'))
     require(disk.free>=max(4*1024**3,disk.total//10),'Insufficient Docker disk space')
 
+def rollback(group,cfg):
+    """Undo just the most recent successful runtime patch in this group."""
+    journal=ROOT/(group+'.pending')
+    last=ROOT/(group+'.last')
+    require(not journal.exists(),'Interrupted switch needs recovery')
+    require(last.is_file(),'No previous patch recorded')
+    plan=json.loads(last.read_text())
+    require(plan['config']==str(cfg) and plan.get('compose_sha256')==hashlib.sha256(cfg.read_bytes()).hexdigest(),
+            'Compose changed or patch predates guarded rollback')
+    before,after=plan['old'],plan['new']
+    for images in (before,after):
+        require(set(images)==set(GROUPS[group]) and all(re.fullmatch(DIGEST,x) for x in images.values()),
+                'Invalid patch inventory')
+    targets=plan['changed']
+    require(targets and sorted(targets)==sorted(s for s in before if before[s]!=after[s]),'Invalid patch targets')
+    capacity()
+    for service in targets:
+        previous='dawn-patch-'+kind(service)+':previous'
+        require(docker('image','inspect','--format','{{.Id}}',previous)==before[service],
+                'Rollback image missing or superseded')
+    require(current(group,cfg)==after,'Refusing rollback across a newer deployment')
+    # An interrupted undo must recover to the images running before this command.
+    undo=dict(plan,old=after,new=before,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    write(journal,json.dumps(undo).encode())
+    try:
+        apply(group,cfg,before,targets)
+        os.replace(journal,ROOT/(group+'.undone'))
+    except BaseException:
+        recover(group,cfg,journal)
+        raise
+    last.unlink()
+    print('Restored and verified',group,targets,flush=True)
+
 def patch(group,cfg,activate):
     journal=ROOT/(group+'.pending')
     if journal.exists():
@@ -268,7 +302,7 @@ def patch(group,cfg,activate):
     health(group,cfg)
     capacity()
     for service in changed:docker('tag',old[service],'dawn-patch-'+kind(service)+':previous')
-    record=dict(config=str(cfg),old=old,new=new,changed=changed,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    record=dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),old=old,new=new,changed=changed,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
     write(journal,json.dumps(record).encode())
     try:
         apply(group,cfg,new,changed)
@@ -278,11 +312,12 @@ def patch(group,cfg,activate):
         recover(group,cfg,journal)
         raise
 
-def execute(group,activate):
+def execute(group,activate,undo=False):
     with contextlib.ExitStack() as stack:
         for name in ['dawn-patch',*LOCKS[group]]:
             fd=stack.enter_context(open('/run/'+name+'.lock','a'))
             fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if undo:return rollback(group,config(group))
         patch(group,config(group),activate)
 
 SERVICE="""[Unit]
@@ -318,7 +353,7 @@ def status(role):
     disk=shutil.disk_usage(docker('info','--format','{{.DockerRootDir}}'))
     print('Docker free GiB',round(disk.free/2**30,1))
     for group in (['web','api'] if role=='server' else ['worker']):
-        for suffix in ('last','pending'):
+        for suffix in ('last','pending','undone'):
             path=ROOT/(group+'.'+suffix)
             if path.exists():
                 data=json.loads(path.read_text())
@@ -333,6 +368,10 @@ def main(action,role):
     os.environ.clear()
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',
                       LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock',COMPOSE_DISABLE_ENV_FILE='1')
+    if action=='rollback':
+        require(role in GROUPS,'Specify exactly one group: web, api or worker')
+        return execute(role,False,undo=True)
+    require(role in ('server','worker'),'Specify server or worker')
     if action=='status':return status(role)
     ROOT.mkdir(mode=0o700,exist_ok=True)
     require(ROOT.resolve()==ROOT and ROOT.stat().st_uid==0 and not ROOT.stat().st_mode&0o077,'Private patch directory required')
@@ -357,8 +396,8 @@ def main(action,role):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('action',choices=['check','install','run','disable','status'])
-    parser.add_argument('role',choices=['server','worker'])
+    parser.add_argument('action',choices=['check','install','run','disable','status','rollback'])
+    parser.add_argument('role',choices=['server','worker','web','api'])
     args=parser.parse_args()
     def halt(*_):raise SystemExit(1)
     signal.signal(signal.SIGTERM,halt)
