@@ -294,3 +294,68 @@ class ReadinessEvidence(unittest.TestCase):
         with patch.object(m.shutil,'disk_usage',side_effect=OSError()),contextlib.redirect_stdout(io.StringIO()) as out:
             m.capacity('/missing')
         self.assertIn('Capacity UNKNOWN',out.getvalue())
+
+class WorkerEvidence(unittest.TestCase):
+    def test_worker_revision_files_and_heartbeat(self):
+        import hashlib
+        cid='7'*64
+        def docker(*args):
+            if args[:2]==('docker','ps'):
+                self.assertIn('label=com.docker.compose.project=dawn-mail-worker',args)
+                self.assertIn('label=com.docker.compose.service=mail',args)
+                return cid
+            self.assertEqual(args[:3],('docker','exec',cid))
+            if args[3]=='stat':
+                self.assertEqual(args[-1],'/tmp/heartbeat')
+                return stamp
+            self.assertEqual(args[3:],('sha256sum','/app/observe.py','/app/client.py'))
+            return '\n'.join(hashlib.sha256(payload).hexdigest()+'  '+name for payload,name in
+                             [(b'first','/app/observe.py'),(second,'/app/client.py')])
+        def source(cmd,**kwargs):
+            self.assertIn('--git-dir=/opt/dawn-worker/upstream-'+algorithm+'.git',cmd)
+            self.assertEqual(cmd[-3:-1],['cat-file','blob'])
+            self.assertIn(cmd[-1],(rev+':observe.py',rev+':worker/client.py'))
+            return b'first' if cmd[-1].endswith('observe.py') else b'second'
+        for algorithm,size in [('sha1',40),('sha256',64)]:
+            rev='a'*size
+            with patch.object(m,'read',return_value=rev),patch.object(m,'command',side_effect=docker),patch.object(m.sp,'check_output',side_effect=source):
+                for stamp,expected in [('941','recent'),('940','STALE'),('1001','UNKNOWN'),('','UNKNOWN')]:
+                    second=b'second'
+                    result=m.worker_source(1000)
+                    self.assertIn('both files match '+rev[:12],result)
+                    self.assertIn(expected+' broker heartbeat',result)
+                second=b'unexpected'
+                self.assertIn('MISMATCH worker/client.py',m.worker_source(1000))
+                with patch.object(m.sp,'check_output',side_effect=OSError()):
+                    self.assertIn('UNKNOWN recorded worker source',m.worker_source(1000))
+                with patch.object(m,'read',side_effect=[rev,'b'*size]):
+                    self.assertIn('changed during inspection',m.worker_source(1000))
+        with patch.object(m,'command',return_value=cid+'\n'+cid) as run:
+            self.assertIn('UNKNOWN',m.worker_source())
+            self.assertEqual(run.call_count,1)
+
+    def test_worker_local_repository_formats(self):
+        import subprocess,hashlib
+        for algorithm in ('sha1','sha256'):
+            with self.subTest(algorithm=algorithm),tempfile.TemporaryDirectory() as directory:
+                base=Path(directory)
+                source=base/'source'
+                repo=base/('upstream-'+algorithm+'.git')
+                def git(*args):
+                    return subprocess.check_output(['git',*args],cwd=base,stderr=subprocess.DEVNULL,text=True).strip()
+                git('init','-q','--object-format='+algorithm,'source')
+                (source/'worker').mkdir()
+                (source/'observe.py').write_bytes(b'observation')
+                (source/'worker/client.py').write_bytes(b'worker')
+                git('-C','source','add','observe.py','worker/client.py')
+                git('-C','source','-c','user.name=Fixture','-c','user.email=test@example.invalid',
+                    'commit','--no-gpg-sign','-qm','worker fixture')
+                git('clone','-q','--bare','source',repo.name)
+                rev=git('-C','source','rev-parse','HEAD')
+                (base/'revision').write_text(rev+'\n')
+                def docker(*args):
+                    if 'ps' in args:return 'a'*64
+                    if 'stat' in args:return '900'
+                    return hashlib.sha256(b'observation').hexdigest()+'  /app/observe.py\n'+hashlib.sha256(b'worker').hexdigest()+'  /app/client.py'
+                with patch.object(m,'command',side_effect=docker):
+                    self.assertIn('both files match '+rev[:12]+' | recent broker heartbeat 3 s ago',m.worker_source(903,base))

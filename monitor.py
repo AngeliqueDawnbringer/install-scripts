@@ -319,6 +319,41 @@ WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php
            'views/published-report.php','views/blog.php','views/article.php',
            'views/styles/blog.php','views/styles/tools.php')
 
+def worker_source(now=None,root=Path('/opt/dawn-worker')):
+    """Check the worker's existing local bare repository and validated-exchange heartbeat."""
+    import hashlib
+    query=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-mail-worker',
+           '--filter','label=com.docker.compose.service=mail')
+    cid=command(*query)
+    if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN expected one running mail worker'
+    stamp=command('docker','exec',cid,'stat','-c','%Y','/tmp/heartbeat')
+    heartbeat='UNKNOWN broker heartbeat'
+    if re.fullmatch('[0-9]{1,11}',stamp):
+        age=(time.time() if now is None else now)-int(stamp)
+        if age>=0:heartbeat=('recent' if age<60 else 'STALE')+f' broker heartbeat {int(age)} s ago'
+    marker=root/'revision'
+    rev=read(marker)
+    evidence='UNKNOWN recorded worker source'
+    if re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?',rev):
+        gitdir=root/('upstream-sha1.git' if len(rev)==40 else 'upstream-sha256.git')
+        paths=['observe.py','worker/client.py']
+        names=['/app/observe.py','/app/client.py']
+        lines=command('docker','exec',cid,'sha256sum',*names).splitlines()
+        if len(lines)==2:
+            changed=[]
+            for path,name,line in zip(paths,names,lines):
+                if not re.fullmatch('[a-f0-9]{64}  '+re.escape(name),line):break
+                try:
+                    blob=sp.check_output(['git','--no-replace-objects','--git-dir='+str(gitdir),
+                                          'cat-file','blob',rev+':'+path],stderr=sp.DEVNULL,timeout=5)
+                except (OSError,sp.SubprocessError):break
+                if hashlib.sha256(blob).hexdigest()!=line[:64]:changed.append(path)
+            else:
+                evidence=('MISMATCH '+', '.join(changed)+' at ' if changed else 'both files match ')+rev[:12]
+    if read(marker)!=rev or command(*query)!=cid:return 'UNKNOWN worker changed during inspection'
+    return evidence+' | '+heartbeat+' | container '+cid[:12]
+
+
 def website_source():
     import hashlib
     marker='/opt/dawn-web/staging-active'
@@ -402,6 +437,7 @@ def report(full=True):
             else:
                 for kind,images in running.items():
                     print(kind,'last tested candidate',runtime_check(kind,images))
+    if full and 'worker' in detected:print('Worker source',worker_source())
     if full and 'site' in detected:print('Website source',website_source())
     if 'api' in detected:
         print('MX migration',mx_status())

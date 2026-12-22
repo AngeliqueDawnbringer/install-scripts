@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo 'dec13ea6de8c8cef86f49371ac1307eae4b88ea4cda2fda60144ec3f71f61b44  monitor.py' | sha256sum -c -
+  echo 'ff7b0036454fcb6c661a704e9ee673681cb4bd76ec857923a5d75748baddb8a8  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -348,3 +348,9 @@ The poll verifies the original website container is still running, tags the prev
 For the section link release, add `--article-links` to the pooled verifier. It reads two fixed staging articles, 14 and 1113, and checks their canonical URLs, archive covers, image preloads, sharing metadata and section targets. A renamed sample needs review. The verifier never follows article links or fetches URLs supplied by a feed.
 
 For the saved SPF and DMARC release, add `--saved-policies` with `--api-source 207db55d8c3797ad1df1`. This checks the two templates against the existing Service Map response without starting any new checks. A missing observation is reported separately. An observation with a missing or malformed interpretation fails verification. This reader change needs no host refresh or migration.
+
+### Worker source and broker activity
+
+On the worker the full read-only monitor compares `/app/client.py` and `/app/observe.py` in the running Dawn mail container with the recorded revision in the existing local Git cache. It never fetches a revision. The check supports both of the worker updater's repository formats. Missing objects, more than one running mail container or a switch during inspection are reported as unknown.
+
+The heartbeat is written after the worker accepts a broker response and validates its job list. A recent heartbeat can include an idle exchange. It does not confirm delivery of any particular result. At 60 seconds the monitor marks it stale. Compare the worker update service, enrollment and certificate status before considering a rollout. Run the monitor again if a release was in progress.
