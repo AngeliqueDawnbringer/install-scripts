@@ -54,8 +54,6 @@ def profile():
     )
     if data == starter:
         data = expanded
-    elif (data["headline"], data["accent"]) == ("Seamless,", "simplified IT."):
-        data.update(headline="Digital trust.", accent="Practical security.")
     else:
         print("Keeping existing profile and headline.")
         return
