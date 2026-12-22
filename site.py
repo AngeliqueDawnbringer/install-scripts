@@ -546,6 +546,22 @@ PATCH_REV='58397f6d39da79854ead032adc2c2c4b1f11e0074fa2935db5b9e8f859481d3c'
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
 PATCH_PATH=Path('/opt/dawn-patch/patch.py')
 
+def refresh_predecessors():
+    # Accepted only for this one-time server refresh. Never trust host input as a pin.
+    return (
+        ORIGINAL_DEV,
+        '00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414',
+        '726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116',
+        '4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497',
+        '7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e',
+        '282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a',
+        'fb165f5ee9778bcca39e49e9f8b99f58d51606efb08a9e74cacfefbd5963a6b8',
+        '54ca56b364d942897795fddcf341191723772ded07ee382c2e05f3c83c31a9ff',
+        '1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1',  # FPM #15
+        '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff',  # FPM #16
+        '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a',  # source-only #23
+    )
+
 def refresh_server():
     # Replace the polling executable only. No timer commands or deadline writes.
     require(DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o077,
@@ -557,11 +573,15 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','fb165f5ee9778bcca39e49e9f8b99f58d51606efb08a9e74cacfefbd5963a6b8','54ca56b364d942897795fddcf341191723772ded07ee382c2e05f3c83c31a9ff'),'Unrecognised installed updater')
+    installed=live.read_bytes()
+    fingerprint=hashlib.sha256(installed).hexdigest()
+    require(fingerprint in refresh_predecessors(),
+            'Unrecognised installed updater SHA-256: '+fingerprint)
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')
-    write(DEV/'dev.previous',live.read_bytes())
+    require(live.read_bytes()==installed,'Updater changed during refresh')
+    write(DEV/'dev.previous',installed)
     write(live,updated,0o700)
     print('Updated server polling code. Development deadline unchanged.')
 
