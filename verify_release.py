@@ -174,6 +174,32 @@ def verify_comparison(fetch=get):
         raise ValueError('Unexpected published comparison or unscoped request')
     print('Verified scoped report comparison and return navigation.')
 
+def verify_saved_policies(fetch=get):
+    root='/tools/services/?domain=dawnbringer.net&saved='
+    data=json.loads(fetch(MAP,API))['items'][0]['mailPolicy']
+    for feature in ('spf','dmarc'):
+        html=fetch(root+feature)
+        if (Lists(html).sources!=[API+MAP] or '{{detail.meaning}}' not in html or
+                ('{{#detail.rules}}' in html)!=(feature=='spf')):
+            raise ValueError('Saved policy markup mismatch for '+feature)
+        entry=data[feature]
+        if 'id' not in entry:
+            print(feature,'no saved observation to confirm interpretation')
+            continue
+        detail=entry.get('detail')
+        if not isinstance(detail,dict) or set(detail)-{'rules','meaning','more'}:
+            raise ValueError('Invalid policy interpretation for '+feature)
+        rules=detail.get('rules',[])
+        meaning=detail.get('meaning')
+        if (not isinstance(rules,list) or len(rules)>8 or
+                (feature=='dmarc' and 'rules' in detail) or
+                (not meaning and 'rules' not in detail) or
+                (meaning is not None and not isinstance(meaning,str)) or
+                any(not isinstance(rule,dict) or set(rule)!={'term','meaning'} or
+                    not all(isinstance(v,str) and v for v in rule.values()) for rule in rules)):
+            raise ValueError('Invalid saved interpretation shape for '+feature)
+        print(feature,'saved interpretation verified, rules',len(rules))
+
 def verify_saved(fetch=get):
     # Fixed staging paths only. Never follow page-supplied links or call live checks.
     root='/tools/services/?domain=dawnbringer.net'
@@ -362,7 +388,11 @@ if __name__=='__main__':
     parser.add_argument('--covers',action='store_true',help='compare homepage and archive cover references')
     parser.add_argument('--pooled',action='store_true',help='use curl to reuse HTTPS connections to staging')
     parser.add_argument('--images',action='store_true',help='also audit up to 200 staging WebP files with curl')
+    parser.add_argument('--saved-policies',action='store_true',help='check saved policy explanations alongside --api-source')
     args=parser.parse_args()
+    if args.saved_policies:
+        if not args.api_source:parser.error('--saved-policies requires --api-source')
+        args.saved_details=True
     if args.images:args.covers=True
     # Reuse a single response per website path in this process only.
     fetch=pooled(args) if args.pooled else lru_cache(maxsize=64)(get)
@@ -374,4 +404,5 @@ if __name__=='__main__':
     if args.comparison:verify_comparison(fetch)
     if args.api_source:verify_api(args.api_source,fetch)
     if args.article_links:verify_article_links(cards,fetch)
+    if args.saved_policies:verify_saved_policies(fetch)
     if args.images:verify_images(cards)

@@ -574,6 +574,27 @@ class ArticleLinks(unittest.TestCase):
                 v.verify_article_links(cards,{**docs,path:bad}.__getitem__)
         with self.assertRaises(ValueError):v.verify_article_links(cards[1:],docs.__getitem__)
 
+class PolicyDetails(unittest.TestCase):
+    def test_scoped_policy_interpretation(self):
+        import verify_release as v,json
+        root='/tools/services/?domain=dawnbringer.net&saved='
+        common='<amp-list src="'+v.API+v.MAP+'">{{detail.meaning}}</amp-list>'
+        pages={root+'spf':common+'{{#detail.rules}}',root+'dmarc':common}
+        rule=dict(term='-all',meaning='Fail')
+        data=dict(spf=dict(id='test',detail=dict(rules=[rule])),dmarc=dict(id='test',detail=dict(meaning='Policy')))
+        def fetch(path,origin=v.SITE):
+            if origin==v.SITE:return pages[path]
+            self.assertEqual((origin,path),(v.API,v.MAP))
+            return json.dumps(dict(items=[dict(mailPolicy=data)]))
+        v.verify_saved_policies(fetch)
+        for value in (dict(rules=[rule]*9),dict(meaning='Test',private='invalid'),dict(rules=[dict(term='-all')]),None):
+            data['spf']['detail']=value
+            with self.assertRaises(ValueError):v.verify_saved_policies(fetch)
+        data['spf']={'summary':'No saved result'}
+        v.verify_saved_policies(fetch)
+        pages[root+'spf']=common
+        with self.assertRaises(ValueError):v.verify_saved_policies(fetch)
+
 class PublishedComparison(unittest.TestCase):
     def test_scoped_report(self):
         import verify_release as v
