@@ -594,9 +594,11 @@ class ResultGuidance(unittest.TestCase):
         import verify_release as v
         docs={}
         for name,path,sample in v.report_paths():
+            details='' if name!='tlsa' else ('{{#assessments}}{{#tlsa}}<div data-result="{{result}}">'
+                'Certificate association and chain validation have not been performed.</div>')
             docs[path]=('<h1>dawnbringer.net</h1><h3>'+v.REPORTS[name]+'</h3>'
                 '<amp-list id="scope-report" src="'+v.API+'reports/dawnbringer.net">'
-                '<div fallback></div>{{#empty}}</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
+                '<div fallback></div>{{#empty}}'+details+'</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
                 '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>')
             docs[sample]='Saved example · Fictional data<h1>northlight.example</h1><a href="'+path+'">Return</a>'
         self.assertEqual(len(docs),6)
@@ -612,8 +614,10 @@ class ResultGuidance(unittest.TestCase):
         import verify_release as v
         docs={}
         for name,path,sample in v.report_paths():
-            details='' if name!='reputation' else ('{{#mailPolicy}}{{#snapshotUnavailable}}{{#stale}}'+
-                ''.join('<a href="/tools/services/?domain=dawnbringer.net&amp;saved='+key+'">Details</a>' for key in ('spf','dmarc')))
+            details=(('{{#assessments}}{{#tlsa}}<div data-result="{{result}}">'
+                'Certificate association and chain validation have not been performed.</div>') if name=='tlsa' else
+                (('{{#mailPolicy}}{{#snapshotUnavailable}}{{#stale}}'+
+                ''.join('<a href="/tools/services/?domain=dawnbringer.net&amp;saved='+key+'">Details</a>' for key in ('spf','dmarc'))) if name=='reputation' else ''))
             source=v.MAP if name=='reputation' else 'reports/dawnbringer.net'
             docs[path]=('<h1>dawnbringer.net</h1><h3>'+v.REPORTS[name]+'</h3>'
                 '<amp-list id="scope-report" src="'+v.API+source.replace('&','&amp;')+'">'
@@ -621,6 +625,11 @@ class ResultGuidance(unittest.TestCase):
                 '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>')
             docs[sample]='Saved example · Fictional data<h1>northlight.example</h1><a href="'+path+'">Return</a>'
         v.verify_reports(docs.__getitem__)
+        route='/tools/tlsa/?domain=dawnbringer.net'
+        for token in ('{{#assessments}}','{{#tlsa}}','data-result="{{result}}"',
+                      'Certificate association and chain validation have not been performed.'):
+            with self.subTest(token=token),self.assertRaises(ValueError):
+                v.verify_reports({**docs,route:docs[route].replace(token,'')}.__getitem__)
         route='/tools/reputation/?domain=dawnbringer.net'
         for token in ('policies=1','saved=spf','saved=dmarc','{{#snapshotUnavailable}}','{{#stale}}','{{#mailPolicy}}'):
             with self.subTest(token=token),self.assertRaises(ValueError):
