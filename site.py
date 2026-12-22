@@ -1,5 +1,5 @@
 """Update the existing staging website only. Run as root with python3 -I."""
-import hashlib, re, fcntl, io, json, os, statistics, subprocess as sp, sys, tarfile, tempfile, time
+import gzip, hashlib, re, fcntl, io, json, os, shutil, statistics, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
 HOST = "new.dawnbringer.net"
@@ -234,11 +234,17 @@ def source_archive(path,base):
     data=source_dockerfile('website',base).encode()
     with tarfile.open(path,'a') as archive:
         # A Git archive must not supply our generated build instructions.
-        require('Dockerfile.dawn-source' not in archive.getnames(),'Unexpected build instructions')
-        member=tarfile.TarInfo('Dockerfile.dawn-source')
+        require('Dockerfile' not in archive.getnames(),'Unexpected build instructions')
+        member=tarfile.TarInfo('Dockerfile')
         member.size=len(data)
         member.mode=0o644
         archive.addfile(member,io.BytesIO(data))
+    # Docker's stdin mode must unambiguously identify a context archive.
+    # Use gzip magic and a default root Dockerfile instead of -f plus stdin.
+    packed=str(path)+'.gz'
+    with open(path,'rb') as raw, gzip.open(packed,'wb',compresslevel=1) as output:
+        shutil.copyfileobj(raw,output)
+    return packed
 
 def source_image(image):
     require(re.fullmatch(r'sha256:[a-f0-9]{64}',image),'Unexpected source image ID')
@@ -298,9 +304,9 @@ def deploy_promoted():
     print("Building staging website",target,flush=True)
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         run(*git,"archive","--format=tar","--output="+tmp+"/build.tar",target,"app","views","public")
-        source_archive(tmp+"/build.tar",tag)
-        with open(tmp+"/build.tar","rb") as context:
-            sp.run(["docker","build","--builder","default","--pull=false","--network=none","-f","Dockerfile.dawn-source","-t",candidate,"-"],
+        packed=source_archive(tmp+"/build.tar",tag)
+        with open(packed,"rb") as context:
+            sp.run(["docker","build","--builder","default","--pull=false","--network=none","-t",candidate,"-"],
                    stdin=context,check=True)
     development_space()
     candidate_id=read("docker","image","inspect","-f","{{.Id}}",candidate)
