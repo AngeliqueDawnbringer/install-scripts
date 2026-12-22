@@ -645,8 +645,8 @@ def agent_status():
     saved=DEV/'service-map-active'
     print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')
 
-SERVICE_MAP_API_REV='c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84'
-SERVICE_MAP_SOURCE='498fc34e8dd1b2f4b2c6'
+SERVICE_MAP_API_REV='ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b'
+SERVICE_MAP_SOURCE='d779b745e61754142a61'
 SERVICE_MAP_DOMAIN='dawnbringer.net'
 SERVICE_MAP_FEATURES='addresses,dnssec,nameservers,rdap,tlsa'
 SERVICE_MAP_FIELDS=('addresses','nameservers','tlsa','registrar','expires','dnssec')
