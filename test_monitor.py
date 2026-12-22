@@ -590,3 +590,72 @@ class WorkerEvidence(unittest.TestCase):
                     return hashlib.sha256(b'observation').hexdigest()+'  /app/observe.py\n'+hashlib.sha256(b'worker').hexdigest()+'  /app/client.py'
                 with patch.object(m,'command',side_effect=docker):
                     self.assertIn('both files match '+rev[:12]+' | recent broker heartbeat 3 s ago',m.worker_source(903,base))
+
+
+class InstalledUpdaters(unittest.TestCase):
+    def setUp(self):
+        import os
+        root=tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.base=Path(root.name).resolve()
+        self.uid=os.geteuid()
+        for folder in ('dawn-patch','dawn-dev','dawn-worker'):
+            (self.base/folder).mkdir(mode=0o700)
+        self.patch=self.base/'dawn-patch/patch.py'
+        self.dev=self.base/'dawn-dev/dev.py'
+        self.worker=self.base/'dawn-worker/update.sh'
+        self.backup=self.worker.with_name('update.sh.before-source-refresh')
+        for path,filename in [(self.patch,'patch.py'),(self.dev,'site.py')]:
+            path.write_bytes(Path(__file__).with_name(filename).read_bytes())
+            path.chmod(0o700)
+
+    def report(self,role):
+        capture=io.StringIO()
+        with contextlib.redirect_stdout(capture),patch.object(m,'command',side_effect=AssertionError):
+            result=m.updater_report(role,self.base,self.uid)
+        return result,capture.getvalue()
+
+    def test_server_pins_and_private_bytes(self):
+        success,output=self.report('server')
+        self.assertTrue(success)
+        self.assertIn(m.DEV_SHA,output)
+        self.assertIn(m.PATCH_SHA,output)
+        self.assertNotIn('update.sh',output)
+        self.dev.write_text('private synthetic marker')
+        success,output=self.report('server')
+        self.assertFalse(success)
+        self.assertIn('dev.py DIFFERENT',output)
+        self.assertNotIn('private synthetic marker',output)
+
+    def test_worker_must_keep_original(self):
+        import hashlib,worker_refresh
+        self.assertEqual((m.WORKER_SHA,m.ORIGINAL_WORKER_SHA),(worker_refresh.REVIEWED,worker_refresh.ORIGINAL))
+        digest=lambda data:hashlib.sha256(data).hexdigest()
+        with patch.object(m,'WORKER_SHA',digest(b'candidate')),patch.object(m,'ORIGINAL_WORKER_SHA',digest(b'old')):
+            self.worker.write_bytes(b'old')
+            self.worker.chmod(0o755)
+            success,output=self.report('worker')
+            self.assertFalse(success)
+            self.assertIn('update.sh ORIGINAL',output)
+            self.assertNotIn('dev.py',output)
+            self.worker.write_bytes(b'candidate')
+            self.assertFalse(self.report('worker')[0])
+            self.backup.write_bytes(b'old')
+            self.backup.chmod(0o600)
+            self.assertTrue(self.report('worker')[0])
+            self.backup.write_bytes(b'other')
+            self.assertFalse(self.report('worker')[0])
+
+    def test_unknown_for_unsafe_or_missing_files(self):
+        self.dev.chmod(0o777)
+        self.assertIn('dev.py UNKNOWN',self.report('server')[1])
+        self.dev.unlink()
+        self.dev.symlink_to(self.patch)
+        self.assertIn('dev.py UNKNOWN',self.report('server')[1])
+        self.dev.unlink()
+        self.dev.write_bytes(b'x'*131073)
+        self.dev.chmod(0o700)
+        self.assertIn('dev.py UNKNOWN',self.report('server')[1])
+        self.patch.unlink()
+        self.assertIn('patch.py UNKNOWN',self.report('server')[1])
+        with self.assertRaises(ValueError):self.report('other')
