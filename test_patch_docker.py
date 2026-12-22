@@ -174,6 +174,36 @@ http {
         raise
     finally:p.dc('web',cfg,'down')
 
+def failed_worker_switch(root,cfg,old):
+    """Exercise real Compose recovery after a healthy build loses its heartbeat."""
+    import subprocess
+    from unittest.mock import patch
+    # Keep the tested Python and modules. This process stays up but never
+    # acknowledges the broker. No broker or customer network is involved.
+    tag='dawn-fixture-mail:stalled'
+    p.docker('build','--pull=false','--network=none','-t',tag,'-',body=
+             'FROM dawn-patch-mail:tested\nENTRYPOINT ["python","-c","import time; time.sleep(600)"]\n')
+    stalled=p.docker('image','inspect','--format','{{.Id}}',tag)
+    assert stalled!=old
+    p.smoke(stalled,'mail',cfg)
+    assert p.current('worker',cfg)=={'mail':old}
+    # Substitute only the build result. Leave the journal, tag changes, retry
+    # budget, health probes, service replacement and recovery unmodified.
+    with patch.object(p,'build',return_value=stalled) as build:
+        try:
+            p.patch('worker',cfg,True)
+        except subprocess.CalledProcessError as err:
+            assert 'exec' in err.cmd and '/tmp/heartbeat' in err.cmd[-1],err.cmd
+        else:
+            raise AssertionError('Worker without a heartbeat was accepted')
+        build.assert_called_once_with('mail',old,cfg)
+    assert not (root/'worker.pending').exists()
+    assert not (root/'worker.last').exists()
+    assert p.current('worker',cfg)=={'mail':old}
+    assert p.docker('image','inspect','--format','{{.Id}}','dawn-patch-mail:previous')==old
+    p.health('worker',cfg)
+    print('Stalled worker rejected and original heartbeat verified')
+
 def exercise(k,root):
     # All fixtures contain public dummy files. No live mounts or applications.
     cfg=root/'compose.yaml'
@@ -196,7 +226,7 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     if k=='api':return api_switch(root,cfg,old)
     if k!='mail':return
     p.ROOT=root
-    cfg.write_text('services:\n  mail:\n    image: dawn-mail-worker-mail\n    read_only: true\n    tmpfs: ["/tmp"]\n')
+    cfg.write_text('services:\n  mail:\n    network_mode: none\n    image: dawn-mail-worker-mail\n    read_only: true\n    tmpfs: ["/tmp"]\n')
     p.docker('tag',old,'dawn-mail-worker-mail')
     try:
         p.dc('worker',cfg,'up','-d','--pull','never','mail')
@@ -212,6 +242,7 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
         p.write(root/'worker.last',json.dumps(plan).encode())
         p.rollback('worker',cfg)
         assert p.current('worker',cfg)=={'mail':old} and (root/'worker.undone').is_file()
+        failed_worker_switch(root,cfg,old)
     finally:
         p.dc('worker',cfg,'down')
 
