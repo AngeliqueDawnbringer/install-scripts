@@ -131,6 +131,47 @@ class Review(unittest.TestCase):
                 self.assertEqual([digest],re.findall(r'^([0-9a-f]{64})  '+re.escape(filename)+r'$',
                                                      (root/doc).read_text(),re.M))
 
+    def test_history_is_private_and_read_only(self):
+        self.req(query='history=1',HTTP_AUTHORIZATION='',code=401)
+        self.req({},query='history=1',code=405)
+        for query in ('history=0','history=1&version=1','history=1&history=2','history=-1'):
+            self.req(query=query,code=400)
+        self.assertFalse(self.reads)
+        self.assertIn('href="/?history=1"',self.req())
+        self.reads.clear()
+        page=self.req(query='history=1')
+        self.assertIn('Review for rollback 1',page)
+        self.assertIn('Earlier text',page)
+        self.assertIn('&lt;script&gt;',page)
+        self.assertNotIn('name="proof"',page)
+        self.assertNotIn('A paragraph with enough',page)
+        self.assertEqual(self.reads,['articles/1113','articles/1113?version=1'])
+        self.req(query='history=2',code=404)
+        self.assertFalse(self.writes)
+
+    def test_history_limits_reads_and_hides_withdrawn_editions(self):
+        def read(path):
+            version=int(path.split('=')[1]) if '?' in path else 7
+            if version==4:raise ed.Rejected('404 Not Found','Missing')
+            data=row(version)
+            if version==6:
+                data['live']=False
+                data['data']['summary']='Never show this'
+            return data
+        with patch.object(self.app,'backend',side_effect=read) as backend:
+            page=self.req(query='history=1')
+            self.assertEqual(backend.call_count,5)
+            self.assertIn('href="/?history=2"',page)
+            self.assertNotIn('Never show this',page)
+            self.assertEqual(page.count('Unavailable for review'),2)
+            self.assertNotIn('href="/?version=6"',page)
+            backend.reset_mock()
+            page=self.req(query='history=2')
+            self.assertEqual(backend.call_count,3)
+            self.assertIn('href="/?history=1"',page)
+            self.assertNotIn('Older editions',page)
+            self.assertIn('Review for rollback 1',page)
+
     def test_auth(self):
         self.req(HTTP_AUTHORIZATION='',code=401)
         self.req(HTTP_AUTHORIZATION=basic('other'),code=401)
@@ -264,20 +305,24 @@ import json
 class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers['Authorization']=='Bearer '+'a'*64
-        assert self.path=='/v1/articles/1113'
+        assert self.path in ('/v1/articles/1113','/v1/articles/1113?version=1')
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(json.dumps(ROW).encode())
+        self.wfile.write(json.dumps(OLD if self.path.endswith("?version=1") else ROW).encode())
 HTTPServer(('127.0.0.1',8080),Backend).serve_forever()
 """
-            ed.docker('exec','-d',cid,'python3','-c','ROW='+repr(row())+'\n'+fixture)
+            ed.docker('exec','-d',cid,'python3','-c','ROW='+repr(row())+'\nOLD='+repr(row(1))+'\n'+fixture)
             for _ in range(10):
                 out=subprocess.run(['curl','-qfs','--max-time','3','--unix-socket',str(sock),'-u','editor:'+password,ed.LOCAL+'/'],
                                    capture_output=True,text=True)
                 if out.returncode==0:break
                 time.sleep(.25)
             assert 'Preview changes' in out.stdout and 'a'*64 not in out.stdout and '<script>' not in out.stdout
-            print('Isolated review, authorization and fixture publisher passed')
+            history=subprocess.check_output(['curl','-qfs','--max-time','4','--unix-socket',str(sock),
+                '-u','editor:'+password,ed.LOCAL+'/?history=1'],text=True)
+            assert 'Review for rollback 1' in history and 'Earlier text' in history
+            assert 'a'*64 not in history and '<script>' not in history and '<form' not in history
+            print('Isolated review, history, authorization and fixture publisher passed')
         finally:ed.docker('stop','-t','5',cid)
 
 if __name__=='__main__':smoke()

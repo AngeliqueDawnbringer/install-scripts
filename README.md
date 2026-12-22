@@ -262,7 +262,7 @@ Use the Debian staging host and a reviewer account. The commands below use the t
 (
   set -eu
   sha256sum -c - <<'SUMS'
-0e82c5c628d6f8eac7c93f0db62c4a9eee376b0a777d74bc5f7a555a5df1dc3f  editor.py
+b2b9a02648c79e5200870035d40ea30b2063a432cfd9d9a05db6f1405f4dd6bb  editor.py
 f9c8190d94801ac13a1596ae7f7d1434b0113122f1405ed1290adad209437d70  drafts.py
 SUMS
   sudo /usr/bin/python3 -I editor.py 1108 --dot

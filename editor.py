@@ -53,7 +53,7 @@ def page(content):
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f1f6fa;color:#10273d;font:17px/1.55 system-ui}
 header{background:#09243f;color:#fff;padding:1.2rem max(4%,(100% - 58rem)/2)}
-main{margin:2rem auto;width:min(92%,58rem)}section{background:white;border:1px solid #d5e4ec;border-radius:16px;padding:clamp(1rem,3vw,2rem);margin:1rem 0}
+main{margin:2rem auto;width:min(92%,58rem)}section{overflow-wrap:anywhere;background:white;border:1px solid #d5e4ec;border-radius:16px;padding:clamp(1rem,3vw,2rem);margin:1rem 0}
 a,small{color:#00656b;font-weight:650}h1,h2{line-height:1.16;overflow-wrap:anywhere;letter-spacing:-.03em}
 h2{font-size:1.25rem}textarea,pre{font:inherit;width:100%;padding:1rem;background:#edf5fa;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #b5cbd9;border-radius:8px}
 pre{max-height:24rem;overflow:auto}button{background:#076972;color:white;font:inherit;font-weight:bold;border:0;border-radius:10px;padding:.8rem 1rem;cursor:pointer}nav{display:flex;flex-wrap:wrap;gap:1rem}
@@ -129,6 +129,35 @@ class Portal:
              '409 Conflict','Withdrawn or unexpected edition. No changes allowed.')
         return row
 
+    def history(self,page):
+        """Show at most five private edition summaries. Issue no action proofs."""
+        current=self.get(0)
+        version=current['version']
+        first=version-(page-1)*5
+        need(first>=1,'404 Not Found','No editions on this page.')
+        nav=f'<nav aria-label="Edition history"><a href="/?version={version}">Current edition</a>'
+        if page>1:nav+=f'<a href="/?history={page-1}">← Newer editions</a>'
+        if first>5:nav+=f'<a href="/?history={page+1}">Older editions →</a>'
+        nav+='</nav>'
+        sections=[]
+        for number in range(first,max(first-5,0),-1):
+            try:
+                entry=current if number==version else self.get(number)
+            except Rejected as err:
+                if err.status[:3] not in ('404','409'):raise
+                sections.append(f'<section><h2>Edition {number}</h2><p>Unavailable for review</p></section>')
+                continue
+            data=entry['data']
+            action='Review current edition' if number==version else 'Review for rollback'
+            summary=data.get('summary') or 'No summary saved'
+            sections.append(f'<section><small>EDITION {number} · {e(entry["changed"])}</small>'
+                f'<h2>{e(data["title"])}</h2><p>{e(summary[:280])}{"…" if len(summary)>280 else ""}</p>'
+                f'<p>Cover {e(data["cover"])} · version {e(str(data["cover_version"]))}</p>'
+                f'<a href="/?version={number}">{action} {number} →</a></section>')
+        return (f'<small>ARTICLE {self.article} · CURRENT EDITION {version}</small><h1>Edition history</h1>'
+                '<p>Choose an edition to review its contents. Restoring an earlier edition requires a separate preview and approval.</p>'
+                +nav+''.join(sections))
+
     def handle(self,env):
         from drafts import propose
         need(time.time()<self.until,'403 Forbidden','Session expired.')
@@ -141,6 +170,10 @@ class Portal:
         method=env['REQUEST_METHOD']
         need(method in ('GET','POST'),'405 Method Not Allowed','Method not allowed.')
         query=fields(env.get('QUERY_STRING',''))
+        if 'history' in query:
+            need(method=='GET','405 Method Not Allowed','History is read-only.')
+            need(set(query)=={'history'} and re.fullmatch('[1-9][0-9]{0,8}',query['history']))
+            return self.history(int(query['history']))
         need(set(query)<={'version'} and re.fullmatch('[1-9][0-9]{0,8}',query.get('version','1')))
         selected=int(query.get('version',0))
         if method=='POST':
@@ -163,7 +196,7 @@ class Portal:
         label='Restore edition '+str(selected) if restoring else 'Review summary'
         head=f'<small>ARTICLE {self.article} · CURRENT EDITION {version}</small><h1>{e(data["title"])}</h1>'
         latest=f'/?version={version}' if self.dot and selected else '/'
-        nav=f'<nav><a href="{latest}">Current edition</a>'
+        nav=f'<nav><a href="{latest}">Current edition</a><a href="/?history=1">Edition history</a>'
         cursor=selected or version
         if cursor>1:nav+=f'<a href="/?version={cursor-1}">← Edition {cursor-1}</a>'
         if cursor<version:nav+=f'<a href="/?version={cursor+1}">Edition {cursor+1} →</a>'
