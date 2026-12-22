@@ -37,6 +37,17 @@ verify_copy(){
 }
 [[ $EUID = 0 ]] || die 'Run with sudo on the Debian API host'
 action=${1:-check}
+guarded=no
+window(){
+    [[ $guarded = yes ]] || return 0
+    [[ $deadline =~ ^[0-9]{10}$ && $(cat /opt/dawn-dev/until) = "$deadline" && $(date +%s) -lt $deadline ]] || die 'Agent window expired or changed'
+}
+if [[ $action = guarded ]]; then
+    guarded=yes
+    deadline=${2:-}
+    window
+    action=enable
+fi
 case "$action" in check|enable|disable) ;; *) die 'Use check, enable or disable';; esac
 cd /opt/dawn-api/current
 exec 8>/run/dawn-api-bootstrap.lock 9>/run/dawn-api-admin.lock
@@ -60,15 +71,18 @@ SELECT CASE
  ELSE 'inspect' END;
 SQL
 }
+healthy(){
+    curl -qfsS --max-time 8 --unix-socket "$STATE/sockets/public/http.sock" http://localhost/v1/basic/amp/status |
+      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!="948df4d62596b6d4bc26" or not v["items"][0]["online"])'
+}
 current=$(state)
 echo "Policy storage $current"
 [[ $action != check ]] || exit 0
 if [[ $action = enable ]]; then
-    [[ $current != enabled ]] || exit 0
+    if [[ $current = enabled ]]; then healthy || die "Review existing policy deployment"; exit 0; fi
     [[ $current = ready ]] || die 'Active MX storage required'
     git merge-base --is-ancestor "$revision" "$(cat /opt/dawn-dev/api-active)" || die 'Wait for staging'
-    curl -qfsS --max-time 8 --unix-socket "$STATE/sockets/public/http.sock" http://localhost/v1/basic/amp/status |
-      python3 -I -c 'import json,sys; v=json.load(sys.stdin); sys.exit(v.get("source_id")!="948df4d62596b6d4bc26" or not v["items"][0]["online"])' || die 'Review API source or worker status'
+    healthy || die 'Review API source or worker status'
     file=policies.sql
     hash=8b9e95f6ecb19e5d0c23272bae456fcfd2af0130f2c8aa8c03be299064d48461
     expected=enabled
@@ -94,6 +108,26 @@ sha256sum "$folder/api.dump" >"$folder/SHA256SUMS"
 verify_copy "$cid" "$image" "$folder/api.dump" "$folder/step.sql"
 sha256sum -c "$folder/SHA256SUMS"
 [[ $(docker compose --env-file /dev/null -p dawn-api-db -f debian/postgres.yaml ps -q db-api) = "$cid" ]] || die 'Database container changed'
+if [[ $guarded = yes ]]; then
+    git show "$revision:migrations/policies-disable.sql" >"$folder/rollback.sql"
+    echo "8d69dacfdef642e75b08d9a73307aeb96bb314ce8c2913201d8c84aac65c24a7  $folder/rollback.sql" | sha256sum -c -
+    docker exec -i "$scratch" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d dawnbringer_api <"$folder/rollback.sql" >/dev/null
+    healthy || die 'Preflight changed during rehearsal'
+fi
+window
 sql <"$folder/step.sql"
+if [[ $guarded = yes ]]; then
+    for _ in {1..3}; do
+        if [[ $(state) = enabled ]] && healthy; then
+            echo "Policy storage enabled and API healthy"
+            exit 0
+        fi
+        sleep 3
+    done
+    echo 'Health check failed. Switching back to prior lookup and exchange.' >&2
+    sql <"$folder/rollback.sql"
+    [[ $(state) = disabled ]] || die 'Check rollback immediately'
+    die 'Policy functions disabled, observations retained. Review required.'
+fi
 [[ $(state) = "$expected" ]] || die 'Review policy functions'
 echo "Policy storage $expected"
