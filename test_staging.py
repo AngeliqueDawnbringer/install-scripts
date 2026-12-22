@@ -210,6 +210,16 @@ class Stage(unittest.TestCase):
         with patch('subprocess.check_output',return_value=b'bad'):
             with self.assertRaisesRegex(RuntimeError,'checksum'):g['pinned']('mx.sh',g['MX_SHA'])
 
+    def test_reviewed_refresh_sources(self):
+        import hashlib,runpy
+        accepted=g['refresh_predecessors']()
+        for pin in ('1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1', '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff', '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a'):
+            self.assertIn(pin,accepted)
+            self.assertNotIn(pin[:-1],accepted)
+        self.assertNotIn('0'*64,accepted)
+        self.assertEqual(runpy.run_path('monitor.py')['DEV_SHA'],
+                         hashlib.sha256(Path('site.py').read_bytes()).hexdigest())
+
     def test_refresh(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
@@ -221,6 +231,8 @@ class Stage(unittest.TestCase):
             run=Mock()
             with patch.dict(g,DEV=base,PATCH_PATH=base/'patch.py',run=run),patch('time.time',return_value=1000):
                 with self.assertRaisesRegex(RuntimeError,'Unrecognised'):g['refresh_server']()
+                self.assertEqual(script.read_bytes(),b'old')
+                self.assertFalse((base/'dev.previous').exists())
                 with patch.dict(g,ORIGINAL_DEV=g['hashlib'].sha256(b'old').hexdigest()):
                     (base/'patch.py').touch()
                     with self.assertRaisesRegex(RuntimeError,'Update patch'):g['refresh_server']()
