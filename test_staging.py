@@ -184,4 +184,94 @@ class Stage(unittest.TestCase):
                 self.assertEqual([x.args[-1] for x in calls.call_args_list if 'up' in x.args],
                     ['public','broker','observer']+(['observer','broker','public'] if failure else []))
 
+class Agent(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d=d=Path(tmp.name)
+        for k in ('site','api'):(d/k).touch()
+        (d/'dev.py').write_bytes(b'old')
+        (d/'until').write_text('1900000000')
+        (d/'api-active').write_text(g['POLICY_REV'])
+        digest=g['hashlib'].sha256
+        ctx=patch.dict(g,DEV=d,API=d,PATCH_PATH=d/'unused',pinned=Mock(return_value=b'fixture'),
+            POLICY_SHA=digest(b'fixture').hexdigest(),ORIGINAL_DEV=digest(b'old').hexdigest(),
+            read=Mock(return_value=''),run=Mock())
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        clock=patch('time.time',return_value=1800000000)
+        clock.start()
+        self.addCleanup(clock.stop)
+        g['upgrade_agent']()
+        self.assertEqual((d/'until').read_text(),'1900000000')
+        self.assertEqual((d/'dev.previous').read_bytes(),b'old')
+        g['run'].assert_not_called()
+
+    def test_once(self):
+        g['policy_tick']()
+        g['upgrade_agent']()
+        g['policy_tick']()
+        self.assertEqual(g['run'].call_count,2)
+        g['run'].assert_called_with('/bin/bash',str(self.d/'policy-v1.sh'),'guarded','1900000000')
+        self.assertTrue((self.d/'policy-v1.done').exists())
+
+    def test_failure_hold(self):
+        g['run'].side_effect=[None,RuntimeError('restore')]
+        with self.assertRaisesRegex(RuntimeError,'restore'):g['policy_tick']()
+        g['policy_tick']()
+        self.assertFalse((self.d/'policy-v1.done').exists())
+        self.assertEqual(g['run'].call_count,2)
+
+    def test_expiry_and_replay(self):
+        with patch('time.time',return_value=1900000000):g['policy_tick']()
+        (self.d/'until').write_text('1900000001')
+        g['policy_tick']()
+        g['run'].assert_not_called()
+
+    def test_reject_changes(self):
+        g['read'].return_value='basic.py'
+        with self.assertRaisesRegex(RuntimeError,'baseline'):g['policy_tick']()
+        g['read'].return_value=''
+        (self.d/'policy-v1.sh').write_bytes(b'other')
+        with self.assertRaisesRegex(RuntimeError,'checksum'):g['policy_tick']()
+        self.assertFalse((self.d/'policy-v1.attempt').exists())
+
+    def test_private_draft(self):
+        g['read'].return_value='present'
+        image=b'RIFFxxxxWEBPfixture'
+        data=dict(id=1113,expected=1,title='Title',markdown='Text',image_sha256=g['hashlib'].sha256(image).hexdigest())
+        raw=g['json'].dumps(data).encode()
+        with patch.dict(g,draft_bytes=Mock(side_effect=[raw,b'invalid',raw,image])):
+            with self.assertRaisesRegex(RuntimeError,'image'):g['draft_tick']()
+            g['draft_tick']()
+            g['draft_tick']()
+        dest,=(self.d/'review').iterdir()
+        self.assertEqual((dest/'cover.webp').read_bytes(),image)
+        self.assertEqual(g['json'].loads((dest/'draft.json').read_text())['state'],'needs-review')
+        g['run'].assert_not_called()
+
+class PolicyShell(unittest.TestCase):
+    def test_guarded_switch(self):
+        import subprocess
+        source=Path('policies.sh').read_text()
+        self.assertEqual(g['hashlib'].sha256(source.encode()).hexdigest(),g['POLICY_SHA'])
+        tail=source[source.index('window\nsql <'):source.index('[[ $(state) = "$expected"')]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('step','rollback'):(Path(tmp)/(name+'.sql')).write_text(name+'\n')
+            for case,expected,rc in [('expired',[],1),('success',['step'],0),('failure',['step','rollback'],1)]:
+                fixture="""
+set -eu
+folder=$1
+guarded=yes
+window(){ [[ $scenario != expired ]]; }
+sql(){ cat; }
+state(){ if [[ $scenario = failure && -f $folder/failed ]]; then echo disabled; else echo enabled; fi; }
+healthy(){ if [[ $scenario = failure ]]; then touch "$folder/failed"; fi; [[ $scenario = success ]]; }
+sleep(){ :; }
+die(){ exit 1; }
+"""+'scenario=$2\n'
+                result=subprocess.run(['bash','-c',fixture+tail,'test',tmp,case],capture_output=True,text=True)
+                self.assertEqual(result.returncode,rc,result.stderr)
+                self.assertEqual([x for x in result.stdout.splitlines() if x in ('step','rollback')],expected)
+
 if __name__=='__main__':unittest.main()

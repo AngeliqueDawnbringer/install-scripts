@@ -254,6 +254,8 @@ def api_poll():
         api_release()
     # The migration acquires the same locks itself. Never nest them.
     mx_tick()
+    policy_tick()
+    draft_tick()
 
 def next_slot(names):
     require(len(set(names))==1,'Mixed API releases. Review prior deployment.')
@@ -432,18 +434,19 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
+    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')
+    write(DEV/'dev.previous',live.read_bytes())
     write(live,updated,0o700)
     print('Updated server polling code. Development deadline unchanged.')
 
 REVIEWED='18676941fc05c5928e10c86bb38e4c1170d6c529b8454d2ca4adf1f9a8fa42b9'
 MX_SHA='7283517e537e40b8147914714661d1d92cd8ca8a9f159021d8ba05bedb96ce5f'
 
-def pinned(name,digest):
-    url='https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/'+REVIEWED+'/'+name
+def pinned(name,digest,revision=REVIEWED):
+    url='https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/'+revision+'/'+name
     data=sp.check_output(['curl','-qfsS','--proto','=https','--max-time','45',url])
     require(hashlib.sha256(data).hexdigest()==digest,'Unexpected installer checksum')
     return data
@@ -499,11 +502,113 @@ def setup(role):
         sp.run(['/usr/bin/python3','-I',str(path),'install',role],check=True)
     if role=='server':queue_mx()
 
+# Local approval catalog. No commands, paths or executable SQL selected by staging.
+POLICY_REV='ec83875e6cd38cef9dc6f4f533c07de48d96b5246dea6d3c1853b7be58ad5346'
+POLICY_BUILD='95da67a52264e008f759597629365ce431c428d73f9b42e85c7eb8ba0e5fd707'
+POLICY_SHA='bac085869431a353bba57086a7f60c1d5211946756993912d281ee2a3d565541'
+def manifest():
+    return json.dumps(dict(until=(DEV/'until').read_text().strip(),api=POLICY_REV,
+        ci=51007993277,helper=POLICY_SHA,release='policy-v1'),sort_keys=True)
+
+def upgrade_agent():
+    require(active() and DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid()
+        and not DEV.stat().st_mode&0o077 and not (DEV/'worker').exists(),'Active private server installation required')
+    approval=manifest()
+    helper=pinned('policies.sh',POLICY_SHA,POLICY_BUILD)
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(active() and approval==manifest(),'Development window changed')
+        refresh_server()
+        write(DEV/'policy-v1.sh',helper)
+        write(DEV/'agent.json',approval)
+    print('Release agent ready on next API poll. Original deadline',json.loads(approval)['until'])
+
+def policy_tick():
+    if not (DEV/'agent.json').exists() or not active():return
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        approval=manifest()
+        if (DEV/'agent.json').read_text()!=approval:return
+        done=DEV/'policy-v1.done'
+        if done.exists() and done.read_text()==approval:return
+        attempt=DEV/'policy-v1.attempt'
+        if attempt.exists():
+            print('Policy migration held for review. Check earlier API journal.')
+            return
+        if (DEV/'mx.request').exists():return
+        rev=(DEV/'api-active').read_text().strip()
+        require(re.fullmatch('[a-f0-9]{64}',rev),'Unexpected API revision')
+        git=['git','-C',API/'current']
+        run(*git,'merge-base','--is-ancestor',POLICY_REV,rev)
+        require(not read(*git,'diff','--name-only',POLICY_REV,rev,'--',*API_FILES,
+            'migrations/policies.sql','migrations/policies-disable.sql'),'Unapproved policy baseline')
+        path=DEV/'policy-v1.sh'
+        require(not path.is_symlink() and hashlib.sha256(path.read_bytes()).hexdigest()==POLICY_SHA,
+                'Policy installer checksum mismatch')
+        require(active() and manifest()==approval,'Window closed')
+        write(attempt,approval)
+        print('Rehearsing policy-v1',rev,flush=True)
+        run('/bin/bash',str(path),'guarded',json.loads(approval)['until'])
+        os.replace(attempt,done)
+        print('Policy release verified',rev,flush=True)
+
+def draft_bytes(git,rev,name,limit):
+    obj=rev+':review/'+name
+    require(0<int(read(*git,'cat-file','-s',obj))<=limit,'Draft size limit')
+    return sp.check_output([*git,'cat-file','blob',obj])
+
+def draft_tick():
+    # Only read a fixed data path. Keep all versions outside public and publisher mounts.
+    if not active() or not (DEV/'agent.json').exists() or (DEV/'agent.json').read_text()!=manifest():return
+    rev=(DEV/'api-active').read_text().strip()
+    require(re.fullmatch('[a-f0-9]{64}',rev),'Unexpected draft revision')
+    marker=DEV/'draft-checked'
+    if marker.exists() and marker.read_text()==rev:return
+    git=['git','-C',API/'current']
+    if read(*git,'ls-tree',rev,'--','review/draft.json'):
+        raw=draft_bytes(git,rev,'draft.json',262144)
+        data=json.loads(raw)
+        require(isinstance(data,dict) and set(data)=={'id','expected','title','markdown','image_sha256'}
+            and all(type(data[k]) is int and 0<data[k]<10**9 for k in ('id','expected'))
+            and all(isinstance(data[k],str) and data[k].strip() for k in ('title','markdown'))
+            and len(data['title'])<=240,'Invalid draft')
+        image=b''
+        if data['image_sha256'] is not None:
+            image=draft_bytes(git,rev,'cover.webp',2097152)
+            require(image[:4]==b'RIFF' and image[8:12]==b'WEBP' and
+                    hashlib.sha256(image).hexdigest()==data['image_sha256'],'Draft image mismatch')
+        inbox=DEV/'review'
+        dest=inbox/hashlib.sha256(raw).hexdigest()
+        if not dest.exists():
+            inbox.mkdir(mode=0o700,exist_ok=True)
+            require(len(list(inbox.iterdir()))<64,'Private draft queue full')
+            with tempfile.TemporaryDirectory(dir=inbox) as tmp:
+                write(Path(tmp)/'draft.json',json.dumps(dict(data,state='needs-review',revision=rev)))
+                if image:write(Path(tmp)/'cover.webp',image)
+                require(active(),'Window closed')
+                os.rename(tmp,dest)
+            print('Private review queued',rev)
+    write(marker,rev)
+
+def agent_status():
+    for name in ('api-active','api-failed','until'):
+        path=DEV/name
+        if path.is_file():print(name,path.read_text().strip())
+    print('Window','active' if active() else 'closed')
+    ready=active() and (DEV/'agent.json').exists() and (DEV/'agent.json').read_text()==manifest()
+    status='waiting' if ready else 'inactive'
+    if (DEV/'policy-v1.attempt').exists():status='in progress or held, check journal'
+    elif (DEV/'policy-v1.done').exists():status='verified at activation'
+    print('Policy v1',status)
+    print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
+
 def dispatch(args):
     require(os.geteuid()==0,'Run with sudo')
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',GIT_TERMINAL_PROMPT='0')
+    if args==['--agent-status']:return agent_status()
+    if args==['--upgrade-agent']:return upgrade_agent()
     if not args: return main()
     if args==['--queue-mx']: return queue_mx()
     if len(args)==2 and args[0]=='--setup':return setup(args[1])

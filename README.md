@@ -128,7 +128,7 @@ In a new private directory run this block once. It checks the downloaded file an
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
-  echo '4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497  site.py' | sha256sum -c -
+  echo '726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116  site.py' | sha256sum -c -
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
   sudo /usr/bin/python3 -I site.py --refresh-server
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
@@ -168,3 +168,36 @@ Use the verified site.py from this release. On Debian during the existing develo
 For MX alone on Debian use `sudo /usr/bin/python3 -I site.py --queue-mx`. This replaces the managed polling executable only if its version and patch compatibility are recognized. It approves exactly one digest-pinned migration helper for this window. It runs after a successful API poll even if the application revision is unchanged. The helper also verifies the SQL digest. Failure leaves the request pending with a thirty-minute retry interval. Missing backup evidence or a different API source holds activation. Inspect `sudo journalctl -u dawn-dev@api.service -n 40 --no-pager` and `sudo ls -l /opt/dawn-dev/mx.*`. Completion moves mx.request to mx.completed. No future migration is implicitly authorized. To cancel pending retries remove only the mx.request marker while the service is idle. This does not undo a running transaction. For a completed migration use the verified mx.sh disable procedure above.
 
 Check `sudo cat /opt/dawn-dev/until` before and after the operation. The values must match. Do not run --dev again. Check daily service status and health independently from application deployment.
+
+### Existing Debian development window
+
+Use the verified site.py from the tested installer revision with
+`sudo /usr/bin/python3 -I site.py --upgrade-agent` on Debian only. Compare
+`sudo cat /opt/dawn-dev/until` before and after. Keep the existing worker
+updater and both daily patch timers. Never rerun --dev to refresh an agent.
+
+The API poll consumes one local approval for SPF and DMARC storage. The
+pinned API revision passed Actions run 51007993277 and the pinned helper
+passed 51009851712. CI is checked when releasing the installer. The server
+checks ancestry, unchanged runtime files, helper and SQL hashes, current
+worker availability, disk headroom, a fresh local dump and an isolated
+restore with forward and rollback rehearsals. No raw staging SQL or extra
+migration is approved. A new migration requires a reviewed catalog update.
+A failed switch disables the new lookup and exchange functions while
+retaining observations. No live database restore. Inspect a held attempt
+before any retry. The private local dump does not establish off-host recovery.
+
+Use `sudo /usr/bin/python3 -I /opt/dawn-dev/dev.py --agent-status` and
+`sudo journalctl -u dawn-dev@api.service -n 40 --no-pager`. At handover
+record the active commits, original expiry, failed units, backup directory,
+restore evidence and private review count. The previous executable is in
+/opt/dawn-dev/dev.previous. To revert the agent only while the unit is idle,
+verify the prior digest and atomically replace dev.py with a private copy
+of dev.previous. This leaves schema and timer settings unchanged.
+
+A private API staging revision can supply review/draft.json with exactly
+id, expected (positive edition number), title, markdown and image_sha256
+(null or SHA256 of review/cover.webp). At most 64 distinct proposals are
+held under /opt/dawn-dev/review. Treat those files as untrusted. No rendering,
+publication, credentials or publisher access. A reviewer still needs to
+validate media and match the expected edition before import.
