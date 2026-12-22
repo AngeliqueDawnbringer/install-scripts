@@ -35,6 +35,37 @@ class EditorialTest(unittest.TestCase):
             self.row['data']['body']=hidden.format('Hidden '+self.text)+'<p>'+self.text+'</p>'
             self.assertEqual(propose(self.row)['proposal'],{'summary':self.text},hidden)
 
+    def test_existing_summary_image_review_and_privacy(self):
+        self.row['data'].update(summary='Preserve me',body=(
+            '<img src="https://invalid.example/private" alt="sensitive" width="100" height="100">'
+            '<amp-img src="/images/photo.png" height="0"></amp-img>'
+            '<img src="/static/archive.jpg" alt="" width="50" height="80">'
+            '<amp-img src="/media/photo/v3.webp"></amp-img>'
+            '<img src="data:image/webp;base64,QQ==" width="1" height="1" alt="">'))
+        old=copy.deepcopy(self.row)
+        suggestion=propose(self.row)
+        self.assertEqual(self.row,old)
+        self.assertEqual(suggestion['proposal'],{})
+        self.assertEqual(suggestion['notes'],[
+            'Check the image source or replace it with versioned media (image 1)',
+            'Check the image dimensions (image 2)',
+            'Review missing alternative text (image 2)'])
+        for text in ['private','sensitive','QQ==','invalid.example']:
+            self.assertNotIn(text,str(suggestion))
+
+    def test_many_images_are_bounded_and_do_not_join_sentences(self):
+        self.row['data']['body']='<p>This is an incomplete sentence with a missing <img> statement here.</p>'+'<img>'*10+'<p>'+self.text+'</p>'
+        item=propose(self.row)
+        self.assertEqual(item['proposal'],{'summary':self.text})
+        self.assertEqual(len(item['notes']),2)
+        self.assertTrue(all('1, 2, 3, 4 and 7 more' in note for note in item['notes']))
+
+    def test_media_review_does_not_guess_at_the_database(self):
+        for src in ['/media/logo/v0.webp','/static/%2e%2e/file.png','//elsewhere/image.png','']:
+            with self.subTest(src=src):
+                self.row['data'].update(summary='Existing',body='<img width="200" height="100" alt="" src="'+src+'">')
+                self.assertIn('image source',propose(self.row)['notes'][0])
+
     def test_truthy_flags_are_not_live(self):
         for flag in ['false',1,{},None]:
             self.row['live']=flag

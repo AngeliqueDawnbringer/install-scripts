@@ -17,8 +17,8 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-b2b9a02648c79e5200870035d40ea30b2063a432cfd9d9a05db6f1405f4dd6bb  editor.py
-f9c8190d94801ac13a1596ae7f7d1434b0113122f1405ed1290adad209437d70  drafts.py
+9de3f0a7334bff09c2e5a2fae1bef1a2d91828c35b4796aa8ed0d646c2b48e82  editor.py
+e723e582c9cb6e4019391f1c873a1a51281724a83bbf5a538edad52abfe89ce8  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113
 )
@@ -40,3 +40,9 @@ Use `--private-origin` only with an existing private, access-controlled TLS gate
 Verify certificate validation and a 401 challenge from the authorized private client before signing in. Check that unauthenticated users outside the private boundary cannot reach the reviewer at all. If those controls are unavailable use the SSH procedure. This is a temporary editorial interface. Scheduling, persistent reviewer identity and worker approvals are separate work.
 
 If publication is unconfirmed, follow the history link. It opens the edition from before the submission, including when a Dot proposal has become stale. Check the current edition and the next edition before taking any action. Never resubmit an uncertain write.
+
+## Illustration review
+
+The draft assistant checks image tags even when the article already has a summary. Each note identifies the image by its position in the source, counting img and amp-img from one. It lists up to four examples of each issue and a count for the rest. Review unsupported sources, missing dimensions and omitted alt attributes against the original article. A decorative image can intentionally have empty alternative text. Versioned publisher media can supply its own dimensions and fallback description.
+
+These notes are hints for human review. The assistant makes no requests for images and cannot establish that the referenced bytes exist, that a caption is correct or that an illustration needs replacement. The editor still requires a separate explicit approval for a summary change or rollback. The suggestions cannot grant approval or change media.

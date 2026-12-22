@@ -27,6 +27,7 @@ class Paragraphs(HTMLParser):
             self.parts=None
             if not void:self.excluded.append(tag)
             return
+        if tag in ('img','amp-img'):self.parts=None
         if tag=='p': self.parts=[]
         if tag=='br' and self.parts is not None:self.parts.append(' ')
 
@@ -41,6 +42,41 @@ class Paragraphs(HTMLParser):
             text=' '.join(''.join(self.parts).split())
             if text:self.lines.append(text)
             self.parts=None
+
+class Illustrations(HTMLParser):
+    """Report source positions only. Never fetch, decode or echo image payloads."""
+    def __init__(self):
+        super().__init__()
+        self.count=0
+        self.findings={}
+        self.examples={}
+
+    def flag(self,reason):
+        self.findings[reason]=self.findings.get(reason,0)+1
+        sample=self.examples.setdefault(reason,[])
+        if len(sample)<4:sample.append(str(self.count))
+
+    def handle_starttag(self,tag,attrs):
+        if tag not in ('img','amp-img'):return
+        self.count+=1
+        fields=dict(attrs)
+        src=fields.get('src') or ''
+        # Versioned media gets dimensions and fallback alt text from the media store.
+        if re.fullmatch(r'/media/[a-z0-9-]{1,80}/v[1-9][0-9]{0,8}[.]webp',src):return
+        local=re.fullmatch(r'/(?:images|static)/[a-zA-Z0-9_+./% -]+[.](?:png|webp|jpe?g|gif)',src,re.I)
+        inline=re.fullmatch(r'data:image/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+=*',src)
+        if not (local or inline) or re.search(r'[.][.]|%2e|%5c|%[01][0-9a-f]|%7f',src,re.I):
+            self.flag('Check the image source or replace it with versioned media')
+        elif not all(re.fullmatch('[0-9]{1,5}',fields.get(k) or '') and 1<=int(fields[k])<=16000
+                     for k in ('width','height')):
+            self.flag('Check the image dimensions')
+        if 'alt' not in fields:self.flag('Review missing alternative text')
+
+    def notes(self):
+        for reason,count in self.findings.items():
+            first=', '.join(self.examples[reason])
+            more=' and '+str(count-4)+' more' if count>4 else ''
+            yield reason+' (image '+first+more+')'
 
 def propose(row):
     article_id=row['id']
@@ -65,6 +101,10 @@ def propose(row):
         if 'summary' not in changes:notes.append('Write a short summary manually')
     if data.get('layout')=='legacy':notes.append('Preview legacy formatting before switching layouts')
     if '(image unavailable)' in data['body']:notes.append('Recover or replace missing illustration')
+    pictures=Illustrations()
+    pictures.feed(data['body'])
+    pictures.close()
+    notes.extend(pictures.notes())
     return {'id':article_id,'expected':version,'source_sha256':hashlib.sha256(canonical).hexdigest(),
             'state':'needs-review','proposal':changes,'notes':notes}
 

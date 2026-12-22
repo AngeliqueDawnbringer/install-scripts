@@ -50,6 +50,16 @@ class Review(unittest.TestCase):
         self.assertNotIn('<script>',page)
         return page
 
+    def test_illustration_notes_are_read_only(self):
+        self.current['data'].update(summary='Already written',body='<img src="/images/intro.png">')
+        page=self.req()
+        self.assertIn('Check the image dimensions (image 1)',page)
+        self.assertIn('Review missing alternative text (image 1)',page)
+        self.assertIn('Already written',page)
+        self.assertNotIn('Approve and publish',page)
+        self.assertEqual(self.reads,['articles/1113'])
+        self.assertFalse(self.writes)
+
     def test_dot_read_only(self):
         proposal=dict(id=1113,title=row()['data']['title'],summary='New summary',rationale='Useful',cover='<script>',alt='A cloud')
         self.app.dot=ed.dot_proposal(json.dumps(proposal).encode(),1113)
