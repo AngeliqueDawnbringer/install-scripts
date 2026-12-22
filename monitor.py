@@ -151,11 +151,47 @@ def timer_state(name,expected):
     return 'REVIEW '+active+' / '+enabled
 
 
+# Upper bound for this sprint only. Earlier host deadlines still take precedence.
+SPRINT_END=1798250217
+PATCH_SHA='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
+
+def patch_version(path=Path('/opt/dawn-patch/patch.py')):
+    import hashlib
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>131072:
+            return 'UNKNOWN installer'
+        digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return 'UNKNOWN installer'
+    return digest[:12]+(' matches reviewed patch.py' if digest==PATCH_SHA else ' REVIEW different patch.py')
+
+def patch_execution(role,now=None):
+    """Use completed systemd executions from this boot, including no-change runs."""
+    name='dawn-patch@'+role+'.service'
+    raw=command('systemctl','show',name,'-p',
+                'LoadState,ActiveState,Result,ExecMainStatus,ExecMainExitTimestampMonotonic')
+    state=dict(line.split('=',1) for line in raw.splitlines() if '=' in line)
+    if state.get('LoadState')!='loaded':return 'UNKNOWN unit unavailable'
+    active=state.get('ActiveState')
+    if active=='activating':return 'running, awaiting result'
+    if active=='failed' or state.get('Result') not in ('success',None,'') or state.get('ExecMainStatus') not in ('0',None,''):
+        return 'FAILED inspect '+name
+    stamp=state.get('ExecMainExitTimestampMonotonic','')
+    if (active!='inactive' or state.get('Result')!='success' or state.get('ExecMainStatus')!='0'
+            or not re.fullmatch('[0-9]{1,20}',stamp) or int(stamp)==0):
+        return 'UNKNOWN no confirmed completion this boot'
+    now=time.monotonic() if now is None else now
+    completed=int(stamp)/1000000
+    if completed>now:return 'UNKNOWN clock mismatch'
+    return 'successful check · '+freshness(completed,30,now)
+
 def handover(roles,deadline,now=None):
     now=time.time() if now is None else now
     # The poller removes its deadline on shutdown. Check systemd independently.
     valid=deadline.isascii() and deadline.isdecimal() and len(deadline)<12
-    active=valid and int(deadline)>now
+    active=valid and min(int(deadline),SPRINT_END)>now
+    if valid and int(deadline)>SPRINT_END:
+        print('REVIEW recorded deadline exceeds 26 December 2026 02:56:57 Stockholm time')
     if not valid:print('Development deadline absent or invalid. Confirm shutdown independently.')
     for role in sorted(roles):
         timer='dawn-dev@'+role+'.timer'
@@ -178,8 +214,10 @@ def readiness(server,worker):
     print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
     retention()
+    if server or worker:print("Application patcher",patch_version())
     for role,found in [('server',server),('worker',worker)]:
         if not found:continue
+        print(role,'daily image check',patch_execution(role))
         for suffix in ('timer','service'):unit_status('dawn-patch@'+role+'.'+suffix)
     for group in PATCH_SCOPES:
         if (worker if group=='worker' else server):print(group,'patch rollback inventory',rollback_images(group))
@@ -238,7 +276,7 @@ def report(full=True):
     print(dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
     end=read('/opt/dawn-dev/until')
     if end.isdecimal() and len(end)<12:
-        left=int(end)-time.time()
+        left=min(int(end),SPRINT_END)-time.time()
         print('Development window', 'expired' if left<=0 else '%.1f hours remaining'%(left/3600))
     else: print('No readable development deadline')
     detected=set()

@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '712aeb1c68bd7f43f74529bd4293f5a76a60267fc42c3ba86121d39919c8d4fc  monitor.py' | sha256sum -c -
+  echo 'cffc5525ab252ad32686bbfd35076333edcb17d15bf0c446feaac164fa5a3fb9  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -244,6 +244,12 @@ Run the read-only monitor on the Debian server and worker again after the first 
 
 The independent server and worker patch timers should each remain active and enabled on their respective host. Check the latest service result, image inventory and health separately. A timer can run even after a failed patch. No command in this check extends the development window.
 
+### Evidence of daily application patching
+
+Run the read-only monitor separately on the Debian server and the worker. Compare the installed patcher fingerprint with the reviewed release. A mismatch merits inspection before any installer change. The monitor reads the most recent systemd service result and reports the time since completion on this boot. A successful check may find no new image. A running timer alone cannot establish that the last build passed. Investigate FAILED immediately and STALE after 30 hours. UNKNOWN includes reboots or missing unit properties. Check the journal for the matching service locally and inspect rollback inventory before attempting recovery.
+
+The monitor flags a development deadline later than 26 December 2026 at 02:56:57 Stockholm time and respects earlier recorded cutoffs. It never writes the deadline. At handover confirm stopped development timers, removal of the worker override, and separate active patch timers. Record any unknown backup, isolated restore, certificate, image retention, health or disk evidence as an open item.
+
 ### Private review rehearsal for article 1108
 
 Use the Debian staging host and a reviewer account. The commands below use the tested files in a checkout of this installer revision. Check the website has a current article 1108 and its matching proposal in the private dot-review branch. Start with the one-session SSH tunnel. The public website and its network configuration stay untouched.
@@ -265,7 +271,9 @@ For publish.dawnbringer.net use --private-origin before --dot only behind an exi
 
 ### Checking a promoted release independently
 
-From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `verify_release.py`. Use `python3 verify_release.py --api-source b665ba805e7043fa3e28` for the December 22 transport map build. For later builds substitute the expected source fingerprint derived from the tested basic.py, broker.py, observe.py and pgstore.py files. Never copy the expected value from the running endpoint.
+From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `verify_release.py`. Use `python3 verify_release.py --saved-details --api-source 78bd32b27027e40f9250` for the December 22 transport map build. For later builds substitute the expected source fingerprint derived from the tested basic.py, broker.py, observe.py and pgstore.py files. Never copy the expected value from the running endpoint.
+
+With `--saved-details`, the checker also visits the five fixed saved-record pages and checks their data sources and live links without following those links.
 
 The check downloads the staging HTML and archive JSON, verifies archive ranges, navigation and numeric IDs, then checks the API source, worker counts and saved map projections. It rejects redirects and never follows lookup links or submits jobs. An expired transport cache is valid. An offline worker, missing projection or revision mismatch needs investigation. Omit --api-source for website-only checks. Use a browser separately to confirm AMP rendering and actual interactions.
 

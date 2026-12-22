@@ -165,3 +165,39 @@ class PatchInventory(unittest.TestCase):
         run.side_effect=None
         run.return_value=''
         self.assertIn('UNKNOWN',m.timer_state('dawn-dev@worker.timer',False))
+
+    @patch('monitor.command')
+    def test_patch_execution(self,run):
+        def check(state='inactive',result='success',status='0',stamp='3600000000'):
+            run.return_value=(f'LoadState=loaded\nActiveState={state}\nResult={result}\n'
+                              f'ExecMainStatus={status}\nExecMainExitTimestampMonotonic={stamp}')
+            return m.patch_execution('server',now=7200)
+        self.assertIn('recent 1.0 h ago',check())
+        self.assertIn('FAILED',check('failed','exit-code','1'))
+        self.assertIn('FAILED',check(result='timeout'))
+        self.assertIn('FAILED',check(status='1'))
+        self.assertIn('running',check('activating'))
+        for value in ('0','','na','7300000000','-100'):
+            self.assertIn('UNKNOWN',check(stamp=value))
+        check()
+        self.assertIn('STALE',m.patch_execution('worker',now=32*3600))
+        self.assertEqual(run.call_args.args[:3],('systemctl','show','dawn-patch@worker.service'))
+        run.return_value=''
+        self.assertIn('UNKNOWN',m.patch_execution('worker'))
+
+    def test_patcher_fingerprint(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'patch.py'
+            self.assertIn('UNKNOWN',m.patch_version(p))
+            p.write_bytes(Path('patch.py').read_bytes())
+            self.assertIn('matches',m.patch_version(p))
+            p.write_text('fixture')
+            self.assertIn('REVIEW',m.patch_version(p))
+            self.assertNotIn('fixture',m.patch_version(p))
+
+    @patch('monitor.command',return_value='LoadState=loaded\nActiveState=active\nUnitFileState=enabled')
+    def test_extended_deadline_warning(self,run):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            m.handover({'api'},'1798250218',1798250217)
+        self.assertIn('REVIEW',out.getvalue())
+        self.assertIn('expected stopped',out.getvalue())

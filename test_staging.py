@@ -364,3 +364,19 @@ class PublicReadiness(unittest.TestCase):
             v.verify(read)
             for key,broken in [('pages',[]),('toggle','/blog/'),('range','1–50 of 131'),('previous','/blog/')]:
                 with patch.dict(item,{key:broken}),self.assertRaises(ValueError):v.verify(read)
+
+    def test_saved_records_are_passive(self):
+        import verify_release as v
+        root='/tools/services/?domain=dawnbringer.net'
+        labels=['routes','mailPolicy.spf','mailPolicy.dmarc','transport.mta_sts','transport.tls_rpt']
+        pages={root:''.join(f'<a href="{root}&amp;saved={k}">Detail</a>' for k in v.CHECKS)}
+        for k,section in zip(v.CHECKS,labels):
+            pages[root+'&saved='+k]=('<amp-list src="'+v.API+v.MAP.replace('&','&amp;')+'">'
+                +'{{#'+section+'}}{{summary}}{{/'+section+'}}</amp-list>'
+                +'<a href="/tools/?domain=dawnbringer.net&amp;record='+k+'">Live</a>')
+        v.verify_saved(pages.__getitem__)
+        path=root+'&saved=tls_rpt'
+        for broken in [pages[path]+'<amp-list src="lookup"></amp-list>',pages[path].replace('tls_rpt','spf'),
+                       pages[path].replace('transport.tls_rpt','transport.mta_sts')]:
+            with patch.dict(pages,{path:broken}),self.assertRaises(ValueError):
+                v.verify_saved(pages.__getitem__)

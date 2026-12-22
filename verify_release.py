@@ -26,10 +26,12 @@ class Lists(HTMLParser):
     def __init__(self,body):
         super().__init__()
         self.sources=[]
+        self.links=[]
         self.feed(body)
         self.close()
 
     def handle_starttag(self,tag,attrs):
+        if tag=='a':self.links.append(dict(attrs).get('href',''))
         if tag=='amp-list':self.sources.append(dict(attrs).get('src',''))
 
 def verify_tools(fetch):
@@ -43,6 +45,20 @@ def verify_tools(fetch):
     page=fetch('/tools/services/?domain=dawnbringer.net')
     if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
         raise ValueError('Expected one saved Service Map read')
+
+def verify_saved(fetch=get):
+    # Fixed staging paths only. Never follow page-supplied links or call live checks.
+    root='/tools/services/?domain=dawnbringer.net'
+    links=Lists(fetch(root)).links
+    for key,projection in zip(CHECKS,('routes','mailPolicy.spf','mailPolicy.dmarc','transport.mta_sts','transport.tls_rpt')):
+        path=root+'&saved='+key
+        if path not in links:raise ValueError('Missing saved link for '+key)
+        html=fetch(path)
+        view=Lists(html)
+        if (view.sources!=[API+MAP] or '{{#'+projection+'}}' not in html or
+                '/tools/?domain=dawnbringer.net&record='+key not in view.links):
+            raise ValueError('Unexpected saved record view for '+key)
+    print('Verified five saved detail pages without requesting fresh checks.')
 
 def verify_api(expected,fetch=get):
     if not re.fullmatch('[a-f0-9]{20}',expected):raise ValueError('Invalid API fingerprint')
@@ -98,6 +114,8 @@ def verify(fetch=get):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
+    parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
     args=parser.parse_args()
     verify()
+    if args.saved_details:verify_saved()
     if args.api_source:verify_api(args.api_source)
