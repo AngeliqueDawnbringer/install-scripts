@@ -17,6 +17,7 @@ if sys.argv[1]=='observer':
     time.sleep(600)
     sys.exit(0)
 class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args):pass  # Unix peers have no TCP address
     def do_GET(self):
         assert sys.argv[1]=='public'
         data={'/health':b'{"status":"ok"}','/v1/basic/amp/status':b'{"items":[{"online":1}]}'}
