@@ -645,7 +645,8 @@ def agent_status():
 
 SERVICE_MAP_API_REV='c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84'
 SERVICE_MAP_DOMAIN='dawnbringer.net'
-SERVICE_MAP_FEATURES='addresses,nameservers,tlsa'
+SERVICE_MAP_FEATURES='addresses,dnssec,nameservers,rdap,tlsa'
+SERVICE_MAP_FIELDS=('addresses','nameservers','tlsa','registrar','expires','dnssec')
 
 def enable_service_map():
     """Extend the existing Dawnbringer approval and publish its passive DNS facts."""
@@ -671,13 +672,14 @@ def enable_service_map():
         observer=[*dc,'exec','-T','observer','python3','-I','observe.py']
         run(*observer,'extend',SERVICE_MAP_DOMAIN,SERVICE_MAP_FEATURES)
         observed=json.loads(read(*observer,'run',SERVICE_MAP_DOMAIN).splitlines()[-1])
-        require(all(isinstance(observed.get(key),str) and observed[key] for key in SERVICE_MAP_FEATURES.split(',')),
+        require(all(isinstance(observed.get(key),str) and observed[key] for key in SERVICE_MAP_FIELDS),
                 'Passive observation did not return every approved field')
         proof=json.loads(read('curl','-qfsS','--max-time','15',
             'https://api.dawnbringer.net/v1/basic/amp/reports/'+SERVICE_MAP_DOMAIN+'?proof='+str(time.time_ns())))
         item=proof.get('items',[{}])[0]
         published={field.get('label'):field.get('latest') for field in item.get('fields',[])}
-        require(all(published.get(label) for label in ('Web addresses','Nameservers','TLSA')),
+        require(all(published.get(label) for label in
+                    ('Web addresses','Nameservers','TLSA','Registrar','Expiry','DNSSEC')),
                 'Public report did not expose every approved field')
     print('Service Map observations verified for',SERVICE_MAP_DOMAIN,'. Timer deadlines unchanged.')
 
