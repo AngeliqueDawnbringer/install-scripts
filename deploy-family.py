@@ -148,19 +148,39 @@ def renewal_status():
         print('Could not inspect certbot.timer:',e,flush=True)
     print('WARNING: Verify that your existing renewal job covers both certificates and reloads nginx.',flush=True)
 
-def deploy(n,port,data,custom):
+def backup_jeanie(dest):
+    check(dest==ETC/'sites-available'/'jeanie.dawnbringer.net' and dest.is_file()
+          and not dest.is_symlink() and dest.stat().st_nlink==1,'Unexpected Jeanie site path')
+    raw=dest.read_text()
+    clean=re.sub(r'#[^\n]*','',raw)
+    names=re.findall(r'(?:^|[;{}])\s*server_name\s+([^;]+);',clean,re.M)
+    blocks=re.findall(r'\bserver\s*\{',clean)
+    check(blocks and len(blocks)==len(names) and all(
+        v.strip().strip('"\x27').lower()=='jeanie.dawnbringer.net' for v in names)
+        and not re.search(r'\b(default_server|upstream|map|geo|log_format|limit_req_zone|limit_conn_zone)\b',clean),
+        'Existing configuration is shared or ambiguous. Left unchanged.')
+    folder=Path(tempfile.mkdtemp(prefix='dawn-jeanie-',dir='/var/backups'))
+    copy=folder/dest.name
+    shutil.copy2(dest,copy)
+    check(copy.read_bytes()==dest.read_bytes(),'Backup verification failed')
+    print('Jeanie nginx backup:',copy,flush=True)
+
+def deploy(n,port,data,custom,replace=False):
     host=n+'.dawnbringer.net'
     conf=run('nginx','-T').decode()
     dest,link=layout(conf,host)
     print(host,'using',link,flush=True)
+    takeover=replace and n=='jeanie' and dest==ETC/'sites-available'/host
     if os.path.lexists(dest):
-        check(not dest.is_symlink() and dest.is_file() and dest.read_text().startswith(TAG),
+        check(not dest.is_symlink() and dest.is_file() and (takeover or dest.read_text().startswith(TAG)),
               'Review existing file '+str(dest))
     if dest!=link and os.path.lexists(link):
         check(link.is_symlink() and link.resolve()==dest and dest.exists(),'Review existing link '+str(link))
     for section in re.split(r'(?m)^# configuration file ',conf):
         if any(host in names.split() for names in re.findall(r'(?m)^\s*server_name\s+([^;]+);',section)):
-            check(section.startswith(str(link)+':\n'+TAG),'Existing nginx host in '+section.splitlines()[0])
+            check(section.startswith(str(link)+':\n') and (takeover or section.startswith(str(link)+':\n'+TAG)),
+                  'Existing nginx host in '+section.splitlines()[0])
+    if takeover and dest.exists(): backup_jeanie(dest)
     root=Path('/opt')/host
     check(not root.is_symlink(),'Unexpected site symlink')
     existing=run('docker','ps','-aq','--filter','label=com.docker.compose.project=dawnbringer-'+n).strip()
@@ -219,6 +239,7 @@ def deploy(n,port,data,custom):
 def main():
     parser=argparse.ArgumentParser(description='Install family placeholders on Debian with nginx and Certbot.')
     parser.add_argument('--cert-dir',type=Path)
+    parser.add_argument('--replace-jeanie',action='store_true',help='Only deploy Jeanie and back up and replace her dedicated nginx site')
     opt=parser.parse_args()
     if opt.cert_dir: check(re.fullmatch('/[a-zA-Z0-9_./-]+',str(opt.cert_dir)),'Invalid certificate path')
     check(os.geteuid()==0,'Run with sudo')
@@ -238,8 +259,9 @@ def main():
     failed=[]
     results=[]
     for n,port in [('jeanie',18181),('tino',18182)]:
+        if opt.replace_jeanie and n!='jeanie': continue
         try:
-            deploy(n,port,data[n],opt.cert_dir)
+            deploy(n,port,data[n],opt.cert_dir,opt.replace_jeanie)
             results.append(n+': origin and public HTTPS verified')
         except Exception as e:
             print(n,'FAILED:',e,file=sys.stderr,flush=True)
