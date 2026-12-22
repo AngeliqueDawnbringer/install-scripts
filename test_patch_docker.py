@@ -274,10 +274,10 @@ def source_release(k,root,base):
         archive=root/'source.tar'
         with tarfile.open(archive,'w') as f:
             for name in ('app','views','public'):f.add(context/name,arcname=name)
-        agent['source_archive'](archive,tag)
-        with archive.open('rb') as f:
-            subprocess.run(['docker','build','--builder','default','--pull=false','--network=none','-f',
-                            'Dockerfile.dawn-source','-t',candidate,'-'],stdin=f,check=True)
+        packed=agent['source_archive'](archive,tag)
+        with open(packed,'rb') as f:
+            subprocess.run(['docker','build','--builder','default','--pull=false','--network=none',
+                            '-t',candidate,'-'],stdin=f,check=True)
         check="test -f /srv/web/views/new.php && test ! -e /srv/web/views/removed.php && php -l /srv/web/public/index.php"
     else:
         previous=base
