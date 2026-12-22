@@ -17,7 +17,7 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-9de3f0a7334bff09c2e5a2fae1bef1a2d91828c35b4796aa8ed0d646c2b48e82  editor.py
+ac7db56050a640fcb0063c3ff95569c96491bfdc547659680722f8c8e39135c1  editor.py
 e723e582c9cb6e4019391f1c873a1a51281724a83bbf5a538edad52abfe89ce8  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113
@@ -30,7 +30,7 @@ The launcher builds a disposable review container and checks for one staging pub
 2. Run `curl -qs -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18765/` on the workstation. Expect 401. Stop if it differs.
 3. Open http://127.0.0.1:18765/ in a private browser window. Use editor and the password shown only in the first terminal. Confirm the article ID, current edition, original source and any proposed summary. A suggestion stays local until reviewed.
 4. Preview the changes. Only the explicit approval button submits a write to the private publisher. A source change invalidates the approval. After a single approved write the reviewer reads back the current edition and compares the article, cover version and contents with the preview. If verification fails the write may already have succeeded. Check history and do not resubmit the same approval.
-5. Open Edition history for up to five summaries per page with cover versions and dates. Unavailable editions cannot be selected. For rollback, select the earlier edition, preview every difference and explicitly approve a new edition. Withdrawn editions and conflicting cover revisions are blocked. Avoid concurrent media replacements. The publisher checks the article version atomically, while the separate media check runs immediately before submission.
+5. Open Edition history for up to five summaries per page with cover versions and dates. The history page lists which parts of each earlier edition differ from the current one. It compares with the current edition even on older pages. A cover difference needs separate review because an article rollback cannot restore previous image bytes. Unavailable editions cannot be selected. For rollback, select the earlier edition, preview every difference and explicitly approve a new edition. Withdrawn editions and conflicting cover revisions are blocked. Avoid concurrent media replacements. The publisher checks the article version atomically, while the separate media check runs immediately before submission.
 6. Follow “Check published edition” to verify the approved text and edition number against staging. This link opens the exact edition without reapplying a Dot suggestion. A suggestion pinned to an earlier edition will still be refused at the original session URL. Close the private browser and tunnel. Press Enter in the first terminal to stop the disposable container. Authentication expires within an hour. Verify the printed container ID is absent with `sudo docker ps -a --filter id=CONTAINER_ID`. If the terminal was killed abruptly, inspect and stop only that session by its ID.
 
 ## Restricted hostname

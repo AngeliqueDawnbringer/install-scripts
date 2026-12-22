@@ -159,6 +159,47 @@ class Review(unittest.TestCase):
         self.req(query='history=2',code=404)
         self.assertFalse(self.writes)
 
+    def test_history_summarises_rollback_without_disclosing_fields(self):
+        old=row(1)
+        old['data'].update(body='Never show old source in the index',cover_version=1,
+                           toc=[],published='2025-01-01',author='Private name',
+                           topics='Private topic',**{'<script>key</script>':'Private value'})
+        with patch.object(self.app,'backend',side_effect=[row(),old]) as backend:
+            page=self.req(query='history=1')
+            self.assertEqual(backend.call_count,2)
+            self.assertTrue(all(len(c.args)==1 for c in backend.call_args_list))
+        self.assertIn('Different from edition 2',page)
+        self.assertIn('summary, article text, cover, publication date, author, category and topics, other metadata',page)
+        self.assertIn('does not restore image bytes',page)
+        for marker in ('layout and navigation','Private name','Private topic','Private value',
+                       'Never show old source','key</script>','<form','name="proof"'):
+            self.assertNotIn(marker,page)
+        self.assertFalse(self.writes)
+
+    def test_edition_number_must_be_a_positive_integer(self):
+        for version in (True,0,-1,'2',1.0,1000000000):
+            self.current['version']=version
+            self.req(query='history=1',code=409)
+        self.assertFalse(self.writes)
+
+    def test_equal_rollback_and_toc_changes(self):
+        old=row(1)
+        old['data'].update(summary='',toc=[])
+        def read(path):
+            return copy.deepcopy(old) if '?' in path else row()
+        with patch.object(self.app,'backend',side_effect=read):
+            self.assertIn('Same content as edition 2',self.req(query='history=1'))
+            old_page=self.req(query='version=1')
+            self.assertIn('Same content as edition 2',old_page)
+            self.req(form(old_page,'preview'),query='version=1',code=422)
+            old['data']['toc']=[['intro','Introduction']]
+            self.assertIn('layout and navigation',self.req(query='history=1'))
+            review=self.req(query='version=1')
+            preview=self.req(form(review,'preview'),query='version=1')
+            self.assertIn('Introduction',preview)
+            self.assertIn('Restore edition 1',preview)
+        self.assertFalse(self.writes)
+
     def test_history_limits_reads_and_hides_withdrawn_editions(self):
         def read(path):
             version=int(path.split('=')[1]) if '?' in path else 7
@@ -201,6 +242,9 @@ class Review(unittest.TestCase):
         draft='First\r\n</textarea><script>'
         preview=self.req(form(page,'preview',draft))
         self.assertIn('&lt;/textarea&gt;',preview)
+        self.assertIn('aria-label="Current · Summary"><em>Empty</em>',preview)
+        self.assertIn('aria-label="Proposed · Summary">First',preview)
+        self.assertEqual(preview.count('class="comparison"'),1)
         self.req(form(preview,'approve','Substitution'),code=403)
         self.assertFalse(self.writes)
         approval=form(preview,'approve',draft)
@@ -331,6 +375,7 @@ HTTPServer(('127.0.0.1',8080),Backend).serve_forever()
             history=subprocess.check_output(['curl','-qfs','--max-time','4','--unix-socket',str(sock),
                 '-u','editor:'+password,ed.LOCAL+'/?history=1'],text=True)
             assert 'Review for rollback 1' in history and 'Earlier text' in history
+            assert 'Different from edition 2</b> · summary' in history
             assert 'a'*64 not in history and '<script>' not in history and '<form' not in history
             print('Isolated review, history, authorization and fixture publisher passed')
         finally:ed.docker('stop','-t','5',cid)

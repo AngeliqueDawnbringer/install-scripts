@@ -57,6 +57,10 @@ main{margin:2rem auto;width:min(92%,58rem)}section{overflow-wrap:anywhere;backgr
 a,small{color:#00656b;font-weight:650}h1,h2{line-height:1.16;overflow-wrap:anywhere;letter-spacing:-.03em}
 h2{font-size:1.25rem}textarea,pre{font:inherit;width:100%;padding:1rem;background:#edf5fa;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #b5cbd9;border-radius:8px}
 pre{max-height:24rem;overflow:auto}button{background:#076972;color:white;font:inherit;font-weight:bold;border:0;border-radius:10px;padding:.8rem 1rem;cursor:pointer}nav{display:flex;flex-wrap:wrap;gap:1rem}
+.comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}
+.comparison pre{margin:.4rem 0 0}.comparison div+div pre{background:#e2f8f2;border-color:#76b9ac}
+.comparison h4{margin:0}.comparison pre:focus-visible{outline:3px solid #00656b}
+@media(max-width:680px){.comparison{grid-template-columns:minmax(0,1fr)}}
 </style><header><b>Dawnbringer</b> &nbsp; / &nbsp; Private editorial review</header><main>'''+content+'</main></html>'
 
 def fields(text):
@@ -106,6 +110,35 @@ def fetch_dot(article):
         print('Private proposal',revision,'article',article)
         return base64.b64encode(data).decode('ascii')
 
+def changed_fields(before,after):
+    """Treat the publisher's encoded TOC and its decoded equivalent alike."""
+    def value(data,key):
+        item=data.get(key)
+        if key=='toc' and isinstance(item,str):
+            try:return json.loads(item)
+            except ValueError:pass
+        return item
+    return [key for key in sorted(set(before)|set(after)) if value(before,key)!=value(after,key)]
+
+def rollback_impact(current,edition):
+    """A read-only summary. No raw fields or author-supplied field names."""
+    fields=set(changed_fields(current['data'],edition['data']))
+    version=current['version']
+    if not fields:return f'<p>Same content as edition {version}.</p>'
+    labels=[]
+    for group,keys in [('title',{'title','short_title'}),('summary',{'summary'}),
+                       ('article text',{'body'}),('cover',{'cover','cover_version'}),
+                       ('layout and navigation',{'layout','sidebar','toc'}),
+                       ('publication date',{'published'}),('author',{'author'}),
+                       ('category and topics',{'category','topics'})]:
+        if fields & keys:labels.append(group)
+        fields-=keys
+    if fields:labels.append('other metadata')
+    hint=''
+    if 'cover' in labels:
+        hint='<p>Check the cover separately. Restoring article text does not restore image bytes.</p>'
+    return f'<p><b>Different from edition {version}</b> · {", ".join(labels)}</p>'+hint
+
 class Portal:
     def __init__(self,article,password_hash,until,origin=LOCAL,backend=call):
         if not (10<article<10**9 and origin in (LOCAL,PRIVATE) and re.fullmatch('[0-9a-f]{64}',password_hash)):
@@ -125,7 +158,8 @@ class Portal:
 
     def get(self,version):
         row=self.backend(self.path+('?version='+str(version) if version else ''))
-        need(row['id']==self.article and (not version or version==row['version']) and row['live'] is True,
+        need(type(row['version']) is int and 0<row['version']<=999999999 and
+             row['id']==self.article and (not version or version==row['version']) and row['live'] is True,
              '409 Conflict','Withdrawn or unexpected edition. No changes allowed.')
         return row
 
@@ -150,10 +184,11 @@ class Portal:
             data=entry['data']
             action='Review current edition' if number==version else 'Review for rollback'
             summary=data.get('summary') or 'No summary saved'
+            impact='' if number==version else rollback_impact(current,entry)
             sections.append(f'<section><small>EDITION {number} · {e(entry["changed"])}</small>'
                 f'<h2>{e(data["title"])}</h2><p>{e(summary[:280])}{"…" if len(summary)>280 else ""}</p>'
                 f'<p>Cover {e(data["cover"])} · version {e(str(data["cover_version"]))}</p>'
-                f'<a href="/?version={number}">{action} {number} →</a></section>')
+                f'{impact}<a href="/?version={number}">{action} {number} →</a></section>')
         return (f'<small>ARTICLE {self.article} · CURRENT EDITION {version}</small><h1>Edition history</h1>'
                 '<p>Choose an edition to review its contents. Restoring an earlier edition requires a separate preview and approval.</p>'
                 +nav+''.join(sections))
@@ -227,7 +262,7 @@ class Portal:
                     panel+=f'<h3>Cover idea</h3><p>{e(doc["cover"])}</p><p>Suggested alt text · {e(doc["alt"])}</p>'
                 panel+=f'<small>Publisher media {e(key)} · edition {media["version"]}. Only the summary can be approved here.</small></section>'
             return head+nav+panel+f'''<section><small>EDITION {cursor} · {e(edition['changed'])}</small>
-<h2>{label}</h2><p>{notes}</p>
+<h2>{label}</h2>{rollback_impact(current,edition) if restoring else ''}<p>{notes}</p>
 <form method="post"><input type="hidden" name="source" value="{source}">
 <input type="hidden" name="proof" value="{self.sign('preview',source)}">
 <label for="summary">{'Historical summary' if restoring else 'Draft summary'}</label>
@@ -246,13 +281,18 @@ class Portal:
         if form['action']=='preview':
             need(hmac.compare_digest(form['proof'],self.sign('preview',source)),'403 Forbidden','Invalid request.')
             differences=[]
-            for key in sorted(set(current['data'])|set(edition['data'])):
+            for key in changed_fields(current['data'],data):
                 before=current['data'].get(key)
-                after=edition['data'].get(key) if restoring else data['summary'] if key=='summary' else before
-                if before!=after:
-                    differences.append(f'<h2>{e(key)}</h2>Current<pre>{e(before)}</pre>Proposed<pre>{e(after)}</pre>')
+                after=data.get(key)
+                field={'toc':'Table of contents','body':'Article text','published':'Publication date',
+                       'cover_version':'Cover version','short_title':'Short title'}.get(key,key.capitalize())
+                panels=[]
+                for name,value in [('Current',before),('Proposed',after)]:
+                    text='<em>Empty</em>' if value in ('',None) else e(value)
+                    panels.append(f'<div><h4>{name}</h4><pre tabindex="0" aria-label="{name} · {e(field)}">{text}</pre></div>')
+                differences.append(f'<h3>{e(field)}</h3><div class="comparison">{"".join(panels)}</div>')
             need(differences,'422 Unprocessable Entity','These editions have identical content.')
-            return head+nav+f'''<section><small>REVIEW BEFORE PUBLISHING</small>{''.join(differences)}
+            return head+nav+f'''<section><small>REVIEW BEFORE PUBLISHING</small><h2>{label}</h2>{''.join(differences)}
 <p>Approval publishes a new edition immediately. Earlier editions remain in history.</p>
 <form method="post"><input type="hidden" name="source" value="{source}">
 <input type="hidden" name="proof" value="{proof}"><textarea hidden name="summary">{e(summary)}</textarea>
