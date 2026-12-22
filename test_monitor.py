@@ -142,6 +142,7 @@ class Evidence(unittest.TestCase):
     @patch('monitor.command')
     def test_retention(self,run):
         lines=['dawn-api-local:'+str(i)*64+' sha256:'+str(i)*64 for i in range(6)]
+        lines+=['dawn-patch-api:previous-alt sha256:'+'d'*64]
         lines+=['dawn-api-local:dev-green sha256:'+'5'*64,'dawn-mail-worker-previous:latest sha256:'+'1'*64,'unrelated:private sha256:'+'a'*64]
         run.return_value='\n'.join(lines)
         output=io.StringIO()
@@ -149,6 +150,7 @@ class Evidence(unittest.TestCase):
         self.assertIn('dev-green '+'5'*12,output.getvalue())
         self.assertIn('6 REVIEW',output.getvalue())
         self.assertIn('dawn-mail-worker-previous:latest',output.getvalue())
+        self.assertIn('dawn-patch-api:previous-alt',output.getvalue())
         self.assertNotIn('private',output.getvalue())
         self.assertEqual(run.call_count,1)
         self.assertEqual(run.call_args.args[:3],('docker','image','ls'))
@@ -288,6 +290,15 @@ class PatchInventory(unittest.TestCase):
                     return old
                 with patch.object(m,'command',side_effect=fake):
                     self.assertIn('IDs match',m.rollback_images(group,root))
+                last.write_text(json.dumps(dict(plan,rollback_slot='previous-alt')))
+                with patch.object(m,'command',side_effect=fake) as cmd:
+                    self.assertIn('IDs match',m.rollback_images(group,root))
+                    self.assertTrue(cmd.call_args.args[-1].endswith(':previous-alt'))
+                last.write_text(json.dumps(dict(plan,rollback_slot='unknown')))
+                with patch.object(m,'command') as cmd:
+                    self.assertEqual('UNKNOWN rollback slot',m.rollback_images(group,root))
+                    cmd.assert_not_called()
+                last.write_text(json.dumps(plan))
                 with patch.object(m,'command',side_effect=['c'*64,old]):
                     self.assertIn('SUPERSEDED',m.rollback_images(group,root))
                 with patch.object(m,'command',side_effect=['c'*64,new]*len(services)+['']):

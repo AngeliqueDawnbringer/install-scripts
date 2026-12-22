@@ -81,7 +81,7 @@ def retention():
             slots.add(line.split()[0].split(':')[1]+' '+line.split('sha256:')[1][:12])
         if re.fullmatch(r'dawn-api-local:[0-9a-f]{40}(?:[0-9a-f]{24})? sha256:[0-9a-f]{64}',line):
             releases.add(line.split()[0])
-        if re.fullmatch(r'dawn-(?:(?:patch-[a-z]+|web-website):previous|mail-worker-previous:latest) sha256:[0-9a-f]{64}',line):
+        if re.fullmatch(r'dawn-(?:patch-[a-z]+:previous(?:-alt)?|web-website:previous|mail-worker-previous:latest) sha256:[0-9a-f]{64}',line):
             rollback.add(line.split()[0])
     print('API revision tags',len(releases),'REVIEW retention' if len(releases)>5 else '')
     print('API development tags',', '.join(sorted(slots)) or 'none seen')
@@ -133,6 +133,9 @@ def rollback_images(group,root=Path('/opt/dawn-patch')):
     try:
         if record.is_symlink() or record.stat().st_size>32768:return 'UNKNOWN patch record'
         plan=json.loads(record.read_text())
+        if not isinstance(plan,dict):return 'UNKNOWN patch record'
+        slot=plan.get('rollback_slot','previous')
+        if slot not in ('previous','previous-alt'):return 'UNKNOWN rollback slot'
         old,new=plan['old'],plan['new']
         for images in (old,new):
             if not isinstance(images,dict) or set(images)!=set(services) or not all(
@@ -155,7 +158,7 @@ def rollback_images(group,root=Path('/opt/dawn-patch')):
         if image!=new[service]:return 'SUPERSEDED or changed deployment for '+service
     for service in changed:
         kind='api' if group=='api' else service
-        tag='dawn-patch-'+kind+':previous'
+        tag='dawn-patch-'+kind+':'+slot
         prior=command('docker','image','inspect','--format','{{.Id}}',tag)
         if prior!=old[service]:return 'REVIEW previous image missing, changed or unreadable for '+service
     return 'Current and previous IDs match journal. Compose digest matches. Health checks still required.'
@@ -188,8 +191,8 @@ def timer_state(name,expected):
 
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
-PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
-DEV_SHA='320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628'
+PATCH_SHA='e30b4903bd496acc835ddcacbb4848b437580cedbb14b224ef884fbcec9bb535'
+DEV_SHA='1aa7289080821ecfd6957beecabb9a4ffbdad2c6de215d212131b5bf5e3669cd'
 
 WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
 ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'

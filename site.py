@@ -542,8 +542,9 @@ WantedBy=timers.target
     print('Development mode expires',time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(until)))
 
 ORIGINAL_DEV='3602a814e91964c8b8102a689554bf95f1686ac597e9b1737ae4f563caa0cc20'
-PATCH_REV='58397f6d39da79854ead032adc2c2c4b1f11e0074fa2935db5b9e8f859481d3c'
-PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
+PATCH_REV='3221bf85b1fbe702b850ed9d7f4c5253adc5d5ee00a23b47488c17d3aef0f277'
+SINGLE_SLOT_PATCH='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
+PATCH_SHA='e30b4903bd496acc835ddcacbb4848b437580cedbb14b224ef884fbcec9bb535'
 PATCH_PATH=Path('/opt/dawn-patch/patch.py')
 
 def refresh_predecessors():
@@ -560,6 +561,7 @@ def refresh_predecessors():
         '1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1',  # FPM #15
         '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff',  # FPM #16
         '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a',  # source-only #23
+        '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',  # server refresh #26
     )
 
 def refresh_server():
@@ -811,7 +813,7 @@ OLD_PATCH='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
 APPROVED_DEV=(ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc')
 
 def verify_installed_patcher(digest):
-    require(digest in (EARLY_PATCH,OLD_PATCH,PATCH_SHA),'Review installed patcher')
+    require(digest in (EARLY_PATCH,OLD_PATCH,SINGLE_SLOT_PATCH,PATCH_SHA),'Review installed patcher')
 
 def switch_fpm():
     """Explicit, pinned staging migration. No database or timer changes."""

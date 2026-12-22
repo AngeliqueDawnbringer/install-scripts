@@ -78,7 +78,7 @@ class Patches(unittest.TestCase):
         self.cfg.touch()
         self.old=dict.fromkeys(p.GROUPS['web'],A)
         self.new=dict.fromkeys(self.old,B)
-        for key,value in dict(ROOT=self.root,dc=Mock(return_value=''),current=Mock(return_value=self.old),health=Mock(),docker=Mock(side_effect=lambda *a: '/' if a[0]=='info' else a[-1] if a[0]=='image' else None),
+        for key,value in dict(ROOT=self.root,dc=Mock(return_value=''),current=Mock(return_value=self.old),health=Mock(),docker=Mock(side_effect=lambda *a: '/' if a[0]=='info' else A if a[0]=='image' else None),
                               build=Mock(return_value=B),apply=Mock()).items():
             pair=patch.object(p,key,value)
             pair.start()
@@ -86,6 +86,72 @@ class Patches(unittest.TestCase):
         disk=patch('shutil.disk_usage',return_value=Mock(total=20*1024**3,free=10*1024**3))
         self.disk=disk.start()
         self.addCleanup(disk.stop)
+
+    def test_failed_next_patch_preserves_prior_rollback(self):
+        for group in ('web','api','worker'):
+            with self.subTest(group=group):
+                self.exercise_previous(group)
+
+    def exercise_previous(self,group):
+        c='sha256:'+'3'*64
+        service_names=p.GROUPS[group]
+        running=dict.fromkeys(service_names,A)
+        tags={}
+        def docker(*args):
+            if args[0]=='tag':tags[args[2]]=args[1]
+            elif args[:2]==('image','inspect'):return tags.get(args[-1],args[-1])
+            elif args[0]=='info':return '/'
+            else:self.fail(args)
+        def apply(scope,config,images,changed):
+            self.assertEqual(scope,group)
+            running.update(images)
+            if c in images.values():raise RuntimeError('candidate failed')
+        p.docker.side_effect=docker
+        p.apply.side_effect=apply
+        p.current.side_effect=lambda *_:running.copy()
+        p.build.return_value=B
+        p.patch(group,self.cfg,True)
+        receipt=self.root/(group+'.last')
+        previous=receipt.read_bytes()
+        p.build.return_value=c
+        with self.assertRaisesRegex(RuntimeError,'candidate failed'):p.patch(group,self.cfg,True)
+        self.assertEqual(receipt.read_bytes(),previous)
+        self.assertEqual(set(running.values()),{B})
+        p.rollback(group,self.cfg)
+        self.assertEqual(set(running.values()),{A})
+
+    def test_alternate_rollback_slot_and_legacy_receipt(self):
+        self.completed()
+        receipt=self.root/'web.last'
+        plan=json.loads(receipt.read_text())
+        plan.pop('rollback_slot',None)
+        receipt.write_text(json.dumps(plan))
+        p.build.return_value='sha256:'+'3'*64
+        p.docker.side_effect=lambda *a:'/' if a[0]=='info' else B
+        p.patch('web',self.cfg,True)
+        self.assertEqual(json.loads(receipt.read_text())['rollback_slot'],'previous-alt')
+        p.docker.side_effect=lambda *a:'/' if a[0]=='info' else B if a[-1].endswith(':previous-alt') else A
+        p.current.return_value=dict.fromkeys(self.old,'sha256:'+'3'*64)
+        p.rollback('web',self.cfg)
+        self.assertEqual(p.apply.call_args.args[2],self.new)
+
+    def test_invalid_prior_slot_cannot_select_an_image_tag(self):
+        self.completed()
+        receipt=self.root/'web.last'
+        plan=json.loads(receipt.read_text())
+        receipt.write_text(json.dumps(dict(plan,rollback_slot='other')))
+        p.build.return_value='sha256:'+'3'*64
+        p.docker.reset_mock()
+        with self.assertRaisesRegex(RuntimeError,'slot'):p.patch('web',self.cfg,True)
+        with self.assertRaisesRegex(RuntimeError,'slot'):p.rollback('web',self.cfg)
+        p.apply.assert_not_called()
+        self.assertFalse(any(c.args[0]=='tag' for c in p.docker.call_args_list))
+
+    def test_wrong_rollback_tag_stops_before_switch(self):
+        p.docker.side_effect=lambda *a:'/' if a[0]=='info' else B
+        with self.assertRaisesRegex(RuntimeError,'tag verification'):p.patch('web',self.cfg,True)
+        p.apply.assert_not_called()
+        self.assertFalse((self.root/'web.pending').exists())
 
     def test_build_only(self):
         p.patch('web',self.cfg,False)
@@ -145,7 +211,7 @@ class Patches(unittest.TestCase):
     def test_newer_release_blocks_recovery(self):
         p.apply.side_effect=RuntimeError('candidate unhealthy')
         p.dc.return_value='active'
-        p.docker.side_effect=lambda *a: '/' if a[0]=='info' else 'sha256:'+'3'*64
+        p.docker.side_effect=lambda *a: '/' if a[0]=='info' else A if a[0]=='image' else 'sha256:'+'3'*64
         with self.assertRaisesRegex(RuntimeError,'another deployment'):p.patch('web',self.cfg,True)
         self.assertEqual(p.apply.call_count,1)
         self.assertTrue((self.root/'web.pending').exists())
@@ -260,7 +326,7 @@ class SwitchRecovery(unittest.TestCase):
         cfg=root/'compose.yaml'
         cfg.write_text('fixture')
         receipt=root/(group+'.last')
-        receipt.write_bytes(b'previous receipt')
+        receipt.write_bytes(b'{"rollback_slot":"previous"}')
         journal=root/(group+'.pending')
         before=dict.fromkeys(p.GROUPS[group],A)
         running=before.copy()
@@ -274,6 +340,7 @@ class SwitchRecovery(unittest.TestCase):
             if args[0]=='tag':
                 tags[args[2]]=args[1]
             elif args[:2]==('image','inspect'):
+                if args[-1] in tags:return tags[args[-1]]
                 self.assertEqual(args[-1],A)
                 return A
             elif args[0]=='inspect':return running[args[-1]]
@@ -303,7 +370,7 @@ class SwitchRecovery(unittest.TestCase):
         self.assertEqual(probes[2:-2],[dict(before,**dict.fromkeys(targets,B))]*30)
         self.assertEqual(probes[-2:],[before,before])
         self.assertEqual(running,before)
-        self.assertEqual(receipt.read_bytes(),b'previous receipt')
+        self.assertEqual(receipt.read_bytes(),b'{"rollback_slot":"previous"}')
         self.assertFalse(journal.exists())
 
 

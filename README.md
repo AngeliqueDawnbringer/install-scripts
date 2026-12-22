@@ -132,9 +132,15 @@ sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py disable "$ROLE"
 
 The commands show status, show logs, request an immediate update and disable future checks respectively. Choose just the operation you need. Status includes available backup save and isolated verification unit results, not proof of off-host retention. Compare timestamps with the six-hour backup and weekly verification schedule. No live database restore is performed.
 
-The installer compares application file hashes, package inventories and runtime versions, checks candidates without credentials or network, then verifies image IDs and health again after switching. The cache uses a dedicated tag to avoid retagging shared nginx images. Fixed source, runtime, tested and previous tags are reused. Build cache and untagged layers still consume disk. No Docker-wide pruning is performed.
+The installer compares application file hashes, package inventories and runtime versions, checks candidates without credentials or network, then verifies image IDs and health again after switching. The cache uses a dedicated tag to avoid retagging shared nginx images. Fixed source, runtime and tested tags are reused. Each managed runtime has at most two rollback tags, `previous` and `previous-alt`. Build cache and untagged layers still consume disk. No Docker-wide pruning is performed.
 
 On failure the updater attempts to restore the prior group. Inspect /opt/dawn-patch/*.pending and service logs if rollback fails. The next run attempts recovery before another switch, holding if another deployment replaced the affected images. Do not remove pending records or previous images during recovery. Investigate lock contention and free space before retrying. Keep all backup, certificate and credential management procedures intact.
+
+### Keeping the last successful rollback through another attempt
+
+A completed patch receipt selects one rollback slot for its group. Existing receipts without the slot field select `previous`. The next changed candidate uses the other slot and checks the recorded image ID before touching the running services. A failed trial recovers the prior running images and leaves the completed receipt and its rollback slot intact. The patcher replaces that receipt only after the new images pass both health probes. These two slots protect a single operator rollback. They do not provide a general image history.
+
+For an existing deployment, check the current monitor output and resolve pending recovery with the matching installed patcher before upgrading. Keep both tags and the journals. Use the reviewed and checksum-verified installer on each host independently as described below. Keep the approved `patch.py`, `monitor.py` and `site.py` from the same release together. The server refresh checks the installed patcher digest first. Installing the new patcher does not change the existing development deadline or install a new source poller. Do not downgrade the patcher while a receipt or pending operation uses an alternate slot. A source change after a patch may supersede that receipt. The image identity and configuration checks still apply.
 
 ### Reverting a completed runtime update
 

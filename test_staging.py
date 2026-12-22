@@ -213,6 +213,8 @@ class Stage(unittest.TestCase):
     def test_reviewed_refresh_sources(self):
         import hashlib,runpy
         accepted=g['refresh_predecessors']()
+        self.assertIn('320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',accepted)
+        self.assertEqual(g['SINGLE_SLOT_PATCH'],'38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774')
         for pin in ('1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1', '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff', '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a'):
             self.assertIn(pin,accepted)
             self.assertNotIn(pin[:-1],accepted)
@@ -1044,7 +1046,7 @@ class FpmSwitch(unittest.TestCase):
     def test_patcher_history(self):
         verify=g['verify_installed_patcher']
         historical='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
-        for digest in (historical,g['OLD_PATCH'],g['PATCH_SHA']):
+        for digest in (historical,g['OLD_PATCH'],g['SINGLE_SLOT_PATCH'],g['PATCH_SHA']):
             verify(digest)
         for digest in ('',historical[:-1],historical[:-1]+'0','0'*64):
             with self.assertRaisesRegex(RuntimeError,'Review installed patcher'):
