@@ -275,3 +275,51 @@ die(){ exit 1; }
                 self.assertEqual([x for x in result.stdout.splitlines() if x in ('step','rollback')],expected)
 
 if __name__=='__main__':unittest.main()
+
+class PublicReadiness(unittest.TestCase):
+    def test_map_markup(self):
+        import verify_release as v
+        overview=''.join(f'<amp-list src="{v.API}{k}/dawnbringer.net{suffix}"></amp-list>'
+                         for k in v.CHECKS for suffix in ('','?follow=1'))
+        page='<amp-list src="'+v.API+v.MAP.replace('&','&amp;')+'"></amp-list><span class="comparison-ready"></span>'
+        for first,second,valid in [(overview,page,True),(overview,page+overview,False),
+                (overview.replace('spf/','mx/'),page,False),(overview,page.replace('transport=1','transport=0'),False),
+                (overview+'<amp-list src="'+v.API+'status"></amp-list>',page,False)]:
+            fetch=Mock(side_effect=[first,second])
+            if valid:v.verify_tools(fetch)
+            else:
+                with self.assertRaises(ValueError):v.verify_tools(fetch)
+            self.assertTrue(all(call.args[0].startswith('/tools/') for call in fetch.call_args_list))
+
+    def test_saved_api(self):
+        import verify_release as v,json
+        summary={'summary':'No cached result'}
+        row={'empty':True,'mailPolicy':dict(spf=summary,dmarc=summary),'transport':dict(tls_rpt=summary,mta_sts=summary)}
+        for source,online,available,data,valid in [('a',1,0,row,True),('b',1,1,row,False),
+                ('a',0,0,row,False),('a',1,2,row,False),('a',1,True,row,False),('a',1,1,{},False)]:
+            fetch=Mock(side_effect=[json.dumps(dict(source_id=source*20,items=[dict(online=online,available=available)])),
+                                    json.dumps(dict(items=[data]))])
+            if valid:v.verify_api('a'*20,fetch)
+            else:
+                with self.assertRaises(ValueError):v.verify_api('a'*20,fetch)
+            self.assertTrue(all(c.args in [('status',v.API),(v.MAP,v.API)] for c in fetch.call_args_list))
+
+    def test_archive_roundtrip(self):
+        import verify_release as v,json
+        cards=[dict(url=f'/blog/{i}/example/') for i in range(1,132)]
+        feeds={'/api/articles/page/1?size=all':dict(cards=cards,total=131,toggle='/blog/?size=50#archive',range='1–131 of 131')}
+        for n in range(1,4):
+            start=50*(n-1)
+            item=dict(cards=cards[start:start+50],total=131,toggle='/blog/?size=all#archive',
+                      range=f'{start+1}–{min(start+50,131)} of 131',
+                      pages=[dict(label=k,current=k==n,href=f'/blog/?page={k}#archive') for k in range(1,4)])
+            if n>1:item['previous']=f'/blog/?page={n-1}#archive'
+            if n<3:item['next']=f'/blog/?page={n+1}#archive'
+            feeds[f'/api/articles/page/{n}?size=50']=item
+        def read(path):
+            if path=='/blog/':return '/api/articles/page/1?size=50'
+            return json.dumps(dict(items=[feeds[path]]))
+        with patch.object(v,'verify_tools'):
+            v.verify(read)
+            for key,broken in [('pages',[]),('toggle','/blog/'),('range','1–50 of 131'),('previous','/blog/')]:
+                with patch.dict(item,{key:broken}),self.assertRaises(ValueError):v.verify(read)

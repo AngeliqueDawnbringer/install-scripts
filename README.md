@@ -262,3 +262,9 @@ SUMS
 Use the printed tunnel from your workstation. Before signing in, check that the local review page challenges for authentication. Keep the temporary password in the private terminal. Check the article ID, edition and current summary. Open a previous edition if available. Return to the current edition and preview the proposed difference without approving. Confirm the current edition number has not changed. Close the session with Ctrl+C and confirm the tunnel can no longer reach the review page. A conflict requires a new proposal or a fresh media review.
 
 For publish.dawnbringer.net use --private-origin before --dot only behind an existing restricted TLS gateway. Require reviewer authentication at that gateway and forward only this session’s Unix socket with the original Host and Origin. Never route the publisher directly. Confirm unauthorised users cannot reach the review screen and an authorised reviewer still sees the session challenge. If those checks cannot be performed, retain the SSH-only workflow.
+
+### Checking a promoted release independently
+
+From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `verify_release.py`. Use `python3 verify_release.py --api-source b665ba805e7043fa3e28` for the December 22 transport map build. For later builds substitute the expected source fingerprint derived from the tested basic.py, broker.py, observe.py and pgstore.py files. Never copy the expected value from the running endpoint.
+
+The check downloads the staging HTML and archive JSON, verifies archive ranges, navigation and numeric IDs, then checks the API source, worker counts and saved map projections. It rejects redirects and never follows lookup links or submits jobs. An expired transport cache is valid. An offline worker, missing projection or revision mismatch needs investigation. Omit --api-source for website-only checks. Use a browser separately to confirm AMP rendering and actual interactions.

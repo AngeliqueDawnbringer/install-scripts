@@ -1,31 +1,88 @@
 """Public read-only deployment check, independent of GitHub release state."""
 from concurrent.futures import ThreadPoolExecutor
-from urllib.request import urlopen
+from urllib.request import HTTPRedirectHandler, build_opener
+from html.parser import HTMLParser
+import argparse
 import json
 import re
 
 SITE='https://new.dawnbringer.net'
 
-def get(path):
-    with urlopen(SITE+path,timeout=15) as reply:
-        if reply.geturl()!=SITE+path or reply.status!=200:raise ValueError('unexpected redirect or status')
-        return reply.read(2_000_000).decode()
+API='https://api.dawnbringer.net/v1/basic/amp/'
+MAP='reports/dawnbringer.net?routes=mx&policies=1&transport=1'
+CHECKS=('mx','spf','dmarc','mta_sts','tls_rpt')
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args):return None
+
+def get(path,origin=SITE):
+    with build_opener(NoRedirect).open(origin+path,timeout=15) as reply:
+        if reply.geturl()!=origin+path or reply.status!=200:raise ValueError('unexpected redirect or status')
+        data=reply.read(2_000_001)
+        if len(data)>2_000_000:raise ValueError('Oversized response')
+        return data.decode()
+
+class Lists(HTMLParser):
+    def __init__(self,body):
+        super().__init__()
+        self.sources=[]
+        self.feed(body)
+        self.close()
+
+    def handle_starttag(self,tag,attrs):
+        if tag=='amp-list':self.sources.append(dict(attrs).get('src',''))
+
+def verify_tools(fetch):
+    # Parse markup only. Never request a worker lookup URL from a document.
+    overview=Lists(fetch('/tools/')).sources
+    for key in CHECKS:
+        url=API+key+'/dawnbringer.net'
+        if overview.count(url)!=1 or overview.count(url+'?follow=1')!=1:
+            raise ValueError('Unexpected automatic lookup markup for '+key)
+    if API+'status' in overview:raise ValueError('Worker status exposed on overview')
+    page=fetch('/tools/services/?domain=dawnbringer.net')
+    if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
+        raise ValueError('Expected one saved Service Map read')
+
+def verify_api(expected,fetch=get):
+    if not re.fullmatch('[a-f0-9]{20}',expected):raise ValueError('Invalid API fingerprint')
+    status=json.loads(fetch('status',API))
+    if status.get('source_id')!=expected:raise ValueError('API source mismatch')
+    fleet=status['items'][0]
+    online,available=fleet['online'],fleet['available']
+    if type(online)!=int or type(available)!=int or not 0<=available<=online:
+        raise ValueError('Invalid fleet counts')
+    row=json.loads(fetch(MAP,API))['items'][0]
+    for group,keys in [('mailPolicy',('spf','dmarc')),('transport',('mta_sts','tls_rpt'))]:
+        for key in keys:
+            summary=row.get(group,{}).get(key,{}).get('summary')
+            if not isinstance(summary,str) or not summary.strip() or summary=='Temporarily unavailable':
+                raise ValueError('Missing Service Map projection for '+key)
+    print('API source',expected,'saved map verified, workers online',online,'available',available)
+    if not online:raise ValueError('No worker online')
+
 
 def verify(fetch=get):
     if '/api/articles/page/1?size=50' not in fetch('/blog/'):
         raise ValueError('Archive release not observed')
-    if '?follow=1' not in fetch('/tools/'):raise ValueError('Pending result follow-up not observed')
+    verify_tools(fetch)
     def feed(page,size):
         return json.loads(fetch('/api/articles/page/%d?size=%s'%(page,size)))['items'][0]
     all_posts=feed(1,'all')
     total=len(all_posts['cards'])
     if total<50 or total!=all_posts['total']:raise ValueError('Unexpected archive size')
     if total>1000:raise ValueError('Large archive, review request budget')
+    if all_posts.get('toggle')!='/blog/?size=50#archive' or all_posts.get('range')!=f'1–{total} of {total}':
+        raise ValueError('Incorrect archive return link or count')
     count=(total+49)//50
     with ThreadPoolExecutor(max_workers=3) as pool:
         pages=list(pool.map(lambda n:feed(n,50),range(1,count+1)))
     for n,page in enumerate(pages,1):
         if len(page['cards'])!=min(50,total-50*(n-1)):raise ValueError('Incorrect page size')
+        if page.get('total')!=total or page.get('toggle')!='/blog/?size=all#archive' or page.get('range')!=f'{50*(n-1)+1}–{min(total,50*n)} of {total}':
+            raise ValueError('Incorrect archive range or show-all link')
+        if count>1 and page.get('pages')!=[dict(label=k,current=k==n,href=f'/blog/?page={k}#archive') for k in range(1,count+1)]:
+            raise ValueError('Incorrect numbered links')
         for relation,target in [('previous',n-1),('next',n+1)]:
             link='/blog/?page=%d#archive'%target if 1<=target<=count else None
             if page.get(relation)!=link:raise ValueError('Incorrect '+relation+' link')
@@ -38,4 +95,9 @@ def verify(fetch=get):
         ids.add(m[1])
     print('Verified archive and Tools markup.',total,'articles.',[len(p['cards']) for p in pages])
 
-if __name__=='__main__':verify()
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
+    args=parser.parse_args()
+    verify()
+    if args.api_source:verify_api(args.api_source)
