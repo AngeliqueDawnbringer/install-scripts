@@ -215,3 +215,40 @@ SQL
         subprocess.run(['bash','-ec',checks+fixture],check=True)
         checks=Path('policies.sh').read_text().split('[[ $EUID = 0 ]]')[0]
         subprocess.run(['bash','-ec',checks+fixture.replace('mx_observations','policy_observations')],check=True)
+        # Exercise the actual transport restore and state guards, using synthetic
+        # projections here. The API repository tests the pinned SQL migrations.
+        script=Path('transport.sh').read_text()
+        checks=script.split('[[ $EUID = 0 ]]')[0]+script[script.index('state(){'):script.index('healthy(){')]
+        setup=fixture.split('        docker exec "$src" pg_dump')[0]
+        teardown=fixture[fixture.index('        verify_copy "$src"'):].replace('mx_observations','transport_observations')
+        projection=r"""
+SET ROLE dawn_owner;
+CREATE TABLE api.transport_observations(feature text);
+CREATE FUNCTION api.map_lookup(text,text) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL::jsonb $$;
+CREATE FUNCTION api.capture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+CREATE TRIGGER transport_complete AFTER UPDATE ON api.jobs
+ FOR EACH ROW WHEN (NEW.verdict='null MX') EXECUTE FUNCTION api.capture();
+"""
+        baseline=r"""
+        docker exec -i "$src" psql -v ON_ERROR_STOP=1 -U postgres -d dawnbringer_api <<'SQL'
+SET ROLE dawn_owner;
+CREATE TABLE api.jobs(verdict text);
+CREATE FUNCTION api.exchange(text,jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL::jsonb /* policy_observations */ $$;
+SQL
+        docker exec "$src" pg_dump -Fc -U postgres -d dawnbringer_api >"$folder/api.dump"
+        rollback=test
+        """
+        # Both plans run on private scratch copies. Neither writes the source database.
+        for upgraded in (False,True):
+            forward=projection
+            if upgraded:
+                forward+="ALTER TABLE api.transport_observations ADD CONSTRAINT transport_v2_verdict CHECK(feature IS NOT NULL);"
+                back="""CREATE OR REPLACE TRIGGER transport_complete AFTER UPDATE ON api.jobs
+ FOR EACH ROW WHEN (NEW.verdict='present') EXECUTE FUNCTION api.capture();"""
+                states='expected=upgraded; fallback=reverted'
+            else:
+                back='ALTER TABLE api.jobs DISABLE TRIGGER transport_complete;'
+                states='expected=enabled; fallback=disabled'
+            trial=checks+setup+baseline+states+"\ncat >\"$folder/mx.sql\" <<'SQL'\n"+forward+"\nSQL\n"
+            trial+="cat >\"$folder/rollback.sql\" <<'SQL'\n"+back+"\nSQL\n"+teardown
+            subprocess.run(['bash','-ec',trial],check=True)
