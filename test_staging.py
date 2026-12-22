@@ -512,7 +512,7 @@ class FeedParity(unittest.TestCase):
 class PooledReadiness(unittest.TestCase):
     def simulate(self,total=131,fault=None):
         import json,verify_release as v
-        args=Mock(experience=True,covers=True,comparison=True,details=True,saved_details=True,api_source='a'*20)
+        args=Mock(experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
         calls=[]
         def curl(cmd,**opts):
             self.assertEqual(cmd[:2],['curl','-qfsS'])
@@ -554,6 +554,25 @@ class PooledReadiness(unittest.TestCase):
             with self.subTest(fault=fault),self.assertRaises(ValueError):self.simulate(fault=fault)
         for total in (49,1001):
             with self.subTest(total=total),self.assertRaises(ValueError):self.simulate(total)
+
+class ArticleLinks(unittest.TestCase):
+    def test_scoped_sample(self):
+        import verify_release as v
+        docs={}
+        cards=[]
+        for path in v.ARTICLE_PATHS:
+            cover='/covers/'+path.split('/')[2]+'-v1.webp'
+            docs[path]=(f'<link rel="canonical" href="{v.SITE}{path}"><link rel="preload" as="image" href="{cover}">'
+                f'<meta property="og:url" content="{v.SITE}{path}"><meta property="og:image" content="{v.SITE}{cover}">'
+                f'<h2 id="body-topic">Topic<a class="permalink" href="{path}#body-topic">#</a></h2>')
+            cards.append(dict(url=path,cover=cover))
+        cards.append(dict(url='https://invalid.example/',cover=''))
+        v.verify_article_links(cards,docs.__getitem__)
+        for bad in (docs[path].replace('#body-topic','#body-other'),docs[path].replace('og:image','image'),
+                    docs[path].replace(path+'#','/#'),docs[path]+'<h2 id="body-topic">Other</h2>'):
+            with self.assertRaises(ValueError):
+                v.verify_article_links(cards,{**docs,path:bad}.__getitem__)
+        with self.assertRaises(ValueError):v.verify_article_links(cards[1:],docs.__getitem__)
 
 class PublishedComparison(unittest.TestCase):
     def test_scoped_report(self):

@@ -65,6 +65,46 @@ class Lists(HTMLParser):
         if tag=='nav':self.switch=None
         if tag=='template':self.template_depth-=1
 
+# Two known staging documents, one with an editorial cover and one with archive art.
+# Never turn an arbitrary feed or document link into an HTTP request.
+ARTICLE_PATHS=('/blog/14/linux-one-liners/','/blog/1113/getting-pqc-ready-on-linux/')
+
+class ArticlePage(HTMLParser):
+    def __init__(self,body):
+        super().__init__()
+        self.canonicals=[]
+        self.images=[]
+        self.urls=[]
+        self.preloads=[]
+        self.headings=[]
+        self.links=[]
+        self.feed(body)
+        self.close()
+
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=='link' and a.get('rel')=='canonical':self.canonicals.append(a.get('href'))
+        if tag=='link' and a.get('rel')=='preload' and a.get('as')=='image':self.preloads.append(a.get('href'))
+        if tag=='meta' and a.get('property')=='og:image':self.images.append(a.get('content'))
+        if tag=='meta' and a.get('property')=='og:url':self.urls.append(a.get('content'))
+        if tag in ('h2','h3') and (a.get('id') or '').startswith('body-'):self.headings.append(a['id'])
+        if tag=='a' and 'permalink' in (a.get('class') or '').split():self.links.append(a.get('href'))
+
+def verify_article_links(cards,fetch=get):
+    covers={c['url']:c.get('cover') for c in cards}
+    for path in ARTICLE_PATHS:
+        if path not in covers:raise ValueError('Sample article moved. Review its numeric URL and slug.')
+        page=ArticlePage(fetch(path))
+        cover=covers[path]
+        if (not cover or page.preloads!=[cover] or page.images!=[SITE+cover] or
+            page.canonicals!=[SITE+path] or page.urls!=page.canonicals):
+            raise ValueError('Article image or canonical mismatch at '+path)
+        if (not page.links or len(set(page.links))!=len(page.links) or
+            any(not isinstance(link,str) or not link.startswith(path+'#body-') or
+                page.headings.count(link.partition('#')[2])!=1 for link in page.links)):
+            raise ValueError('Invalid section permalink at '+path)
+    print('Verified two staging article covers, canonicals and section links.')
+
 def verify_details(fetch=get):
     # Fetch fixed website HTML paths only. Never traverse links or execute AMP.
     live='/tools/?domain=dawnbringer.net&record='
@@ -280,6 +320,7 @@ def pooled(args):
         paths.extend(['/','/about/','/about/angelique/experience/','/experience/','/about/experience/','/sitemap.xml'])
     if args.covers:paths.append('/api/articles/latest')
     if args.details or args.saved_details:paths.extend(saved+'&saved='+k for k in CHECKS)
+    if args.article_links:paths.extend(ARTICLE_PATHS)
     if args.comparison:paths.append(saved+'&report=published')
     if args.details:paths.extend('/tools/?domain=dawnbringer.net&record='+k for k in CHECKS)
     targets=[(SITE,p) for p in paths]
@@ -316,6 +357,7 @@ if __name__=='__main__':
     parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
     parser.add_argument('--experience',action='store_true',help='check Experience aliases and canonical navigation')
     parser.add_argument('--details',action='store_true',help='check initial selectors and bounded reads on all mail views')
+    parser.add_argument('--article-links',action='store_true',help='check two fixed article paths, images and heading links')
     parser.add_argument('--comparison',action='store_true',help='check read-only report comparison')
     parser.add_argument('--covers',action='store_true',help='compare homepage and archive cover references')
     parser.add_argument('--pooled',action='store_true',help='use curl to reuse HTTPS connections to staging')
@@ -331,4 +373,5 @@ if __name__=='__main__':
     if args.saved_details:verify_saved(fetch)
     if args.comparison:verify_comparison(fetch)
     if args.api_source:verify_api(args.api_source,fetch)
+    if args.article_links:verify_article_links(cards,fetch)
     if args.images:verify_images(cards)
