@@ -587,10 +587,41 @@ class YearNavigation(unittest.TestCase):
         with self.assertRaises(ValueError):verify(markup=html[:-5])
         with self.assertRaises(ValueError):verify([dict(cards[0],postId=22)]+cards[1:])
 
+class ArchiveSearch(unittest.TestCase):
+    def test_scoped_navigation(self):
+        import json,verify_release as v
+        docs={}
+        cards=[{'url':f'/blog/{i}/sample/'} for i in range(500,560)]
+        for n,(path,feed) in enumerate(v.SEARCH_CASES):
+            html='<amp-list src="'+feed.replace('&','&amp;')+'"></amp-list>'
+            item=dict(cards=[])
+            if n<2:
+                suffix='' if n else '&size=all'
+                html+='<a href="/blog/?topic=cloud'+suffix+'#archive">Clear search</a>'
+                html+='<a href="/blog/?q=Linux'+suffix+'#archive">Remove Cloud filter</a>'
+                item.update(cards=cards[:50] if n else cards,total=len(cards),
+                            toggle='/blog/?size='+('all' if n else '50')+'&topic=cloud&q=Linux#archive')
+            elif n<4:
+                html+='<a href="/blog/#archive">'+('Browse all articles' if n==2 else 'Return to the first page')+'</a>'
+                item.update(total=0 if n==2 else len(cards),pastEnd=n==3,range='')
+            else:
+                html+='<input value="TLS &amp; DNS">'
+                item.update(toggle='/blog/?size=all&q=TLS+%26+DNS#archive')
+            docs[path]=html
+            docs[feed]=json.dumps(dict(items=[item]))
+        v.verify_search(cards,docs.__getitem__)
+        for n,is_feed,old,new in [(0,0,'size=all','size=50'),(0,1,'/blog/559/','/blog/500/'),
+                (1,1,'/blog/501/','/blog/558/'),(1,0,'Clear search','Missing'),
+                (2,1,'false','true'),(3,0,'/blog/#archive','/blog/?page=99'),(3,1,'true','false'),
+                (4,0,'TLS &amp; DNS','TLS'),(4,1,'%26','&')]:
+            key=v.SEARCH_CASES[n][is_feed]
+            with self.subTest(key=key,old=old),self.assertRaises(ValueError):
+                v.verify_search(cards,{**docs,key:docs[key].replace(old,new)}.__getitem__)
+
 class PooledReadiness(unittest.TestCase):
     def simulate(self,total=131,fault=None):
         import json,verify_release as v
-        args=Mock(reports=True,years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
+        args=Mock(search=True,reports=True,years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
         calls=[]
         def curl(cmd,**opts):
             self.assertEqual(cmd[:2],['curl','-qfsS'])
@@ -624,6 +655,7 @@ class PooledReadiness(unittest.TestCase):
             self.assertEqual([url for url in calls[0] if not url.startswith(v.SITE+'/')],[v.API+'status',v.API+v.MAP])
             self.assertEqual(calls[1],[v.SITE+f'/api/articles/page/{n}?size=50' for n in range(1,(total+49)//50+1)])
             with self.assertRaises(KeyError):read('mx/dawnbringer.net',v.API)
+            for path,feed in v.SEARCH_CASES:self.assertEqual((read(path),read(feed)),('text','text'))
             for _,route,sample in v.report_paths():self.assertEqual((read(route),read(sample)),('text','text'))
             self.assertEqual(read('status',v.API),'text')
             self.assertEqual(read('/tools/services/?domain=dawnbringer.net&report=published'),'text')

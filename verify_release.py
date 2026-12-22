@@ -426,6 +426,46 @@ def verify(fetch=get):
     print('Verified archive and Tools markup.',total,'articles.',[len(p['cards']) for p in pages])
     return cards
 
+# Keep the release check finite. No URL from a search result is fetched.
+SEARCH_CASES=(
+    ('/blog/?topic=cloud&q=Linux&size=all','/api/articles/page/1?size=all&q=Linux&topic=cloud'),
+    ('/blog/?topic=cloud&q=Linux','/api/articles/page/1?size=50&q=Linux&topic=cloud'),
+    ('/blog/?q=__dawn_empty_probe_20261222__','/api/articles/page/1?size=50&q=__dawn_empty_probe_20261222__'),
+    ('/blog/?page=99','/api/articles/page/99?size=50'),
+    ('/blog/?q=TLS+%26+DNS','/api/articles/page/1?size=50&q=TLS+%26+DNS'),
+)
+
+def verify_search(cards,fetch=get):
+    from html import unescape
+    pages=[]
+    for path,feed in SEARCH_CASES:
+        html=re.sub(r'<!--.*?-->','',fetch(path),flags=re.S)
+        if Lists(html).sources!=[feed]:raise ValueError('Search form and AMP feed disagree')
+        item=json.loads(fetch(feed))['items'][0]
+        if not isinstance(item.get('cards'),list):raise ValueError('Missing search cards')
+        pages.append((unescape(html),item))
+    results=pages[0][1]['cards']
+    if not results or pages[1][1]['cards']!=results[:50]:
+        raise ValueError('Filtered archive order changed')
+    urls=[card['url'] for card in results]
+    if len(set(urls))!=len(urls) or not set(urls).issubset({c['url'] for c in cards}):
+        raise ValueError('Filtered articles missing from archive or duplicated')
+    for (html,item),suffix,toggle in [(pages[0],'&size=all','50'),(pages[1],'','all')]:
+        if (item.get('total')!=len(results) or item.get('pastEnd') or
+                item.get('toggle')!='/blog/?size='+toggle+'&topic=cloud&q=Linux#archive' or
+                'href="/blog/?topic=cloud'+suffix+'#archive">Clear search</a>' not in html or
+                'href="/blog/?q=Linux'+suffix+'#archive">Remove Cloud filter</a>' not in html):
+            raise ValueError('Search, filter or size reset lost archive state')
+    for (html,item),past,total,text in [(pages[2],False,0,'Browse all articles'),
+                                        (pages[3],True,len(cards),'Return to the first page')]:
+        if (item['cards'] or item.get('total')!=total or item.get('pastEnd',False) is not past or
+                item.get('range')!='' or 'href="/blog/#archive">'+text+'</a>' not in html):
+            raise ValueError('Empty search and out-of-range archive must recover separately')
+    if ('value="TLS & DNS"' not in pages[4][0] or
+            pages[4][1].get('toggle')!='/blog/?size=all&q=TLS+%26+DNS#archive'):
+        raise ValueError('Search dropped an encoded ampersand')
+    print('Verified',len(results),'filtered articles, size toggles, clearing filters, escaped search and both empty states.')
+
 def verify_years(cards,fetch=get):
     """Check only the fixed show-all page and its feed. Never follow supplied links."""
     page=fetch('/blog/?size=all')
@@ -510,6 +550,8 @@ def pooled(args):
     paths=['/blog/', '/tools/', saved, '/api/articles/page/1?size=all']
     if args.experience:
         paths.extend(['/','/about/','/about/angelique/experience/','/experience/','/about/experience/','/sitemap.xml'])
+    if args.search:
+        for path,feed in SEARCH_CASES:paths.extend([path,feed])
     if args.reports:
         for _,path,sample in report_paths():paths.extend([path,sample])
     if args.years:paths.append('/blog/?size=all')
@@ -550,6 +592,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
     parser.add_argument('--result-states',action='store_true',help='check result guidance and the map snapshot guard')
+    parser.add_argument('--search',action='store_true',help='check filtered archives and recovery paths')
     parser.add_argument('--reports',action='store_true',help='check report-only tabs and example return links')
     parser.add_argument('--years',action='store_true',help='verify show-all jumps against numeric article IDs')
     parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
@@ -577,6 +620,7 @@ if __name__=='__main__':
     if args.reports:verify_reports(fetch)
     if args.experience:verify_experience(fetch)
     cards=verify(fetch)
+    if args.search:verify_search(cards,fetch)
     if args.years:verify_years(cards,fetch)
     if args.covers:verify_covers(cards,fetch)
     if args.saved_details:verify_saved(fetch)

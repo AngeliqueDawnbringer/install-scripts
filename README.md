@@ -390,8 +390,10 @@ The saved detail check also verifies separate AMP fallback, unavailable and miss
 On a workstation use the checksum-verified installer checkout. The following optional checks distinguish the deployed article navigation and result guidance from an older website build.
 
 ```bash
-python3 verify_release.py --pooled --years --reports --result-states --saved-details --comparison --article-links
+python3 verify_release.py --pooled --years --search --reports --result-states --saved-details --comparison --article-links
 ```
+
+The optional search check compares Cloud results for Linux across both sizes, checks each filter reset, preserves an encoded ampersand and distinguishes zero matches from a page beyond the archive. It requests five fixed pages and their feeds.
 
 The reports check verifies the TLSA, network path and reputation pages use the saved report, distinguish missing data and return from explicitly fictional examples to the right domain. The archive check compares publication years, article counts and numeric jump targets with the ordered show-all feed. The result check reads fixed staging HTML for the overview, all five live detail pages and the Service Map. It checks automatic follow-up URLs, missing-result guidance, navigation to saved observations and suppression of unavailable snapshots. It does not execute AMP or submit a lookup. To test browser behaviour separately, use the website's `tests/amp_browser.py` and `tests/amp_integration.py` with local captures and the matching API checkout.
 
