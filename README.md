@@ -148,10 +148,12 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo 'c20982b3d4a2c13b0585121360ff3b80ebcf47b6e0da25237fe47bcbc0ab2f2a  monitor.py' | sha256sum -c -
+  echo '850a0d025eeca6d1d654836d3be1d7cbf247f9cbd56212bc7d71b503d4f2ab83  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
+
+The rollback inventory checks the managed Compose path and file digest against the last successful patch before comparing image IDs. It holds a mixed API inventory or pending worker recovery. Missing evidence or a changed deployment needs operator review. Matching IDs and configuration alone cannot establish service health.
 
 To compare with tested commits, append the following optional arguments to the verified monitor command in the private directory. Use the complete site SHA (40 lowercase hex digits) and API SHA (64). Workers accept a full 40 or 64 digit SHA for compatibility with both repository formats. Choose the approved worker revision separately if it differs from the API.
 
@@ -231,6 +233,11 @@ data only. Never merge it. Each review/ARTICLE_ID.json requires
 id (integer), title (full current title), summary, rationale, cover and alt
 (plain strings, no line breaks, maximum 2000 characters each, file limit
 16384 bytes). Leave summary empty for an illustration-only idea.
+When Dot suggests only a cover, an empty or whitespace-only summary makes
+the entire review session read-only. You can compare editions and review
+the proposed alternative text. Open a separate session without the proposal
+to edit a summary or restore an edition. No artwork is uploaded.
+
 An optional integer `expected` pins the source article edition from an
 authenticated publisher read. Never infer it from the date, article ID or
 cover version. The portal rejects mismatches before presenting the draft
@@ -277,7 +284,7 @@ Use the Debian staging host and a reviewer account. The commands below use the t
 (
   set -eu
   sha256sum -c - <<'SUMS'
-791e1e6fb8b8b21d77ddbc51a75530d505035806b2d35cbec111ab2b21987b86  editor.py
+25b2474ba5ad8ef9b8a9daa93e70fe6ff5d6b24bd174918296cfec51e47dd0e3  editor.py
 d3ca385e6222845ff8b1f480595a4eac78bec0e4ecd73caa444602b63cb9be61  drafts.py
 SUMS
   sudo /usr/bin/python3 -I editor.py 1108 --dot

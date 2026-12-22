@@ -123,6 +123,31 @@ class Review(unittest.TestCase):
         self.req(code=409)
         self.assertEqual(len(self.writes),1)
 
+    def test_cover_only_session_never_offers_or_accepts_writes(self):
+        previous=form(self.req(),'preview')
+        for summary in ('','   '):
+            self.app.dot=ed.dot_proposal(json.dumps(dict(id=1113,title=row()['data']['title'],
+                expected=2,rationale='More specific',summary=summary,cover='A <cloud>',alt='')).encode(),1113)
+            for query in ('','version=1','version=2','history=1'):
+                page=self.req(query=query)
+                self.assertNotIn('<form',page)
+                self.assertNotIn('name="proof"',page)
+                if not query:
+                    self.assertIn('A &lt;cloud&gt;',page)
+                    self.assertIn('No alternative text proposed',page)
+                    self.assertIn('Cover review only',page)
+                else:
+                    self.assertIn('<a href="/">Cover idea</a>',page)
+                for action in ('preview','approve'):
+                    self.req(dict(previous,action=action),query=query,code=405)
+            self.assertFalse(self.writes)
+            self.assertIn('media/cloud',self.reads)
+            self.media=3
+            self.req(code=409)
+            self.media=2
+            self.app.dot['expected']=1
+            self.req(code=409)
+
     def test_laptop_seed_warning(self):
         self.app.dot=dict(id=1113,title=row()['data']['title'],summary='Text',
                           expected=2,rationale='Useful',cover='',alt='')

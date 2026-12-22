@@ -163,6 +163,9 @@ class Portal:
              '409 Conflict','Withdrawn or unexpected edition. No changes allowed.')
         return row
 
+    def cover_only(self):
+        return self.dot is not None and not self.dot['summary'].strip()
+
     def history(self,page):
         """Show at most five private edition summaries. Issue no action proofs."""
         current=self.get(0)
@@ -170,6 +173,7 @@ class Portal:
         first=version-(page-1)*5
         need(first>=1,'404 Not Found','No editions on this page.')
         nav=f'<nav aria-label="Edition history"><a href="/?version={version}">Current edition</a>'
+        if self.cover_only():nav+='<a href="/">Cover idea</a>'
         if page>1:nav+=f'<a href="/?history={page-1}">← Newer editions</a>'
         if first>5:nav+=f'<a href="/?history={page+1}">Older editions →</a>'
         nav+='</nav>'
@@ -183,6 +187,7 @@ class Portal:
                 continue
             data=entry['data']
             action='Review current edition' if number==version else 'Review for rollback'
+            if self.cover_only():action='View edition'
             summary=data.get('summary') or 'No summary saved'
             impact='' if number==version else rollback_impact(current,entry)
             sections.append(f'<section><small>EDITION {number} · {e(entry["changed"])}</small>'
@@ -212,6 +217,7 @@ class Portal:
         need(set(query)<={'version'} and re.fullmatch('[1-9][0-9]{0,8}',query.get('version','1')))
         selected=int(query.get('version',0))
         if method=='POST':
+            need(not self.cover_only(),'405 Method Not Allowed','Cover review is read-only.')
             need(env.get('HTTP_ORIGIN')==self.origin,'403 Forbidden','Origin rejected.')
             need(env.get('CONTENT_TYPE')=='application/x-www-form-urlencoded')
             size=int(env.get('CONTENT_LENGTH') or 0)
@@ -232,6 +238,7 @@ class Portal:
         head=f'<small>ARTICLE {self.article} · CURRENT EDITION {version}</small><h1>{e(data["title"])}</h1>'
         latest=f'/?version={version}' if self.dot and selected else '/'
         nav=f'<nav><a href="{latest}">Current edition</a><a href="/?history=1">Edition history</a>'
+        if self.cover_only() and selected:nav+='<a href="/">Cover idea</a>'
         cursor=selected or version
         if cursor>1:nav+=f'<a href="/?version={cursor-1}">← Edition {cursor-1}</a>'
         if cursor<version:nav+=f'<a href="/?version={cursor+1}">Edition {cursor+1} →</a>'
@@ -259,8 +266,16 @@ class Portal:
                 panel+=f'<h3>Current summary</h3><p>{e(data.get("summary",""))}</p>'
                 suggestion=doc['summary'] or data.get('summary','')
                 if doc['cover']:
-                    panel+=f'<h3>Cover idea</h3><p>{e(doc["cover"])}</p><p>Suggested alt text · {e(doc["alt"])}</p>'
-                panel+=f'<small>Publisher media {e(key)} · edition {media["version"]}. Only the summary can be approved here.</small></section>'
+                    alt=e(doc['alt']) if doc['alt'].strip() else 'No alternative text proposed'
+                    panel+=f'<h3>Cover idea</h3><p>{e(doc["cover"])}</p><p>Suggested alt text · {alt}</p>'
+                if self.cover_only():
+                    panel+=f'<small>Publisher media {e(key)} · edition {media["version"]}.</small></section>'
+                else:
+                    panel+=f'<small>Publisher media {e(key)} · edition {media["version"]}. Only the summary can be approved here.</small></section>'
+            if self.cover_only():
+                return (head+nav+panel+'<section><h2>Cover review only</h2>'
+                        '<p>Open a separate editing session to change the article or restore an edition.</p>'
+                        f'<h3>Edition {cursor}</h3><p>{notes}</p><pre>{e(data["body"])}</pre></section>')
             return head+nav+panel+f'''<section><small>EDITION {cursor} · {e(edition['changed'])}</small>
 <h2>{label}</h2>{rollback_impact(current,edition) if restoring else ''}<p>{notes}</p>
 <form method="post"><input type="hidden" name="source" value="{source}">

@@ -92,6 +92,38 @@ PATCH_SCOPES={'web':('dawn-web',('website','publisher','cache')),
               'api':('dawn-api',('public','broker','observer')),
               'worker':('dawn-mail-worker',('mail',))}
 
+def compose_evidence(group,plan,base=Path('/opt'),pending=Path('/var/lib/dawn-manager/pending'),owner=0):
+    """Derive the same managed location as patch.config. Never open a journal-supplied path."""
+    import hashlib
+    try:
+        if group=='web':
+            root=base/'dawn-web'
+            rev=read(root/'website-revision')
+            if not (root/'.managed').exists() or not re.fullmatch('[a-f0-9]{40}',rev):
+                return 'UNKNOWN managed website'
+            path=root/rev/'stack/compose.yaml'
+        elif group=='api':
+            root=base/'dawn-api'
+            src=(root/'current').resolve(strict=True)
+            if not (root/'.managed').exists() or src.parent!=root/'releases':
+                return 'UNKNOWN managed API'
+            path=src/'debian/compose.yaml'
+        elif group=='worker':
+            if pending.exists():return 'HELD pending worker recovery'
+            path=base/'dawn-worker/worker/compose.yaml'
+        else:return 'UNKNOWN patch scope'
+        if not plan.get('config'):return 'UNKNOWN recorded Compose location'
+        if plan['config']!=str(path):return 'SUPERSEDED Compose location'
+        if not path.is_file() or path.resolve(strict=True)!=path:return 'UNKNOWN Compose file'
+        stat=path.stat()
+        if stat.st_uid!=owner or stat.st_mode&0o022 or stat.st_size>1048576:
+            return 'UNKNOWN Compose ownership, permissions or size'
+        if hashlib.sha256(path.read_bytes()).hexdigest()!=plan['compose_sha256']:
+            return 'SUPERSEDED Compose contents'
+        return ''
+    except (OSError,ValueError,RuntimeError,KeyError,TypeError):
+        return 'UNKNOWN managed Compose evidence'
+
 def rollback_images(group,root=Path('/opt/dawn-patch')):
     """Only compare the images. Compose and health gates still belong to patch.py."""
     project,services=PATCH_SCOPES[group]
@@ -106,11 +138,14 @@ def rollback_images(group,root=Path('/opt/dawn-patch')):
             if not isinstance(images,dict) or set(images)!=set(services) or not all(
                     re.fullmatch('sha256:[a-f0-9]{64}',v) for v in images.values()):
                 return 'UNKNOWN patch inventory'
+            if group=='api' and len(set(images.values()))!=1:return 'HELD mixed API images'
         changed=sorted(s for s in services if new[s]!=old[s])
         if not changed or sorted(plan['changed'])!=changed or not re.fullmatch('[a-f0-9]{64}',plan['compose_sha256']):
             return 'UNKNOWN patch metadata'
     except (OSError,ValueError,TypeError,KeyError,RecursionError):
         return 'UNKNOWN patch record'
+    issue=compose_evidence(group,plan)
+    if issue:return issue
     for service in services:
         cid=command('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project='+project,
                     '--filter','label=com.docker.compose.service='+service)
@@ -123,7 +158,7 @@ def rollback_images(group,root=Path('/opt/dawn-patch')):
         tag='dawn-patch-'+kind+':previous'
         prior=command('docker','image','inspect','--format','{{.Id}}',tag)
         if prior!=old[service]:return 'REVIEW previous image missing, changed or unreadable for '+service
-    return 'Current and previous IDs match journal. Compose and health checks still required.'
+    return 'Current and previous IDs match journal. Compose digest matches. Health checks still required.'
 
 def policy_status(base=Path('/opt/dawn-dev')):
     approval=read(base/'agent.json')

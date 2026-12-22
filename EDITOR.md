@@ -8,6 +8,11 @@ When a summary is missing, the assistant skips relative time references such as 
 
 Link notes refer to numbered links in the stored HTML, including external links in the count. The check looks only for missing or duplicate targets within that source. The rendered page may add its own targets. Check the preview before editing. The assistant makes no link requests, includes no target values in notes and never repairs or publishes automatically.
 
+When Dot suggests only a cover, an empty or whitespace-only summary makes
+the entire review session read-only. You can compare editions and review
+the proposed alternative text. Open a separate session without the proposal
+to edit a summary or restore an edition. No artwork is uploaded.
+
 ## Start a session
 
 Use a private SSH terminal. Confirm current staging backups and an isolated restore test before approving writes. A preview is read-only. Choose a quiet interval outside image replacement. A replaced publisher requires a fresh session.
@@ -23,7 +28,7 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-791e1e6fb8b8b21d77ddbc51a75530d505035806b2d35cbec111ab2b21987b86  editor.py
+25b2474ba5ad8ef9b8a9daa93e70fe6ff5d6b24bd174918296cfec51e47dd0e3  editor.py
 d3ca385e6222845ff8b1f480595a4eac78bec0e4ecd73caa444602b63cb9be61  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113

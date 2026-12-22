@@ -161,7 +161,59 @@ class Evidence(unittest.TestCase):
             self.assertEqual(m.api_source(),'UNKNOWN')
 
 class PatchInventory(unittest.TestCase):
-    def test_scoped_inspection(self):
+    def test_compose_inventory_is_scoped_and_matches_disk(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            rev='a'*40
+            web=base/'dawn-web'
+            api=base/'dawn-api'
+            (api/'releases'/rev).mkdir(parents=True)
+            (api/'current').symlink_to(api/'releases'/rev)
+            web.mkdir()
+            (web/'website-revision').write_text(rev+'\n')
+            for root in [web,api]:(root/'.managed').touch()
+            for group,folder in [('web',web/rev/'stack'),('api',api/'releases'/rev/'debian'),
+                                 ('worker',base/'dawn-worker/worker')]:
+                folder.mkdir(parents=True)
+                cfg=folder/'compose.yaml'
+                cfg.write_bytes(b'fixture')
+                cfg.chmod(0o600)
+                plan={'config':str(cfg),'compose_sha256':hashlib.sha256(b'fixture').hexdigest()}
+                def check():
+                    return m.compose_evidence(group,plan,base,base/'pending',base.stat().st_uid)
+                self.assertEqual(check(),'')
+                plan['config']=str(base/'other')
+                self.assertIn('SUPERSEDED',check())
+                plan['config']=str(cfg)
+                cfg.write_bytes(b'changed')
+                self.assertIn('SUPERSEDED',check())
+                cfg.chmod(0o666)
+                self.assertIn('UNKNOWN',check())
+                cfg.unlink()
+                cfg.symlink_to(web/'website-revision')
+                self.assertIn('UNKNOWN',check())
+                cfg.unlink()
+                self.assertIn('UNKNOWN',check())
+            (base/'pending').touch()
+            self.assertIn('HELD',check())
+
+    def test_mixed_api_patch_is_not_a_rollback_candidate(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            services=m.PATCH_SCOPES['api'][1]
+            for side in ('old','new'):
+                plan=dict(old=dict.fromkeys(services,'sha256:'+'1'*64),
+                          new=dict.fromkeys(services,'sha256:'+'2'*64),
+                          changed=list(services),compose_sha256='0'*64)
+                plan[side]['observer']='sha256:'+'3'*64
+                (root/'api.last').write_text(json.dumps(plan))
+                with patch.object(m,'command') as cmd:
+                    self.assertIn('mixed API',m.rollback_images('api',root))
+                    cmd.assert_not_called()
+
+    @patch('monitor.compose_evidence',return_value='')
+    def test_scoped_inspection(self,compose):
         old='sha256:'+'1'*64
         new='sha256:'+'2'*64
         with tempfile.TemporaryDirectory() as d:
