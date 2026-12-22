@@ -189,6 +189,7 @@ def timer_state(name,expected):
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
+DEV_SHA='0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a'
 
 def patch_version(path=Path('/opt/dawn-patch/patch.py')):
     import hashlib
@@ -199,6 +200,35 @@ def patch_version(path=Path('/opt/dawn-patch/patch.py')):
     except OSError:
         return 'UNKNOWN installer'
     return digest[:12]+(' matches reviewed patch.py' if digest==PATCH_SHA else ' REVIEW different patch.py')
+
+def dev_version(path=Path('/opt/dawn-dev/dev.py')):
+    """Report a fingerprint, never the updater's contents."""
+    import hashlib
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>131072:
+            return 'UNKNOWN installer'
+        digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return 'UNKNOWN installer'
+    return digest+(' matches reviewed server source poller' if digest==DEV_SHA else ' REVIEW different updater')
+
+def source_depth(images):
+    """Read immutable image metadata, without starting or entering a container."""
+    if len(images)!=1:return 'UNKNOWN expected one running source image'
+    image=next(iter(images))
+    if not re.fullmatch('sha256:[a-f0-9]{64}',image):return 'UNKNOWN image ID'
+    raw=command('docker','image','inspect','--format','{{json .RootFS.Layers}}',image)
+    if len(raw)>65536:return 'UNKNOWN layer inventory'
+    try:
+        layers=json.loads(raw)
+        if (not isinstance(layers,list) or not 1<=len(layers)<=256 or
+                not all(isinstance(layer,str) and re.fullmatch('sha256:[a-f0-9]{64}',layer) for layer in layers)):
+            raise ValueError()
+    except (ValueError,TypeError,RecursionError):return 'UNKNOWN layer inventory'
+    n=len(layers)
+    level=('HOLD source build budget reached' if n>=90 else
+           'REVIEW nearing source build budget' if n>=80 else 'within source build budget')
+    return f'{n}/90 layers | {level} | image {image[7:19]}'
 
 def poll_execution(role,deadline,now=None,uptime=None):
     """Report the temporary poll separately from release and runtime evidence."""
@@ -334,6 +364,7 @@ def readiness(server,worker):
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
     retention()
     if server or worker:print("Application patcher",patch_version())
+    if server:print("Temporary server source poller",dev_version())
     for role,found in [('server',server),('worker',worker)]:
         if not found:continue
         print(role,'daily image check',patch_execution(role))
@@ -661,9 +692,11 @@ def report(full=True):
                 # Public, broker and observer share the same tested API image.
                 images=set().union(*running.values()) if all(running.values()) else set()
                 print('api last tested candidate',runtime_check('api',images))
+                print('api source layers',source_depth(images))
             else:
                 for kind,images in running.items():
                     print(kind,'last tested candidate',runtime_check(kind,images))
+                    if kind=='website':print('website source layers',source_depth(images))
     if full and 'worker' in detected:print('Worker source',worker_source())
     if full and 'site' in detected:
         print('Website source',website_source())
