@@ -97,6 +97,39 @@ class Review(unittest.TestCase):
             self.assertNotIn('<img',screen)
             self.assertFalse(self.writes)
 
+    def test_confirm_reviewed_edition_without_replaying_dot(self):
+        self.app.dot=dict(id=1113,title=row()['data']['title'],summary='Approved text',
+                          expected=2,rationale='Useful',cover='',alt='')
+        page=self.req()
+        preview=self.req(form(page,'preview','Approved text'))
+        self.assertFalse(self.writes)
+        confirmation=self.req(form(preview,'approve','Approved text'))
+        self.assertIn('href="/?version=3"',confirmation)
+        checked=self.req(query='version=3')
+        self.assertIn('Approved text',checked)
+        self.assertNotIn('Dot suggestion',checked)
+        self.assertIn('href="/?version=2"',checked)
+        self.req(code=409)
+        self.assertEqual(len(self.writes),1)
+
+    def test_laptop_seed_warning(self):
+        self.app.dot=dict(id=1113,title=row()['data']['title'],summary='Text',
+                          expected=2,rationale='Useful',cover='',alt='')
+        for version in (1,2):
+            self.current['data'].update(cover='laptop.webp',cover_version=version)
+            with patch.object(self.app,'backend',side_effect=lambda path:
+                              {'version':version} if path=='media/laptop' else self.current):
+                self.assertEqual('separate illustration' in self.req(),version==1)
+        self.assertFalse(self.writes)
+
+    def test_review_instructions_match_files(self):
+        root=Path(__file__).parent
+        for filename in ['editor.py','drafts.py']:
+            digest=hashlib.sha256((root/filename).read_bytes()).hexdigest()
+            for doc in ['EDITOR.md','README.md']:
+                self.assertEqual([digest],re.findall(r'^([0-9a-f]{64})  '+re.escape(filename)+r'$',
+                                                     (root/doc).read_text(),re.M))
+
     def test_auth(self):
         self.req(HTTP_AUTHORIZATION='',code=401)
         self.req(HTTP_AUTHORIZATION=basic('other'),code=401)

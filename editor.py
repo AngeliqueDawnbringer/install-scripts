@@ -156,7 +156,8 @@ class Portal:
         data=edition['data'].copy()
         label='Restore edition '+str(selected) if restoring else 'Review summary'
         head=f'<small>ARTICLE {self.article} · CURRENT EDITION {version}</small><h1>{e(data["title"])}</h1>'
-        nav='<nav><a href="/">Current edition</a>'
+        latest=f'/?version={version}' if self.dot and selected else '/'
+        nav=f'<nav><a href="{latest}">Current edition</a>'
         cursor=selected or version
         if cursor>1:nav+=f'<a href="/?version={cursor-1}">← Edition {cursor-1}</a>'
         if cursor<version:nav+=f'<a href="/?version={cursor+1}">Edition {cursor+1} →</a>'
@@ -178,7 +179,7 @@ class Portal:
                     panel+=f'<p>Proposal prepared for edition {version}.</p>'
                 else:
                     panel+='<p><b>Source edition unknown.</b> Compare this suggestion with the current article before approving any edits.</p>'
-                if key in ('dawn','linux','firewall','threats') and media['version']==1:
+                if key in ('dawn','linux','firewall','threats','laptop') and media['version']==1:
                     panel+=f'''<p>The site may display a separate illustration from the website release.
 <a href="https://new.dawnbringer.net/blog/{self.article}/" target="_blank" rel="noopener noreferrer">Check the current staging cover</a> before proposing a replacement.</p>'''
                 panel+=f'<h3>Current summary</h3><p>{e(data.get("summary",""))}</p>'
@@ -223,7 +224,7 @@ class Portal:
         need(self.backend('media/'+key)['version']==data['cover_version'],'409 Conflict','Cover changed. Review the media separately.')
         result=self.backend(self.path,payload)
         need(result=={'id':self.article,'version':version+1,'live':True},'502 Bad Gateway','Check history before retrying.')
-        return head+f'<section><h2>Edition {version+1} published</h2><a href="/">Check current edition</a></section>'
+        return head+f'<section><h2>Edition {version+1} published</h2><a href="/?version={version+1}">Check published edition {version+1}</a></section>'
 
     def __call__(self,env,start):
         status='200 OK'

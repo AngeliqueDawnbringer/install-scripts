@@ -17,8 +17,8 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-a3357523429702a2c3005f229135acb7a04fe241126e548c5e37aac79e628d31  editor.py
-5c523785afd694ab727c23547b25321598074ed712add2c1df33aa85701e13f2  drafts.py
+4f66da99dfedee1bb6e8d15ff33b1d3f9b523548500dc27d6bf4d44f4d09588e  editor.py
+f9c8190d94801ac13a1596ae7f7d1434b0113122f1405ed1290adad209437d70  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113
 )
@@ -31,7 +31,7 @@ The launcher builds a disposable review container and checks for one staging pub
 3. Open http://127.0.0.1:18765/ in a private browser window. Use editor and the password shown only in the first terminal. Confirm the article ID, current edition, original source and any proposed summary. A suggestion stays local until reviewed.
 4. Preview the changes. Only the explicit approval button submits a write to the private publisher. A source change invalidates the approval. If the result is unclear, reopen the current edition before trying again.
 5. For rollback, select the earlier edition, preview every difference and explicitly approve a new edition. Withdrawn editions and conflicting cover revisions are blocked. Avoid concurrent media replacements. The publisher checks the article version atomically, while the separate media check runs immediately before submission.
-6. Reopen the current edition and verify its number and staging article. Close the private browser and tunnel. Press Enter in the first terminal to stop the disposable container. Authentication expires within an hour. Verify the printed container ID is absent with `sudo docker ps -a --filter id=CONTAINER_ID`. If the terminal was killed abruptly, inspect and stop only that session by its ID.
+6. Follow “Check published edition” to verify the approved text and edition number against staging. This link opens the exact edition without reapplying a Dot suggestion. A suggestion pinned to an earlier edition will still be refused at the original session URL. Close the private browser and tunnel. Press Enter in the first terminal to stop the disposable container. Authentication expires within an hour. Verify the printed container ID is absent with `sudo docker ps -a --filter id=CONTAINER_ID`. If the terminal was killed abruptly, inspect and stop only that session by its ID.
 
 ## Restricted hostname
 
