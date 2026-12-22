@@ -37,9 +37,9 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
     for name in p.GROUPS['api']:
         folder=sockets/name
         folder.mkdir(parents=True)
-        folder.chmod(0o777)
+        folder.chmod(0o700)
         services[name]={'image':'dawn-api-local:patch-current','network_mode':'none','read_only':True,
-            'command':['python3','-B','/test.py',name],'user':'32001:32001',
+            'command':['python3','-B','/test.py',name],'user':f'{os.getuid()}:{os.getgid()}',
             'volumes':[str(folder)+':/socket',str(fixture)+':/test.py:ro']}
     cfg.write_text(json.dumps({'services':services}))
     candidate=p.docker('image','inspect','--format','{{.Id}}','dawn-patch-api:tested')
@@ -53,7 +53,12 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
     try:
         p.dc('api',cfg,'up','-d','--pull','never')
         with patch.object(p,'Path',side_effect=paths):
-            time.sleep(2)
+            for _ in range(50):
+                if all((sockets/name/'http.sock').is_socket() for name in ('public','broker')):break
+                time.sleep(.2)
+            else:
+                print(p.dc('api',cfg,'logs','--tail','10'))
+                raise RuntimeError('Fixture sockets unavailable')
             p.health('api',cfg)
             assert p.current('api',cfg)==prior
             record=root/'api.pending'
