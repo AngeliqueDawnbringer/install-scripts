@@ -17,7 +17,7 @@ class Patches(unittest.TestCase):
         self.cfg.touch()
         self.old=dict.fromkeys(p.GROUPS['web'],A)
         self.new=dict.fromkeys(self.old,B)
-        for key,value in dict(ROOT=self.root,dc=Mock(return_value=''),current=Mock(return_value=self.old),health=Mock(),docker=Mock(return_value='/'),
+        for key,value in dict(ROOT=self.root,dc=Mock(return_value=''),current=Mock(return_value=self.old),health=Mock(),docker=Mock(side_effect=lambda *a: '/' if a[0]=='info' else a[-1] if a[0]=='image' else None),
                               build=Mock(return_value=B),apply=Mock()).items():
             pair=patch.object(p,key,value)
             pair.start()
@@ -36,6 +36,35 @@ class Patches(unittest.TestCase):
         p.build.return_value=A
         p.patch('web',self.cfg,True)
         p.apply.assert_not_called()
+
+    def test_compose_changed_while_building(self):
+        def changed(*args):
+            self.cfg.write_text('different')
+            return B
+        p.build.side_effect=changed
+        with self.assertRaisesRegex(RuntimeError,'Compose changed during build'):
+            p.patch('web',self.cfg,True)
+        p.apply.assert_not_called()
+        self.assertFalse((self.root/'web.pending').exists())
+
+    def test_recovery_rechecks_journal_before_retagging(self):
+        self.completed()
+        plan=json.loads((self.root/'web.last').read_text())
+        record=self.root/'web.pending'
+        for change in (dict(compose_sha256='0'*64),dict(changed=['cache']),
+                       dict(new=dict(self.new,postgres=B)),dict(old=dict(self.old,cache='wrong')),
+                       dict(changed=list(self.old)+['website'])):
+            record.write_text(json.dumps(dict(plan,**change)))
+            with self.subTest(keys=list(change)),self.assertRaises(RuntimeError):p.recover('web',self.cfg,record)
+            self.assertTrue(record.exists())
+        record.write_text(json.dumps(plan))
+        p.docker.side_effect=None
+        p.docker.return_value=B
+        with self.assertRaisesRegex(RuntimeError,'image unavailable'):p.recover('web',self.cfg,record)
+        self.cfg.write_text('different')
+        with self.assertRaisesRegex(RuntimeError,'Compose changed'):p.recover('web',self.cfg,record)
+        p.apply.assert_not_called()
+        self.assertTrue(record.exists())
 
     def test_recover(self):
         p.apply.side_effect=[RuntimeError('candidate unhealthy'),None]
@@ -69,7 +98,7 @@ class Patches(unittest.TestCase):
         p.patch('web',self.cfg,True)
         p.apply.reset_mock()
         p.current.return_value=self.new
-        p.docker.side_effect=lambda *args: '/' if args[0]=='info' else A
+        p.docker.side_effect=lambda *args: '/' if args[0]=='info' else args[-1] if args[-1] in (A,B) else A
 
     def test_undo(self):
         self.completed()

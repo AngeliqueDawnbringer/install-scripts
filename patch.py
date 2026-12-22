@@ -227,18 +227,35 @@ def apply(group,cfg,images,changed):
             if attempt==14:raise
             time.sleep(2)
 
+def validate_plan(group,cfg,plan):
+    # Both automatic recovery and operator rollback must match the same release.
+    require(plan['config']==str(cfg) and plan.get('compose_sha256')==hashlib.sha256(cfg.read_bytes()).hexdigest(),
+            'Compose changed or patch predates guarded recovery')
+    before,after=plan['old'],plan['new']
+    for images in (before,after):
+        require(set(images)==set(GROUPS[group]) and all(re.fullmatch(DIGEST,x) for x in images.values()),
+                'Invalid patch inventory')
+        if group=='api':require(len(set(images.values()))==1,'Mixed API release')
+    targets=plan['changed']
+    require(targets and sorted(targets)==sorted(s for s in before if before[s]!=after[s]),'Invalid patch targets')
+    return before,after,targets
+
 def recover(group,cfg,journal):
     plan=json.loads(journal.read_text())
-    require(plan['config']==str(cfg) and set(plan['old'])==set(GROUPS[group]),'Release changed, review interrupted patch')
-    require(set(plan['changed'])<=set(GROUPS[group]),'Invalid patch record')
+    before,after,targets=validate_plan(group,cfg,plan)
     # Never overwrite a newer development release after an interrupted switch.
-    for service in plan['changed']:
+    for service in GROUPS[group]:
         cid=dc(group,cfg,'ps','--all','-q',service)
         if cid:
             found=docker('inspect','--format','{{.Image}}',cid)
-            require(found in (plan['old'][service],plan['new'][service]),'Recovery held after another deployment')
+            require(found in (before[service],after[service]),'Recovery held after another deployment')
+        else:
+            require(service in targets,'Recovery held for missing unchanged service')
+    # Resolve every rollback image before touching the first service.
+    for image in set(before[s] for s in targets):
+        require(docker('image','inspect','--format','{{.Id}}',image)==image,'Recovery image unavailable')
     print('Restoring previous images',group,flush=True)
-    apply(group,cfg,plan['old'],plan['changed'])
+    apply(group,cfg,before,targets)
     journal.unlink()
 
 def capacity():
@@ -252,14 +269,7 @@ def rollback(group,cfg):
     require(not journal.exists(),'Interrupted switch needs recovery')
     require(last.is_file(),'No previous patch recorded')
     plan=json.loads(last.read_text())
-    require(plan['config']==str(cfg) and plan.get('compose_sha256')==hashlib.sha256(cfg.read_bytes()).hexdigest(),
-            'Compose changed or patch predates guarded rollback')
-    before,after=plan['old'],plan['new']
-    for images in (before,after):
-        require(set(images)==set(GROUPS[group]) and all(re.fullmatch(DIGEST,x) for x in images.values()),
-                'Invalid patch inventory')
-    targets=plan['changed']
-    require(targets and sorted(targets)==sorted(s for s in before if before[s]!=after[s]),'Invalid patch targets')
+    before,after,targets=validate_plan(group,cfg,plan)
     capacity()
     for service in targets:
         previous='dawn-patch-'+kind(service)+':previous'
@@ -284,6 +294,7 @@ def patch(group,cfg,activate):
         require(activate,'Interrupted deployment needs recovery')
         recover(group,cfg,journal)
         return
+    manifest=hashlib.sha256(cfg.read_bytes()).hexdigest()
     old=current(group,cfg)
     health(group,cfg)
     capacity()
@@ -301,8 +312,9 @@ def patch(group,cfg,activate):
     require(current(group,cfg)==old,'Concurrent deployment')
     health(group,cfg)
     capacity()
+    require(hashlib.sha256(cfg.read_bytes()).hexdigest()==manifest,'Compose changed during build')
     for service in changed:docker('tag',old[service],'dawn-patch-'+kind(service)+':previous')
-    record=dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),old=old,new=new,changed=changed,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    record=dict(config=str(cfg),compose_sha256=manifest,old=old,new=new,changed=changed,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
     write(journal,json.dumps(record).encode())
     try:
         apply(group,cfg,new,changed)

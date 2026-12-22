@@ -1,5 +1,6 @@
 """Disposable Docker tests, only for a GitHub-hosted CI runner."""
 import os
+import hashlib
 from pathlib import Path
 import tempfile
 import sys
@@ -65,7 +66,7 @@ socketserver.UnixStreamServer(path,Handler).serve_forever()
             assert p.current('api',cfg)==prior
             os.environ['DAWN_REV']='patch-current'
             record=root/'api.pending'
-            p.write(record,json.dumps(dict(config=str(cfg),old=prior,new=updated,changed=list(services))).encode())
+            p.write(record,json.dumps(dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),old=prior,new=updated,changed=list(services))).encode())
             p.apply('api',cfg,updated,list(services))
             assert p.current('api',cfg)==updated
             p.recover('api',cfg,record)
@@ -136,7 +137,7 @@ http {
         p.health('web',cfg)
         assert p.current('web',cfg)==prior
         record=root/'web.pending'
-        p.write(record,json.dumps(dict(config=str(cfg),old=prior,new=updated,changed=changed)).encode())
+        p.write(record,json.dumps(dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),old=prior,new=updated,changed=changed)).encode())
         p.apply('web',cfg,updated,changed)
         assert p.current('web',cfg)==updated
         p.recover('web',cfg,record)

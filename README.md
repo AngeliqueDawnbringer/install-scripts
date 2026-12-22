@@ -81,7 +81,7 @@ Download into a private directory on each host and verify the checksum against t
 
 ```bash
 curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/patch.py
-echo 'e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56  patch.py' | sha256sum -c -
+echo '35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070  patch.py' | sha256sum -c -
 ```
 
 Only after a successful checksum use one of the following commands.
@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '38f713018f96fc0568ffea4ede20df85bde60c3dd2000acb404d7ddf0dbb5849  monitor.py' | sha256sum -c -
+  echo '2beca21e7baa8c43087eced7b4fb817c130109c22ecaae1869e634c213ee60dd  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -314,3 +314,7 @@ For a separate website check run `python3 verify_release.py --experience` to ver
 Run `python3 verify_release.py --details --saved-details --covers --experience --api-source c71ab629dbeb7e63351b` from a workstation with Python 3.10 or later for this API runtime. Use the reviewed source fingerprint for any later runtime. This checks website HTML, cached feeds, the public fleet count and an existing report for Dawnbringer. It never follows document links, runs AMP or submits a live lookup.
 
 The initial selector must already contain all five records for the selected domain. A live detail exposes one record, up to two follow-up reads and one report. A saved detail exposes only the existing Service Map. The optional cover check compares all nine homepage cards with the archive and catches duplicate cover references or mismatched thumbnails. Check the actual image responses separately. If a check fails during a switch, record the error and repeat the complete check after the switch. Hold further releases on persistent failures.
+
+### Recovery before a patch switch
+
+Before replacing the installed patcher, check the latest read-only monitor report. Resolve any pending patch with the matching installer first. Keep the original journal and rollback images. A changed Compose manifest, missing previous image, unexpected service or different deployment now holds recovery before any service is recreated. Investigate the drift before retrying. Do not edit or remove journals to force a switch. This update changes only the application patcher and can be installed with the server or worker command above. It does not require updating the development timer.
