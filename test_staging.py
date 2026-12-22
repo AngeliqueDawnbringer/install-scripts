@@ -7,6 +7,13 @@ poll=runpy.run_path(str(Path(__file__).with_name('site.py')))['poll']
 g=poll.__globals__
 
 class Stage(unittest.TestCase):
+    def test_supply_ci_metadata_is_not_a_runtime_path(self):
+        allowed=g['allowed']
+        self.assertTrue(allowed('.github/workflows/supply.yml\0tests/supply/lock.json\0views/published-field.php\0'))
+        for path in ('.github/workflows/other.yml','.github/workflows/supply.yml.bak','.github/actions/build/action.yml',
+                     'stack/compose.yaml','stack/Dockerfile','stack/feed.sql','install.sh','deploy/host.conf'):
+            self.assertFalse(allowed('.github/workflows/supply.yml\0views/home.php\0'+path+'\0'),path)
+
     def simulate(self,scenario):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
@@ -16,8 +23,8 @@ class Stage(unittest.TestCase):
             (base/'website-revision').write_text(rev)
             (base/rev).mkdir()
             def cmd(*args,**kw):
-                if 'diff' in args and scenario=='docs' and 'public' in args:return ''
-                if 'diff' in args:return ('stack/compose.yaml' if scenario=='blocked' else 'views/home.php')+'\0'
+                if 'diff' in args and scenario in ('docs','metadata') and 'public' in args:return ''
+                if 'diff' in args:return ('stack/compose.yaml' if scenario=='blocked' else '.github/workflows/supply.yml\0tests/supply/lock.json' if scenario=='metadata' else '.github/workflows/supply.yml\0tests/supply/lock.json\0views/home.php')+'\0'
                 if 'archive' in args:(Path(args[5].split('=',1)[1])).touch()
             old,new='sha256:'+'1'*64,'sha256:'+'2'*64
             sequence=[target,'web','cache','127.0.0.1:18081','dawn-web-website',old,new,
@@ -32,16 +39,20 @@ class Stage(unittest.TestCase):
                 if scenario in ('blocked','failure','downgrade','drift','wrong','expiry'):
                     with self.assertRaises(RuntimeError):poll()
                 else:poll()
-                self.assertEqual(build.call_count,int(scenario not in ('blocked','docs','unchanged')))
+                self.assertEqual(build.call_count,int(scenario not in ('blocked','docs','metadata','unchanged')))
                 self.assertEqual(checks.call_count,dict(success=1,failure=2,wrong=1).get(scenario,0))
                 self.assertEqual((base/'staging-active').exists(),scenario=='success')
                 self.assertEqual((base/'staging-failed').exists(),scenario in ('failure','wrong','downgrade'))
                 self.assertTrue(all(c.args[-1]=='website' for c in calls.call_args_list if 'up' in c.args))
+                for c in calls.call_args_list:
+                    if 'archive' in c.args:
+                        self.assertNotIn('.github',c.args)
+                        self.assertNotIn('tests',c.args)
                 if scenario in ('failure','wrong'):calls.assert_any_call('docker','tag',old,'dawn-web-website')
                 if scenario not in ('success','failure','wrong'):
                     self.assertFalse(any('tag' in c.args or 'up' in c.args for c in calls.call_args_list))
     def test_scenarios(self):
-        for case in ('unchanged','blocked','docs','success','failure','downgrade','drift','wrong','expiry'):
+        for case in ('unchanged','blocked','docs','metadata','success','failure','downgrade','drift','wrong','expiry'):
             with self.subTest(case=case):self.simulate(case)
 
     def test_website_isolation(self):
