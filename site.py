@@ -4,7 +4,7 @@ from pathlib import Path
 
 HOST = "new.dawnbringer.net"
 REPO = "AngeliqueDawnbringer/dawnbringer.net"
-REV = "781e8b7c0f5464997d60fa9b487b80b41e9c850e"
+REV = "6e332c255860d1dc68e091cfb2f054a0e7150006"
 BASE = Path("/opt/dawn-web")
 STATE = Path("/var/lib/dawn-web")
 SRC = BASE / REV
@@ -46,18 +46,25 @@ def profile():
     record = json.loads(read(*web, "get", "settings"))
     data = record["data"]
     default = json.loads((SRC/"stack/settings.json").read_text())["data"]
-    if record["version"] != 1 or data.get("background") or any(data.get(k)!=v for k,v in default.items() if k!="email"):
-        print("Keeping edited profile.")
-        return
-    data.update(
+    starter = dict(default, email=data["email"], background="")
+    expanded = dict(starter,
         bio="I’m Angelique Dawnbringer. I started tinkering with computers at five. More than 30 years in IT later, I still want to know what happens when something breaks.",
         work="As a CISO, security consultant and ethical hacker, I work with the people who design systems and the teams who keep them running. We trace where information goes, decide who needs access and test how to recover when a control fails.",
         blog_intro="Browse my field notes and tutorials on security, infrastructure, AI and data protection."
     )
-    run(*web, "put", "settings", input=json.dumps({"expected":1,"data":data}),capture=True)
+    if data not in (starter, expanded):
+        print("Keeping edited profile.")
+        return
+    expanded.update(
+        headline="Seamless,",
+        accent="simplified IT.",
+        intro="Practical guides and tools to help you secure cloud services, troubleshoot networks and protect your data.",
+        blog_intro="Field notes and practical guides on cybersecurity, cloud infrastructure and AI."
+    )
+    run(*web, "put", "settings", input=json.dumps({"expected":record["version"],"data":expanded}),capture=True)
 
 def check():
-    for path, marker in [("/", "Interactive Service Map"), ("/about/", "Why I write"),
+    for path, marker in [("/", "DNS record inspector"), ("/about/", "Why I write"),
                          ("/experience/", "Networks and infrastructure"), ("/tools/", "Worker status"),
                          ("/tools/services/", "Fictional owner map"), ("/blog/", "Article archive"),
                          ("/sitemap.xml", "/experience/")]:
