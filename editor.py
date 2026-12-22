@@ -179,7 +179,8 @@ class Portal:
                 else:
                     panel+='<p><b>Source edition unknown.</b> Compare this suggestion with the current article before approving any edits.</p>'
                 if key in ('dawn','linux','firewall','threats') and media['version']==1:
-                    panel+='<p>The site may display a separate illustration from the website release. Check the visible cover before proposing a replacement.</p>'
+                    panel+=f'''<p>The site may display a separate illustration from the website release.
+<a href="https://new.dawnbringer.net/blog/{self.article}/" target="_blank" rel="noopener noreferrer">Check the current staging cover</a> before proposing a replacement.</p>'''
                 panel+=f'<h3>Current summary</h3><p>{e(data.get("summary",""))}</p>'
                 suggestion=doc['summary'] or data.get('summary','')
                 if doc['cover']:
@@ -247,7 +248,7 @@ def create():
     return app
 
 IMAGE='dawn-editor:session'
-DRAFT_SHA='5c523785afd694ab727c23547b25321598074ed712add2c1df33aa85701e13f2'
+DRAFT_SHA='f9c8190d94801ac13a1596ae7f7d1434b0113122f1405ed1290adad209437d70'
 TOKEN='/var/lib/dawn-web/publish_token'
 DOCKERFILE="""FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends gunicorn python3 && rm -rf /var/lib/apt/lists/*

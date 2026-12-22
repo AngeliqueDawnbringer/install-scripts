@@ -27,4 +27,17 @@ class EditorialTest(unittest.TestCase):
             self.row['data']['body']='<p>'+text+'</p>'
             self.assertFalse(propose(self.row)['proposal'])
 
+    def test_only_visible_prose(self):
+        for hidden in ['<div hidden><p>{}</p></div>', '<p aria-hidden="true">{}</p>',
+                       '<p><span style="display: none">{}</span></p>',
+                       '<p><kbd>{}</kbd></p>', '<div hidden><div></div><p>{}</p></div>',
+                       '<blockquote><p>{}</p></blockquote>', '<p><s>{}</s></p>']:
+            self.row['data']['body']=hidden.format('Hidden '+self.text)+'<p>'+self.text+'</p>'
+            self.assertEqual(propose(self.row)['proposal'],{'summary':self.text},hidden)
+
+    def test_truthy_flags_are_not_live(self):
+        for flag in ['false',1,{},None]:
+            self.row['live']=flag
+            with self.assertRaises(ValueError):propose(self.row)
+
 if __name__=='__main__':unittest.main()

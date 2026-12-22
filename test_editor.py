@@ -91,7 +91,11 @@ class Review(unittest.TestCase):
         self.current['version']=2
         self.current['data'].update(cover='linux.webp',cover_version=1)
         with patch.object(self.app,'backend',side_effect=lambda path: {'version':1} if path=='media/linux' else self.current):
-            self.assertIn('separate illustration',self.req())
+            screen=self.req()
+            self.assertIn('separate illustration',screen)
+            self.assertIn('href="https://new.dawnbringer.net/blog/1113/" target="_blank" rel="noopener noreferrer"',screen)
+            self.assertNotIn('<img',screen)
+            self.assertFalse(self.writes)
 
     def test_auth(self):
         self.req(HTTP_AUTHORIZATION='',code=401)
