@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '2beca21e7baa8c43087eced7b4fb817c130109c22ecaae1869e634c213ee60dd  monitor.py' | sha256sum -c -
+  echo 'dec13ea6de8c8cef86f49371ac1307eae4b88ea4cda2fda60144ec3f71f61b44  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -156,8 +156,9 @@ Use a private working directory on each host. The following monitor is read-only
 Record a snapshot before and after the development deadline on both machines. Watch mode refreshes release and container state every 15 seconds and the more expensive readiness checks every 15 minutes. Unavailable evidence is marked UNKNOWN. Keep the report private.
 
 - Compare the staging SHA, recorded release and running image IDs independently. Inspect failed service results, held releases, patch journals and the most recent successful health checks. Use the role-specific patch status command above if installed.
-- Check free space on the Docker and backup filesystems. Review the API inventory above five revision tags. This is a warning threshold. Older development updaters leave revision tags. The current version alternates two API tags. Keep all active, stopped-container, pending, recovery and known-good images. The monitor never deletes images or build cache. Do not globally prune the shared host.
+- Check free space on the Docker and backup filesystems, including the default restore staging area at `/var/cache/dawn-backup`. The monitor flags fewer than 5% available inodes even if plenty of bytes remain. Verify any custom work directory separately. Review the API inventory above five revision tags. This is a warning threshold. Older development updaters leave revision tags. The current version alternates two API tags. Keep all active, stopped-container, pending, recovery and known-good images. The monitor never deletes images or build cache. Do not globally prune the shared host.
 - The monitor looks for standard local Restic snapshots tagged by role, plus the corresponding isolated restore success message from the verification service. Eight hours for snapshots and eight days for restore checks allow for the six-hour and weekly schedules. Confirm the latest unit results too. Custom repositories require independent evidence. Missing logs, local-only snapshots or a recent save alone cannot establish recoverability. Verify off-host custody separately. Never test a restore against a running database.
+- Each web and API backup review checks the last snapshot and isolated restore log separately against the standard save and verify services and timers. A failed, disabled, missing or running check requires review even with recent timestamps. The restore log does not identify a specific snapshot. Never infer that the latest backup was tested from its age alone.
 - Check default certificate files and investigate expiry warnings under 14 days. Confirm custom certificate paths and what TLS actually serves separately. No DNS or certificate changes are made.
 - Confirm the temporary timers stop after their next expired tick. Verify worker update and enrollment services, existing maintenance and the independent patch timers. Record any unverified hosts, failed updates, outstanding recovery and the last working revisions before handing over. Do not rerun development installation to check status.
 

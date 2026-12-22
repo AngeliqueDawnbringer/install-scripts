@@ -264,3 +264,33 @@ class WebsiteCode(unittest.TestCase):
             git.side_effect=OSError()
             run.side_effect=[cid,rows]
             self.assertIn('UNKNOWN',m.website_source())
+
+class ReadinessEvidence(unittest.TestCase):
+    def test_backup_age_never_hides_failure(self):
+        for fault in ('ok','absent','stale','verify-failed','save-disabled','running','missing'):
+            def show(*args):
+                self.assertEqual(args[:2],('systemctl','show'))
+                unit=args[2]
+                if fault=='missing':return ''
+                if unit.endswith('.timer'):
+                    if fault=='save-disabled' and '-save.' in unit:return 'LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled'
+                    return 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled'
+                if fault=='verify-failed' and '-verify.' in unit:return 'LoadState=loaded\nActiveState=failed\nResult=exit-code'
+                if fault=='running':return 'LoadState=loaded\nActiveState=activating'
+                return 'LoadState=loaded\nActiveState=inactive\nResult=success\nExecMainStatus=0'
+            with patch.object(m,'command',side_effect=show),patch.object(m,'snapshot',return_value=None if fault=='absent' else 999999),patch.object(m,'restore_evidence',return_value=1 if fault=='stale' else 999900),contextlib.redirect_stdout(io.StringIO()) as out:
+                result=m.backup_evidence('api',1000000)
+            self.assertEqual(result.startswith('REVIEW'),fault!='ok')
+            if fault=='verify-failed':self.assertIn('FAILED',out.getvalue())
+            if fault=='save-disabled':self.assertEqual(result,'REVIEW save')
+            if fault=='stale':self.assertEqual(result,'REVIEW verify')
+
+    def test_capacity_inodes_and_absent_mounts(self):
+        from types import SimpleNamespace
+        with patch.object(m.shutil,'disk_usage',return_value=(100*2**30,0,50*2**30)),patch.object(m.os,'statvfs',return_value=SimpleNamespace(f_files=100,f_favail=2)),contextlib.redirect_stdout(io.StringIO()) as out:
+            m.capacity('/test')
+        self.assertIn('LOW free inodes',out.getvalue())
+        self.assertNotIn('LOW free space',out.getvalue())
+        with patch.object(m.shutil,'disk_usage',side_effect=OSError()),contextlib.redirect_stdout(io.StringIO()) as out:
+            m.capacity('/missing')
+        self.assertIn('Capacity UNKNOWN',out.getvalue())

@@ -42,7 +42,7 @@ def snapshot(role,base=Path('/etc/dawn-backup')):
                                 'snapshots','--tag','dawn-'+role,'--latest','1','--json'))
         if not isinstance(data,list):return
         times=[dt.datetime.fromisoformat(item['time'].replace('Z','+00:00')) for item in data
-               if 'dawn-'+role in item['tags']]
+               if isinstance(item['tags'],list) and 'dawn-'+role in item['tags']]
         if times and all(t.tzinfo for t in times):return max(times).timestamp()
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError):pass
 
@@ -231,6 +231,43 @@ def runtime_check(kind,images,now=None):
     match='matches running image' if images=={image} else 'running match unconfirmed'
     return f'{old_os} {old} -> {new_os} {new} {change} {image[7:19]} {match} · '+freshness(stamp,30,now)
 
+def backup_evidence(role,now=None):
+    """Report each timestamp separately. A log alone cannot prove a particular snapshot works."""
+    reasons=[]
+    for action,stamp,limit in [('save',snapshot(role),8),('verify',restore_evidence(role),192)]:
+        age=freshness(stamp,limit,now)
+        name='dawn-'+role+'-'+action
+        state=command('systemctl','show',name+'.service','-p','LoadState,ActiveState,Result,ExecMainStatus')
+        data=dict(line.split('=',1) for line in state.splitlines() if '=' in line)
+        timer=timer_state(name+'.timer',True)
+        if data.get('LoadState')!='loaded':result='UNKNOWN'
+        elif data.get('ActiveState')=='failed' or data.get('Result') not in ('success',None,''):
+            result='FAILED'
+        elif data.get('ActiveState')=='activating':result='in progress'
+        elif data.get('ActiveState')=='inactive' and data.get('Result')=='success' and data.get('ExecMainStatus')=='0':
+            result='no reported failure'
+        else:result='UNKNOWN'
+        print(role,action,'snapshot' if action=='save' else 'restore verification log',age,'| service',result,'| timer',timer)
+        if not age.startswith('recent ') or result!='no reported failure' or timer!='active and enabled':
+            reasons.append(action)
+    return ('REVIEW '+', '.join(reasons)) if reasons else 'Recent local evidence only. Confirm off-host recovery separately.'
+
+def capacity(path):
+    try:
+        total,_,free=shutil.disk_usage(path)
+        fs=os.statvfs(path)
+        if total<=0:raise ValueError()
+    except (OSError,ValueError):
+        print('Capacity UNKNOWN',path)
+        return
+    print(path,'%.1f GiB free (%.0f%%)'%(free/2**30,100*free/total))
+    if free<max(4*2**30,total//10):print('LOW free space',path)
+    if fs.f_files>0 and fs.f_favail>=0:
+        pct=100*fs.f_favail/fs.f_files
+        print(path,'%.1f%% inodes available'%pct)
+        if pct<5:print('LOW free inodes',path)
+    else:print('Inode capacity UNKNOWN',path)
+
 def readiness(server,worker):
     print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
@@ -243,8 +280,9 @@ def readiness(server,worker):
     for group in PATCH_SCOPES:
         if (worker if group=='worker' else server):print(group,'patch rollback inventory',rollback_images(group))
     if server:
+        capacity('/var/cache/dawn-backup')
         for role in ('web','api'):
-            print(role,'local snapshot',freshness(snapshot(role),8),'restore verification log',freshness(restore_evidence(role),192))
+            print(role,'backup review',backup_evidence(role))
             for action in ('save','verify'):unit_status('dawn-'+role+'-'+action+'.service')
         for name in ('issuer','ca'):certificate(name,Path('/var/lib/dawn-api/public',name+'.pem'))
         for domain in ('new','api','broker'):
@@ -278,7 +316,8 @@ WEB_ROOT='/opt/dawn-web/fd453edee6ad92dc6bfdaf00a56f3894842a5a5b'
 WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php',
            'views/header.php','views/footer.php','views/home.php','views/about.php',
            'views/published.php','views/observation-map.php','views/saved-record.php',
-           'views/styles/tools.php')
+           'views/published-report.php','views/blog.php','views/article.php',
+           'views/styles/blog.php','views/styles/tools.php')
 
 def website_source():
     import hashlib
@@ -375,11 +414,9 @@ def report(full=True):
         readiness(bool(detected & {"api","site"}),"worker" in detected)
     root=command('docker','info','--format','{{.DockerRootDir}}')
     print()
+    if not root:print('Docker data capacity UNKNOWN')
     for path in dict.fromkeys(['/opt','/var/lib','/var/backups',root]):
-        if path and Path(path).is_dir():
-            total,_,free=shutil.disk_usage(path)
-            print(path, '%.1f GiB free (%.0f%%)'%(free/2**30,100*free/total))
-            if free<max(4*2**30,total//10):print('LOW free space',path)
+        if path:capacity(path)
     print('Recorded revisions and running image IDs are separate evidence. A service start alone does not prove a successful release.')
 
 if __name__=='__main__':
