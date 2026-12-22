@@ -88,6 +88,57 @@ def retention():
     print('Previous tags',', '.join(sorted(rollback)) or 'none seen')
     print('Inventory only. Untagged layers and build cache are outside this count.')
 
+PATCH_SCOPES={'web':('dawn-web',('website','publisher','cache')),
+              'api':('dawn-api',('public','broker','observer')),
+              'worker':('dawn-mail-worker',('mail',))}
+
+def rollback_images(group,root=Path('/opt/dawn-patch')):
+    """Only compare the images. Compose and health gates still belong to patch.py."""
+    project,services=PATCH_SCOPES[group]
+    if (root/(group+'.pending')).exists():return 'HELD interrupted switch'
+    record=root/(group+'.last')
+    if not record.is_file():return 'No readable completed patch record'
+    try:
+        if record.is_symlink() or record.stat().st_size>32768:return 'UNKNOWN patch record'
+        plan=json.loads(record.read_text())
+        old,new=plan['old'],plan['new']
+        for images in (old,new):
+            if not isinstance(images,dict) or set(images)!=set(services) or not all(
+                    re.fullmatch('sha256:[a-f0-9]{64}',v) for v in images.values()):
+                return 'UNKNOWN patch inventory'
+        changed=sorted(s for s in services if new[s]!=old[s])
+        if not changed or sorted(plan['changed'])!=changed or not re.fullmatch('[a-f0-9]{64}',plan['compose_sha256']):
+            return 'UNKNOWN patch metadata'
+    except (OSError,ValueError,TypeError,KeyError,RecursionError):
+        return 'UNKNOWN patch record'
+    for service in services:
+        cid=command('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project='+project,
+                    '--filter','label=com.docker.compose.service='+service)
+        if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN running container for '+service
+        image=command('docker','inspect','--format','{{.Image}}',cid)
+        if not image:return 'UNKNOWN running image for '+service
+        if image!=new[service]:return 'SUPERSEDED or changed deployment for '+service
+    for service in changed:
+        kind='api' if group=='api' else service
+        tag='dawn-patch-'+kind+':previous'
+        prior=command('docker','image','inspect','--format','{{.Id}}',tag)
+        if prior!=old[service]:return 'REVIEW previous image missing, changed or unreadable for '+service
+    return 'Current and previous IDs match journal. Compose and health checks still required.'
+
+def policy_status(base=Path('/opt/dawn-dev')):
+    approval=read(base/'agent.json')
+    if not approval:return 'No readable approval'
+    try:
+        expiry=json.loads(approval)['until']
+        if not isinstance(expiry,str) or not re.fullmatch('[0-9]{10}',expiry):raise ValueError()
+    except (ValueError,KeyError,TypeError,RecursionError):
+        return 'UNKNOWN approval'
+    if (base/'policy-v1.attempt').exists():return 'In progress or HELD. Inspect API journal.'
+    if (base/'policy-v1.done').exists():
+        return 'Activation recorded' if read(base/'policy-v1.done')==approval else 'Different approval recorded'
+    if expiry!=read(base/'until') or time.time()>=int(expiry):return 'HELD expired or different window'
+    return 'Awaiting activation'
+
 def readiness(server,worker):
     print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
@@ -95,8 +146,8 @@ def readiness(server,worker):
     for role,found in [('server',server),('worker',worker)]:
         if not found:continue
         for suffix in ('timer','service'):unit_status('dawn-patch@'+role+'.'+suffix)
-    for group in ('web','api','worker'):
-        if Path('/opt/dawn-patch',group+'.pending').exists():print('HELD interrupted image deployment',group)
+    for group in PATCH_SCOPES:
+        if (worker if group=='worker' else server):print(group,'patch rollback inventory',rollback_images(group))
     if server:
         for role in ('web','api'):
             print(role,'local snapshot',freshness(snapshot(role),8),'restore verification log',freshness(restore_evidence(role),192))
@@ -174,6 +225,7 @@ def report(full=True):
             print(re.sub('sha256:([a-f0-9]{12})[a-f0-9]{52}',r'\1',detail) or 'Container unavailable')
     if 'api' in detected:
         print('MX migration',mx_status())
+        print('SPF and DMARC migration',policy_status())
         if full:
             print('Public API source',api_source())
             if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')

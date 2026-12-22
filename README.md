@@ -148,7 +148,7 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '41886dbd6ba41bee74046194bc1537fc0d084419f7150abc3d58d002f3f6f7aa  monitor.py' | sha256sum -c -
+  echo 'a14b60b666d4b9e1ee55d293c7ffce921e48d5375c9ece76079a00d121342dc9  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
@@ -223,3 +223,9 @@ when the reviewer opens the session. A matching title does not guarantee
 unchanged content. Compare with the current source, then preview edits.
 Approval writes only the reviewed summary on a current edition. Artwork
 and alt text remain suggestions. No automatic uploads or article writes.
+
+### Evidence at handover
+
+Use the verified one-shot monitor on each host. For each managed group it compares the running container image IDs with the most recent completed patch journal and checks the expected previous image tags. A later application deployment can supersede an otherwise successful patch. Matching IDs alone cannot authorize rollback. The patch command must still check the Compose configuration and service health. A pending journal takes precedence. Missing records are inconclusive. The policy marker records activation only and cannot certify a current backup or restore.
+
+At window close, capture the active revisions, API source match, service failures, Docker versions, patch inventory, development image counts, free space and certificate dates. Record local snapshot and isolated restore freshness separately from off-host evidence. Retain the matching website release for file-backed covers. Do not remove images in use, previous tags, pending recovery materials or shared-host caches. Confirm temporary polling has stopped and the daily application patch timers remain enabled.

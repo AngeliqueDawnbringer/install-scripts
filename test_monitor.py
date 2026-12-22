@@ -89,3 +89,52 @@ class Evidence(unittest.TestCase):
             self.assertIn('unavailable',m.api_source())
             status.return_value='{"source_id":"private"}'
             self.assertEqual(m.api_source(),'UNKNOWN')
+
+class PatchInventory(unittest.TestCase):
+    def test_scoped_inspection(self):
+        old='sha256:'+'1'*64
+        new='sha256:'+'2'*64
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for group,(project,services) in m.PATCH_SCOPES.items():
+                plan=dict(old=dict.fromkeys(services,old),new=dict.fromkeys(services,new),
+                          changed=list(services),compose_sha256='0'*64)
+                last=root/(group+'.last')
+                last.write_text(json.dumps(plan))
+                def fake(*args):
+                    self.assertEqual(args[0],'docker')
+                    if args[1]=='ps':
+                        self.assertIn('label=com.docker.compose.project='+project,args)
+                        return 'c'*64
+                    if args[1]=='inspect':return new
+                    self.assertEqual(args[1:3],('image','inspect'))
+                    return old
+                with patch.object(m,'command',side_effect=fake):
+                    self.assertIn('IDs match',m.rollback_images(group,root))
+                with patch.object(m,'command',side_effect=['c'*64,old]):
+                    self.assertIn('SUPERSEDED',m.rollback_images(group,root))
+                with patch.object(m,'command',side_effect=['c'*64,new]*len(services)+['']):
+                    self.assertIn('missing',m.rollback_images(group,root))
+                with patch.object(m,'command',return_value='c'*64+'\n'+'b'*64):
+                    self.assertIn('UNKNOWN',m.rollback_images(group,root))
+                last.write_text('{"old":{"other":"private"}}')
+                with patch.object(m,'command') as cmd:
+                    self.assertEqual('UNKNOWN patch record',m.rollback_images(group,root))
+                    (root/(group+'.pending')).touch()
+                    self.assertIn('HELD',m.rollback_images(group,root))
+                    cmd.assert_not_called()
+
+    def test_policy_evidence(self):
+        with tempfile.TemporaryDirectory() as d,patch.object(m.time,'time',return_value=1800000000):
+            root=Path(d)
+            doc=json.dumps(dict(until='1900000000'))
+            (root/'agent.json').write_text(doc)
+            self.assertIn('HELD',m.policy_status(root))
+            (root/'until').write_text('1900000000')
+            self.assertIn('Awaiting',m.policy_status(root))
+            (root/'policy-v1.done').write_text('other')
+            self.assertIn('Different',m.policy_status(root))
+            (root/'policy-v1.done').write_text(doc)
+            self.assertEqual('Activation recorded',m.policy_status(root))
+            (root/'policy-v1.attempt').touch()
+            self.assertIn('HELD',m.policy_status(root))
