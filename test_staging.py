@@ -389,6 +389,23 @@ class PublicReadiness(unittest.TestCase):
                 with self.assertRaises(ValueError):v.verify_api('a'*20,fetch)
             self.assertTrue(all(c.args in [('status',v.API),(v.MAP,v.API)] for c in fetch.call_args_list))
 
+    def test_saved_projection_evidence(self):
+        import verify_release as v,json
+        stamp='2026-12-22 07:30:45 UTC'
+        current=dict(summary='p=reject',checked=stamp,stale=False)
+        prior=dict(summary='No matching record',checked=stamp,stale=True)
+        row={'mailPolicy':dict(spf=prior,dmarc=current),'transport':dict(
+            mta_sts=dict(summary='Published',checked='11:22:33 UTC'),tls_rpt={'summary':'Check disabled'})}
+        def verify():
+            feed={'status':dict(source_id='a'*20,items=[dict(online=1,available=0)]),v.MAP:dict(items=[row])}
+            v.verify_api('a'*20,lambda path,origin:json.dumps(feed[path]))
+        verify()
+        for item,broken in [(row,dict(snapshotUnavailable=True)),(row,dict(transport=None)),
+                (current,dict(checked='2026-02-30 20:10:54 UTC')),(current,dict(stale='false')),
+                (prior,dict(checked='11:22:33 UTC')),(prior,dict(summary='No saved result')),
+                (row['transport']['mta_sts'],dict(checked='25:00:00 UTC'))]:
+            with patch.dict(item,broken),self.assertRaises(ValueError):verify()
+
     def test_archive_roundtrip(self):
         import verify_release as v,json
         cards=[dict(url=f'/blog/{i}/example/') for i in range(1,132)]
@@ -416,12 +433,20 @@ class PublicReadiness(unittest.TestCase):
         pages={root:''.join(f'<a href="{root}&amp;saved={k}">Detail</a>' for k in v.CHECKS)}
         for k,section in zip(v.CHECKS,labels):
             pages[root+'&saved='+k]=('<amp-list src="'+v.API+v.MAP.replace('&','&amp;')+'">'
-                +'{{#'+section+'}}{{summary}}{{/'+section+'}}</amp-list>'
+                +'<div fallback>Temporarily unavailable</div><template type="amp-mustache">'
+                +'{{#snapshotUnavailable}}Unavailable{{/snapshotUnavailable}}{{^snapshotUnavailable}}'
+                +'{{#'+section+'}}{{summary}}{{#checked}}{{checked}}{{/checked}}'
+                +'{{^checked}}<span class="saved-empty">Missing</span>{{/checked}}{{/'+section+'}}'
+                +'{{^'+section+'}}<span class="saved-empty">Missing</span>{{/'+section+'}}'
+                +'{{/snapshotUnavailable}}</template></amp-list>'
                 +'<a href="/tools/?domain=dawnbringer.net&amp;record='+k+'">Live</a>')
         v.verify_saved(pages.__getitem__)
         path=root+'&saved=tls_rpt'
         for broken in [pages[path]+'<amp-list src="lookup"></amp-list>',pages[path].replace('tls_rpt','spf'),
-                       pages[path].replace('transport.tls_rpt','transport.mta_sts')]:
+                       pages[path].replace('transport.tls_rpt','transport.mta_sts'),
+                       pages[path].replace('fallback','placeholder'),pages[path].replace('saved-empty',''),
+                       pages[path].replace('{{^checked}}','<!--{{^checked}}-->'),
+                       pages[path].replace('{{#snapshotUnavailable}}','')]:
             with patch.dict(pages,{path:broken}),self.assertRaises(ValueError):
                 v.verify_saved(pages.__getitem__)
 

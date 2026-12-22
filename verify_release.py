@@ -272,9 +272,18 @@ def verify_saved(fetch=get):
         if path not in links:raise ValueError('Missing saved link for '+key)
         html=fetch(path)
         view=Lists(html)
-        if (view.sources!=[API+MAP] or '{{#'+projection+'}}' not in html or
-                '/tools/?domain=dawnbringer.net&record='+key not in view.links):
-            raise ValueError('Unexpected saved record view for '+key)
+        required=('{{#snapshotUnavailable}}','{{^snapshotUnavailable}}','{{#'+projection+'}}',
+                  '{{summary}}','{{#checked}}','{{^checked}}','{{^'+projection+'}}','{{/snapshotUnavailable}}')
+        match=re.search(r'<amp-list\b[^>]*>(.*?)</amp-list>',html,re.S)
+        block=re.sub(r'<!--.*?-->','',match[1],flags=re.S) if match else ''
+        fallback=re.search(r'<div fallback>([^<]+)</div>',block)
+        template=re.search(r'<template type="amp-mustache">(.*?)</template>',block,re.S)
+        if (view.sources!=[API+MAP] or not fallback or not template
+                or 'unavailable' not in fallback[1].lower()
+                or not all(token in template[1] for token in required)
+                or template[1].count('class="saved-empty"')!=2
+                or '/tools/?domain=dawnbringer.net&record='+key not in view.links):
+            raise ValueError('Unexpected saved record view or missing fallback for '+key)
     print('Verified five saved detail pages without requesting fresh checks.')
 
 def verify_api(expected,fetch=get):
@@ -286,11 +295,31 @@ def verify_api(expected,fetch=get):
     if type(online)!=int or type(available)!=int or not 0<=available<=online:
         raise ValueError('Invalid fleet counts')
     row=json.loads(fetch(MAP,API))['items'][0]
+    if not isinstance(row,dict) or row.get('snapshotUnavailable'):
+        raise ValueError('Saved report unavailable')
+    states=[]
     for group,keys in [('mailPolicy',('spf','dmarc')),('transport',('mta_sts','tls_rpt'))]:
+        section=row.get(group)
         for key in keys:
-            summary=row.get(group,{}).get(key,{}).get('summary')
+            entry=section.get(key) if isinstance(section,dict) else None
+            summary=entry.get('summary') if isinstance(entry,dict) else None
             if not isinstance(summary,str) or not summary.strip() or summary=='Temporarily unavailable':
                 raise ValueError('Missing Service Map projection for '+key)
+            if summary in ('No cached result','No saved result','Check disabled'):
+                if any(field in entry for field in ('id','detail','checked','stale')):
+                    raise ValueError('Contradictory saved evidence for '+key)
+                state='disabled' if summary=='Check disabled' else 'no result'
+            else:
+                from datetime import datetime
+                stamp=entry.get('checked')
+                stale=entry.get('stale',False)
+                fmt='%Y-%m-%d %H:%M:%S UTC' if group=='mailPolicy' or stale else '%H:%M:%S UTC'
+                try:valid=isinstance(stamp,str) and datetime.strptime(stamp,fmt).strftime(fmt)==stamp
+                except ValueError:valid=False
+                if not valid or type(stale) is not bool:raise ValueError('Invalid saved timestamp for '+key)
+                state='last known' if stale else 'checked'
+            states.append(key+' '+state)
+    print('Saved projections · '+' · '.join(states))
     print('API source',expected,'saved map verified, workers online',online,'available',available)
     if not online:raise ValueError('No worker online')
 

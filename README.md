@@ -374,3 +374,5 @@ Replace the expected fingerprint for later API builds using the reviewed source.
 ### Review the three API containers
 
 Run the read-only monitor on Debian. Compare the public startup fingerprint, recorded Git revision and file check separately. The monitor reads the selected four files by checksum in each running public, broker and observer container. A missing or duplicate service, unreadable checksum, changed container or revision switch can prevent a comparison. Retry after a switch. Investigate any persistent mismatch before changing the deployment. This check covers the four files that the development agent updates, and leaves the private relay and database alone. A file match cannot establish process health or job delivery.
+
+The saved detail check also verifies separate AMP fallback, unavailable and missing-data markup. The API check prints a status for each policy and transport projection. A timed negative observation counts as checked. An empty cache is reported as no result. Last-known observations require a date as well as a time. Never interpret a missing cache entry as proof of a missing DNS record.
