@@ -308,3 +308,9 @@ Use only the installer revision whose checksums you have verified. This is an op
 4. A failed postflight attempts a rollback. For manual rollback from `upgraded` run `sudo bash transport.sh revert`. Expect `reverted`. The previous transport reader and trigger resume. Stored rows remain subject to purge and the wider checks remain so no data is deleted. This state requires review before any further upgrade. Never replay the original installer or try to restore over the running database.
 
 For a separate website check run `python3 verify_release.py --experience` to verify both bookmarks, parent navigation and sitemap.
+
+### Check homepage and detail views after deployment
+
+Run `python3 verify_release.py --details --saved-details --covers --experience --api-source c71ab629dbeb7e63351b` from a workstation with Python 3.10 or later for this API runtime. Use the reviewed source fingerprint for any later runtime. This checks website HTML, cached feeds, the public fleet count and an existing report for Dawnbringer. It never follows document links, runs AMP or submits a live lookup.
+
+The initial selector must already contain all five records for the selected domain. A live detail exposes one record, up to two follow-up reads and one report. A saved detail exposes only the existing Service Map. The optional cover check compares all nine homepage cards with the archive and catches duplicate cover references or mismatched thumbnails. Check the actual image responses separately. If a check fails during a switch, record the error and repeat the complete check after the switch. Hold further releases on persistent failures.

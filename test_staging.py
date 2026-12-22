@@ -409,3 +409,73 @@ class Experience(unittest.TestCase):
             broken=pages[key].replace(path,'/about/experience/',1)
             with self.subTest(key=key),patch.dict(pages,{key:broken}),self.assertRaises(ValueError):
                 v.verify_experience(pages.__getitem__)
+
+class RecordNavigation(unittest.TestCase):
+    def test_scoped_detail_pages(self):
+        import verify_release as v
+        live='/tools/?domain=dawnbringer.net&record='
+        root='/tools/services/?domain=dawnbringer.net'
+        saved=root+'&saved='
+        pages={}
+        for path in [root]+[p+k for p in (saved,live) for k in v.CHECKS]:
+            prefix=live if path.startswith(live) else saved
+            nav='<nav class="saved-switch">'
+            for k in v.CHECKS:
+                active=' aria-current="page"' if path==prefix+k else ''
+                nav+=f'<a href="{prefix}{k}"{active}>{k}</a>'
+            nav+='</nav>'
+            if prefix==live:
+                name=path[len(prefix):]
+                base=v.API+name+'/dawnbringer.net'
+                nav+=f'<a href="{saved}{name}">Saved</a>'
+                reads=[base,base+'?follow=1',base+'?follow=1&round=2',v.API+'reports/dawnbringer.net']
+            else:reads=[v.API+v.MAP]
+            pages[path]=(nav+''.join(f'<amp-list src="{url}"></amp-list>' for url in reads)).replace('&','&amp;')
+        v.verify_details(pages.__getitem__)
+        for path,bad in [(root,'<template>'+pages[root]+'</template>'),
+                         (live+'mx',pages[live+'mx'].replace('dawnbringer.net&amp;record=spf','wrong.example&amp;record=spf')),
+                         (live+'spf',pages[live+'spf'].replace('round=2','round=3')),
+                         (saved+'tls_rpt',pages[saved+'tls_rpt'].replace('aria-current="page"','')),
+                         (saved+'mx',pages[saved+'mx']+'<amp-list src="extra"></amp-list>'),
+                         (live+'dmarc',pages[live+'dmarc'].replace('saved=dmarc','saved=mx'))]:
+            with self.subTest(path=path),patch.dict(pages,{path:bad}),self.assertRaises(ValueError):
+                v.verify_details(pages.__getitem__)
+
+class FeedParity(unittest.TestCase):
+    def test_archive_illustration_mapping_and_homepage_order(self):
+        import verify_release as v,json
+        cards=[dict(url=f'/blog/{i}/post/',published='2020-04-04',title='Title',
+                    cover=f'/covers/{i}-v1.webp',thumb=f'/covers/{i}-v1.webp',illustrated=True)
+               for i in range(1,11)]
+        cards[1].update(cover='/media/graphic/v2.webp',thumb='/media/graphic/v2-thumb.webp')
+        home=dict(cards=cards[:5],additional=cards[5:9],more=True)
+        def read(path):
+            self.assertEqual(path,'/api/articles/latest')
+            return json.dumps(dict(items=[home]))
+        v.verify_covers(cards,read)
+        for obj,broken in [(home,dict(additional=[])),(home,dict(additional=cards[6:10])),
+                           (home,dict(more=False)),(cards[9],dict(cover='/covers/3-v1.webp')),
+                           (cards[9],dict(cover='/covers/45-v1.webp',thumb='/covers/45-v1.webp')),
+                           (cards[9],dict(cover='https://invalid.example/3.webp')),
+                           (cards[2],dict(illustrated=False)),(cards[1],dict(thumb='/media/graphic/v1-thumb.webp'))]:
+            with self.subTest(broken=broken),patch.dict(obj,broken),self.assertRaises(ValueError):
+                v.verify_covers(cards,read)
+
+    def test_http_failure_reports_the_requested_path_only(self):
+        import verify_release as v
+        path='/api/articles/latest'
+        http=Mock()
+        http.open.side_effect=v.HTTPError('https://invalid.example/',503,'untrusted response',{},None)
+        with patch.object(v,'build_opener',return_value=http),self.assertRaises(ValueError) as error:
+            v.get(path)
+        self.assertEqual(str(error.exception),'HTTP 503 [other response] reading '+v.SITE+path)
+        http.open.assert_called_once()
+
+    def test_application_error_format(self):
+        import verify_release as v,io
+        for origin,kind,data in [(v.SITE,'text/plain',b'Site temporarily unavailable.'),(v.API,'application/json',b'{}')]:
+            http=Mock()
+            http.open.side_effect=v.HTTPError(origin,503,'failure',{'Content-Type':kind},io.BytesIO(data))
+            with patch.object(v,'build_opener',return_value=http),self.assertRaises(ValueError) as error:
+                v.get('/known',origin)
+            self.assertEqual(str(error.exception),f'HTTP 503 ({kind}) [application format] reading {origin}/known')

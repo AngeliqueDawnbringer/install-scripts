@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.request import HTTPRedirectHandler, build_opener
 from html.parser import HTMLParser
 import argparse
+from functools import lru_cache
+from urllib.error import HTTPError
 import json
 import re
 
@@ -16,7 +18,21 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args):return None
 
 def get(path,origin=SITE):
-    with build_opener(NoRedirect).open(origin+path,timeout=15) as reply:
+    try:
+        response=build_opener(NoRedirect).open(origin+path,timeout=15)
+    except HTTPError as exc:
+        kind=(exc.headers or {}).get('Content-Type','').partition(';')[0].lower()
+        try:
+            prefix=exc.read(128) if exc.code==503 else b''
+        finally:
+            exc.close()
+        # Log only the known route and an allowlisted format. No response bodies.
+        fmt=' ('+kind+')' if kind in {'text/plain','text/html','application/json'} else ''
+        if exc.code==503:
+            known=prefix==(b'Site temporarily unavailable.' if origin==SITE else b'{}')
+            fmt+=' [application format]' if known else ' [other response]'
+        raise ValueError(f'HTTP {exc.code}{fmt} reading {origin}{path}') from None
+    with response as reply:
         if reply.geturl()!=origin+path or reply.status!=200:raise ValueError('unexpected redirect or status')
         data=reply.read(2_000_001)
         if len(data)>2_000_000:raise ValueError('Oversized response')
@@ -28,13 +44,49 @@ class Lists(HTMLParser):
         self.sources=[]
         self.links=[]
         self.canonical=[]
+        self.switches=[]
+        self.switch=None
+        self.template_depth=0
         self.feed(body)
         self.close()
 
     def handle_starttag(self,tag,attrs):
+        if tag=='template':self.template_depth+=1
+        if tag=='nav' and 'saved-switch' in dict(attrs).get('class','').split() and not self.template_depth:
+            self.switch=[]
+            self.switches.append(self.switch)
+        if tag=='a' and self.switch is not None and not self.template_depth:
+            self.switch.append((dict(attrs).get('href'),dict(attrs).get('aria-current')))
         if tag=='link' and dict(attrs).get('rel')=='canonical':self.canonical.append(dict(attrs).get('href'))
         if tag=='a':self.links.append(dict(attrs).get('href',''))
         if tag=='amp-list':self.sources.append(dict(attrs).get('src',''))
+
+    def handle_endtag(self,tag):
+        if tag=='nav':self.switch=None
+        if tag=='template':self.template_depth-=1
+
+def verify_details(fetch=get):
+    # Fetch fixed website HTML paths only. Never traverse links or execute AMP.
+    live='/tools/?domain=dawnbringer.net&record='
+    root='/tools/services/?domain=dawnbringer.net'
+    saved=root+'&saved='
+    def check(path):
+        page=Lists(fetch(path))
+        prefix=live if path.startswith(live) else saved
+        expected=[(prefix+k,'page' if prefix+k==path else None) for k in CHECKS]
+        if page.switches!=[expected]:
+            raise ValueError('Incorrect initial record navigation at '+path)
+        sources=[API+MAP]
+        if prefix==live:
+            key=path[len(prefix):]
+            base=API+key+'/dawnbringer.net'
+            sources=[base,base+'?follow=1',base+'?follow=1&round=2',API+'reports/dawnbringer.net']
+            if saved+key not in page.links:raise ValueError('Missing saved detail link for '+key)
+        if sorted(page.sources)!=sorted(sources):
+            raise ValueError('Unexpected AMP reads at '+path)
+    paths=[root]+[prefix+k for prefix in (live,saved) for k in CHECKS]
+    for path in paths:check(path)
+    print('Verified initial navigation and AMP sources on the Service Map and ten detail pages.')
 
 def verify_experience(fetch=get):
     from xml.etree import ElementTree
@@ -101,6 +153,28 @@ def verify_api(expected,fetch=get):
     if not online:raise ValueError('No worker online')
 
 
+def verify_covers(cards,fetch=get):
+    # Compare independently cached feeds. No arbitrary media URLs are fetched.
+    seen=set()
+    for card in cards:
+        number=card['url'].split('/')[2]
+        cover=card.get('cover','')
+        if not cover or cover in seen or card.get('illustrated') is not True:
+            raise ValueError('Missing or repeated cover for article '+number)
+        seen.add(cover)
+        if cover==f'/covers/{number}-v1.webp':thumb=cover
+        elif re.fullmatch(r'/media/[a-z0-9-]{1,80}/v[1-9][0-9]{0,8}[.]webp',cover):
+            thumb=cover[:-5]+'-thumb.webp'
+        else:raise ValueError('Unexpected cover for article '+number)
+        if card.get('thumb')!=thumb:raise ValueError('Thumbnail mismatch for article '+number)
+    home=json.loads(fetch('/api/articles/latest'))['items'][0]
+    if len(home['cards'])!=5 or len(home['additional'])!=4 or home.get('more') is not True:
+        raise ValueError('Expected a nine-card homepage')
+    for actual,expected in zip(home['cards']+home['additional'],cards[:9],strict=True):
+        if any(actual.get(k)!=expected[k] for k in ('url','cover','published','title','illustrated')):
+            raise ValueError('Homepage and archive disagree at '+expected['url'])
+    print('Verified',len(seen),'distinct archive cover references and all nine homepage cards.')
+
 def verify(fetch=get):
     if '/api/articles/page/1?size=50' not in fetch('/blog/'):
         raise ValueError('Archive release not observed')
@@ -133,14 +207,21 @@ def verify(fetch=get):
         if not m or m[1] in ids or 'body' in c:raise ValueError('Invalid article card')
         ids.add(m[1])
     print('Verified archive and Tools markup.',total,'articles.',[len(p['cards']) for p in pages])
+    return cards
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
     parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
     parser.add_argument('--experience',action='store_true',help='check Experience aliases and canonical navigation')
+    parser.add_argument('--details',action='store_true',help='check initial selectors and bounded reads on all mail views')
+    parser.add_argument('--covers',action='store_true',help='compare homepage and archive cover references')
     args=parser.parse_args()
-    if args.experience:verify_experience()
-    verify()
-    if args.saved_details:verify_saved()
+    # Reuse a single response per website path in this process only.
+    fetch=lru_cache(maxsize=64)(get)
+    if args.details:verify_details(fetch)
+    if args.experience:verify_experience(fetch)
+    cards=verify(fetch)
+    if args.covers:verify_covers(cards,fetch)
+    if args.saved_details:verify_saved(fetch)
     if args.api_source:verify_api(args.api_source)
