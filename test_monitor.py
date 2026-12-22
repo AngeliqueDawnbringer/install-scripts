@@ -466,6 +466,37 @@ class WebsiteCode(unittest.TestCase):
             self.assertIn('UNKNOWN',m.website_source())
 
 class ReadinessEvidence(unittest.TestCase):
+    def test_source_layer_budget_no_mutations(self):
+        image='sha256:'+'1'*64
+        layers=['sha256:'+'2'*64]
+        for n,state in ((1,'within'),(79,'within'),(80,'REVIEW'),(89,'REVIEW'),(90,'HOLD'),(120,'HOLD')):
+            with self.subTest(n=n),patch.object(m,'command',return_value=json.dumps(layers*n)) as run:
+                self.assertIn(state,m.source_depth({image}))
+                self.assertIn(str(n)+'/90 layers',m.source_depth({image}))
+                self.assertEqual(run.call_args.args,('docker','image','inspect','--format','{{json .RootFS.Layers}}',image))
+        with patch.object(m,'command') as run:
+            self.assertIn('UNKNOWN',m.source_depth(set()))
+            self.assertIn('UNKNOWN',m.source_depth({image,'sha256:'+'3'*64}))
+            self.assertIn('UNKNOWN',m.source_depth({'unmanaged'}))
+            run.assert_not_called()
+        for invalid in ('','[]','{}','[null]','["private"]'):
+            with patch.object(m,'command',return_value=invalid):
+                self.assertIn('UNKNOWN',m.source_depth({image}))
+    def test_dev_version_fingerprint_only(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'dev.py'
+            self.assertEqual(m.dev_version(path),'UNKNOWN installer')
+            data=b'private synthetic updater content'
+            path.write_bytes(data)
+            digest=hashlib.sha256(data).hexdigest()
+            self.assertEqual(m.dev_version(path),digest+' REVIEW different updater')
+            with patch.object(m,'DEV_SHA',digest):
+                self.assertEqual(m.dev_version(path),digest+' matches reviewed server source poller')
+            link=Path(root)/'link'
+            link.symlink_to(path)
+            self.assertEqual(m.dev_version(link),'UNKNOWN installer')
+
     def test_backup_age_never_hides_failure(self):
         for fault in ('ok','absent','stale','verify-failed','save-disabled','running','missing'):
             def show(*args):

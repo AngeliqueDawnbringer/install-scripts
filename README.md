@@ -318,6 +318,8 @@ The public release verifier expects one initial request and two conditional read
 
 Run the read-only monitor separately on the Debian server and the worker. Compare the installed patcher fingerprint with the reviewed release. A mismatch merits inspection before any installer change. The monitor reads the most recent systemd service result and reports the time since completion on this boot. A successful check may find no new image. A running timer alone cannot establish that the last build passed. Investigate FAILED immediately and STALE after 30 hours. UNKNOWN includes reboots or missing unit properties. Check the journal for the matching service locally and inspect rollback inventory before attempting recovery.
 
+The full Debian monitor also reports the exact SHA-256 of the installed temporary source poller and the immutable running API and website image layer counts. Review at 80 layers and hold source builds at 90; plan a tested scoped runtime refresh rather than pruning or discarding security patches. Missing or divergent images are UNKNOWN. The monitor never flattens or changes images.
+
 The monitor flags a development deadline later than 26 December 2026 at 02:56:57 Stockholm time and respects earlier recorded cutoffs. It never writes the deadline. At handover confirm stopped development timers, removal of the worker override, and separate active patch timers. Record any unknown backup, isolated restore, certificate, image retention, health or disk evidence as an open item.
 
 ### Private review rehearsal for article 1108
