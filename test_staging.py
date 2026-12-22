@@ -534,10 +534,45 @@ class FeedParity(unittest.TestCase):
                 v.get('/known',origin)
             self.assertEqual(str(error.exception),f'HTTP 503 ({kind}) [application format] reading {origin}/known')
 
+
+class ResultGuidance(unittest.TestCase):
+    def test_result_guide(self):
+        import verify_release as v
+        path='/tools/services/?domain=dawnbringer.net'
+        guide='<b class="still-pending"></b><aside class="result-guide"><a href="'+path+'">Map</a>'+''.join(
+            '<p class="'+k+'"></p>' for k in ('null-route','no-answer','not-ready','restricted'))+'</aside>'
+        saved='{{^snapshotUnavailable}}'+''.join('<section class="branch '+k+'"></section>'
+              for k in ('route-tree','mail-tree','transport-tree'))+'{{/snapshotUnavailable}}<p class="map-key"></p>'
+        pages={path:saved,'/tools/':guide,**{'/tools/?domain=dawnbringer.net&record='+k:guide for k in v.CHECKS}}
+        v.verify_result_states(pages.__getitem__)
+        for key,bad in [(path,saved.replace('transport-tree','mail-tree')),(path,'<!--'+saved+'-->'),
+                        ('/tools/',guide.replace(path,'/tools/')),('/tools/',guide.replace('no-answer',''))]:
+            with self.assertRaises(ValueError):v.verify_result_states({**pages,key:bad}.__getitem__)
+
+
+class YearNavigation(unittest.TestCase):
+    def test_numeric_targets_order_and_counts(self):
+        import json,verify_release as v
+        cards=[dict(postId=k,url=f'/blog/{k}/post/',published=('2026' if k>=10 else '2019')+'-02-01')
+               for k in range(13,0,-1)]
+        index=[dict(year='2026',target='#post-13',count=4),dict(year='2019',target='#post-9',count=9)]
+        html='src="/api/articles/page/1?size=all" href="{{target}}" aria-label="Jump to {{year}}" '+2*'id="post-{{postId}}" '
+        def verify(rows=cards,years=index,markup=html):
+            responses={'/blog/?size=all':markup,'/api/articles/page/1?size=all':json.dumps(
+                {'items':[dict(cards=rows,yearIndex=dict(years=years))]})}
+            v.verify_years(rows,responses.__getitem__)
+        verify()
+        verify(cards[2:],[])
+        for bad in [index[::-1],index[:1],[],[index[0],dict(index[1],target='https://invalid.example/')],
+                    [dict(index[0],count=3),index[1]]]:
+            with self.assertRaises(ValueError):verify(years=bad)
+        with self.assertRaises(ValueError):verify(markup=html[:-5])
+        with self.assertRaises(ValueError):verify([dict(cards[0],postId=22)]+cards[1:])
+
 class PooledReadiness(unittest.TestCase):
     def simulate(self,total=131,fault=None):
         import json,verify_release as v
-        args=Mock(experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
+        args=Mock(years=True,experience=True,covers=True,comparison=True,article_links=True,details=True,saved_details=True,api_source='a'*20)
         calls=[]
         def curl(cmd,**opts):
             self.assertEqual(cmd[:2],['curl','-qfsS'])

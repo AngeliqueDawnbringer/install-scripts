@@ -377,3 +377,13 @@ Replace the expected fingerprint for later API builds using the reviewed source.
 Run the read-only monitor on Debian. Compare the public startup fingerprint, recorded Git revision and file check separately. The monitor reads the selected four files by checksum in each running public, broker and observer container. A missing or duplicate service, unreadable checksum, changed container or revision switch can prevent a comparison. Retry after a switch. Investigate any persistent mismatch before changing the deployment. This check covers the four files that the development agent updates, and leaves the private relay and database alone. A file match cannot establish process health or job delivery.
 
 The saved detail check also verifies separate AMP fallback, unavailable and missing-data markup. The API check prints a status for each policy and transport projection. A timed negative observation counts as checked. An empty cache is reported as no result. Last-known observations require a date as well as a time. Never interpret a missing cache entry as proof of a missing DNS record.
+
+### Archive and live result checks
+
+On a workstation use the checksum-verified installer checkout. The following optional checks distinguish the deployed article navigation and result guidance from an older website build.
+
+```bash
+python3 verify_release.py --pooled --years --result-states --saved-details --comparison --article-links
+```
+
+The archive check compares publication years, article counts and numeric jump targets with the ordered show-all feed. The result check reads fixed staging HTML for the overview, all five live detail pages and the Service Map. It checks automatic follow-up URLs, missing-result guidance, navigation to saved observations and suppression of unavailable snapshots. It does not execute AMP or submit a lookup. To test browser behaviour separately, use the website's `tests/amp_browser.py` and `tests/amp_integration.py` with local captures and the matching API checkout.

@@ -161,6 +161,22 @@ def verify_tools(fetch):
     if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
         raise ValueError('Expected one saved Service Map read')
 
+def verify_result_states(fetch=get):
+    """Check release-specific passive HTML without submitting any worker jobs."""
+    root='/tools/services/?domain=dawnbringer.net'
+    page=re.sub(r'<!--.*?-->','',fetch(root),flags=re.S)
+    guard=re.search(r'{{\^snapshotUnavailable}}(.*?){{/snapshotUnavailable}}',page,re.S)
+    if (not guard or 'class="map-key"' not in page or
+            any('class="branch '+tree+'"' not in guard[1] for tree in ('route-tree','mail-tree','transport-tree'))):
+        raise ValueError('Missing Service Map guard on unavailable snapshots')
+    for path in ['/tools/']+['/tools/?domain=dawnbringer.net&record='+key for key in CHECKS]:
+        html=re.sub(r'<!--.*?-->','',fetch(path),flags=re.S)
+        guide=re.search(r'<aside class="result-guide"[^>]*>(.*?)</aside>',html,re.S)
+        if (not guide or Lists(guide[1]).links!=[root] or 'class="still-pending"' not in html or
+                any('class="'+name+'"' not in guide[1] for name in ('null-route','no-answer','not-ready','restricted'))):
+            raise ValueError('Missing result guidance or saved navigation at '+path)
+    print('Verified result guidance and the Service Map snapshot guard.')
+
 def verify_comparison(fetch=get):
     root='/tools/services/?domain=dawnbringer.net'
     path=root+'&report=published'
@@ -380,6 +396,34 @@ def verify(fetch=get):
     print('Verified archive and Tools markup.',total,'articles.',[len(p['cards']) for p in pages])
     return cards
 
+def verify_years(cards,fetch=get):
+    """Check only the fixed show-all page and its feed. Never follow supplied links."""
+    page=fetch('/blog/?size=all')
+    if ('src="/api/articles/page/1?size=all"' not in page or
+            'href="{{target}}" aria-label="Jump to {{year}}"' not in page or
+            page.count('id="post-{{postId}}"')!=2):
+        raise ValueError('Missing year navigation in show-all archive')
+    item=json.loads(fetch('/api/articles/page/1?size=all'))['items'][0]
+    if item.get('cards')!=cards:raise ValueError('Show-all archive changed during verification')
+    years={}
+    for card in cards:
+        key=card.get('postId')
+        if type(key)!=int or key<1 or not card['url'].startswith(f'/blog/{key}/'):
+            raise ValueError('Archive year target does not match article')
+        stamp=card.get('published')
+        if not isinstance(stamp,str) or not re.match(r'[0-9]{4}-',stamp):
+            raise ValueError('Invalid publication year')
+        year=stamp[:4]
+        group=years.setdefault(year,dict(year=year,target='#post-'+str(key),count=0))
+        group['count']+=1
+    expected=list(years.values()) if len(cards)>12 and len(years)>1 else []
+    index=item.get('yearIndex',{})
+    if not isinstance(index,dict):raise ValueError('Invalid archive year index')
+    actual=index.get('years',[])
+    if actual!=expected or any(type(g['count'])!=int for g in actual):
+        raise ValueError('Inconsistent archive year order, counts or targets')
+    print('Verified',len(actual),'year links against',len(cards),'numeric article URLs.')
+
 def verify_images(cards):
     """Opt-in file audit on staging. Do not fetch arbitrary feed-supplied paths."""
     import hashlib
@@ -436,6 +480,7 @@ def pooled(args):
     paths=['/blog/', '/tools/', saved, '/api/articles/page/1?size=all']
     if args.experience:
         paths.extend(['/','/about/','/about/angelique/experience/','/experience/','/about/experience/','/sitemap.xml'])
+    if args.years:paths.append('/blog/?size=all')
     if args.covers:paths.append('/api/articles/latest')
     if args.details or args.saved_details:paths.extend(saved+'&saved='+k for k in CHECKS)
     if args.article_links:paths.extend(ARTICLE_PATHS)
@@ -472,6 +517,8 @@ def pooled(args):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
+    parser.add_argument('--result-states',action='store_true',help='check result guidance and the map snapshot guard')
+    parser.add_argument('--years',action='store_true',help='verify show-all jumps against numeric article IDs')
     parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
     parser.add_argument('--experience',action='store_true',help='check Experience aliases and canonical navigation')
     parser.add_argument('--details',action='store_true',help='check initial selectors and bounded reads on all mail views')
@@ -488,12 +535,15 @@ if __name__=='__main__':
     if args.saved_policies:
         if not args.api_source:parser.error('--saved-policies requires --api-source')
         args.saved_details=True
+    if args.result_states:args.details=True
     if args.images:args.covers=True
     # Reuse a single response per website path in this process only.
     fetch=pooled(args) if args.pooled else lru_cache(maxsize=64)(get)
     if args.details:verify_details(fetch)
+    if args.result_states:verify_result_states(fetch)
     if args.experience:verify_experience(fetch)
     cards=verify(fetch)
+    if args.years:verify_years(cards,fetch)
     if args.covers:verify_covers(cards,fetch)
     if args.saved_details:verify_saved(fetch)
     if args.comparison:verify_comparison(fetch)
