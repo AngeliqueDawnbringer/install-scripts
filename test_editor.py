@@ -1,0 +1,149 @@
+import base64,copy,hashlib,io,json,os,re,secrets,subprocess,tempfile,time,unittest
+from pathlib import Path
+from urllib.parse import urlencode
+import editor as ed
+
+def row(v=2):
+    return {'id':1113,'version':v,'live':True,'changed':'2026-12-22',
+            'data':{'title':'<script>Title</script>','body':'<p>A paragraph with enough material to propose a concise summary.</p>',
+                    'cover':'cloud.webp','cover_version':2,'toc':'[]','summary':'' if v==2 else 'Earlier text'}}
+
+def basic(password):
+    return 'Basic '+base64.b64encode(('editor:'+password).encode()).decode()
+
+def form(page,action,summary='Reviewed text'):
+    data={key:re.search('name="'+key+'" value="([a-f0-9]{64})"',page)[1] for key in ('proof','source')}
+    return dict(data,action=action,summary=summary)
+
+class Review(unittest.TestCase):
+    def setUp(self):
+        self.current=row()
+        self.media=2
+        self.reads=[]
+        self.writes=[]
+        self.password=secrets.token_urlsafe()
+        self.app=ed.Portal(1113,hashlib.sha256(self.password.encode()).hexdigest(),time.time()+300,backend=self.backend)
+
+    def backend(self,path,data=None):
+        self.reads.append(path)
+        if path=='media/cloud':return {'version':self.media}
+        if path=='articles/1113?version=1':return row(1)
+        self.assertEqual(path,'articles/1113')
+        if data is None:return copy.deepcopy(self.current)
+        self.assertEqual(data['expected'],self.current['version'])
+        self.writes.append(data)
+        self.current.update(data=data['data'],version=self.current['version']+1)
+        return {'id':1113,'live':True,'version':self.current['version']}
+
+    def req(self,values=None,query='',code=200,**opts):
+        body=urlencode(values or {}).encode()
+        env={'REQUEST_METHOD':'GET' if values is None else 'POST','PATH_INFO':'/','QUERY_STRING':query,
+             'HTTP_HOST':'127.0.0.1:18765','HTTP_AUTHORIZATION':basic(self.password),'HTTP_ORIGIN':ed.LOCAL,
+             'CONTENT_TYPE':'application/x-www-form-urlencoded','CONTENT_LENGTH':str(len(body)),'wsgi.input':io.BytesIO(body)}
+        info=[]
+        page=b''.join(self.app({**env,**opts},lambda status,headers:info.extend([status,dict(headers)]))).decode()
+        self.assertEqual(info[0][:3],str(code),page[-500:])
+        self.assertIn('no-store',info[1]['Cache-Control'])
+        self.assertNotIn(self.password,page)
+        self.assertNotIn('<script>',page)
+        return page
+
+    def test_auth(self):
+        self.req(HTTP_AUTHORIZATION='',code=401)
+        self.req(HTTP_AUTHORIZATION=basic('other'),code=401)
+        self.req(HTTP_HOST='new.dawnbringer.net',code=404)
+        self.req({},HTTP_ORIGIN=ed.PRIVATE,code=403)
+        self.req({},HTTP_ORIGIN='',code=403)
+        self.req(query='version=1&version=2',code=400)
+        self.req(query='article=1234',code=400)
+        self.app.until=0
+        self.req(code=403)
+        self.assertFalse(self.reads)
+
+    def test_review(self):
+        page=self.req()
+        self.assertIn('A paragraph with enough',page)
+        self.req(form(page,'approve'),code=403)
+        draft='First\r\n</textarea><script>'
+        preview=self.req(form(page,'preview',draft))
+        self.assertIn('&lt;/textarea&gt;',preview)
+        self.req(form(preview,'approve','Substitution'),code=403)
+        self.assertFalse(self.writes)
+        approval=form(preview,'approve',draft)
+        self.assertIn('Edition 3 published',self.req(approval))
+        self.req(approval,code=409)
+        self.assertEqual(len(self.writes),1)
+        self.assertEqual(self.writes[0]['data'],dict(row()['data'],summary=draft.replace('\r',''),toc=[]))
+
+    def test_restore(self):
+        q='version=1'
+        old=self.req(query=q)
+        self.assertIn('Restore edition 1',old)
+        preview=self.req(form(old,'preview'),q)
+        self.assertIn('Earlier text',preview)
+        self.assertFalse(self.writes)
+        self.req(form(preview,'approve'),code=409)
+        self.req(form(preview,'approve'),q)
+        self.assertEqual(self.writes,[{'expected':2,'data':dict(row(1)['data'],toc=[])}])
+
+    def test_conflict(self):
+        preview=self.req(form(self.req(),'preview'))
+        self.media=5
+        self.req(form(preview,'approve'),code=409)
+        self.media=2
+        self.current['data']['body']='Edited'
+        self.req(form(preview,'approve'),code=409)
+        self.current['live']=False
+        self.req(code=409)
+        self.assertFalse(self.writes)
+
+    def test_boundary(self):
+        info={'State':{'Running':True},'Config':{'Labels':{'com.docker.compose.project':'dawn-web',
+              'com.docker.compose.service':'publisher'},'Env':['LISTEN_ADDR=127.0.0.1:8080','WEB_ORIGIN=https://new.dawnbringer.net']},
+              'Mounts':[{'Source':ed.TOKEN,'Destination':'/run/secrets/publish_token','RW':False}],
+              'HostConfig':{'PortBindings':{},'NetworkMode':'dawn-web_data'},'NetworkSettings':{'Networks':{'dawn-web_data':{}}}}
+        ed.check_publisher(info)
+        info['HostConfig']['PortBindings']={'8080/tcp':[{}]}
+        with self.assertRaises(SystemExit):ed.check_publisher(info)
+        info['HostConfig']['PortBindings']={}
+        info['Config']['Env'][1]='WEB_ORIGIN=https://dawnbringer.net'
+        with self.assertRaises(SystemExit):ed.check_publisher(info)
+
+def smoke():
+    image=ed.build()
+    with tempfile.TemporaryDirectory() as tmp:
+        token=Path(tmp)/'token'
+        token.write_text('a'*64)
+        token.chmod(0o444)
+        access=Path(tmp)/'access'
+        access.mkdir()
+        password=secrets.token_urlsafe()
+        cid=ed.launch(image,'none',str(access),os.getuid(),os.getgid(),1113,password,int(time.time())+120,ed.LOCAL,str(token))
+        try:
+            sock=access/'review.sock'
+            ed.ready(sock,ed.LOCAL)
+            assert not ed.docker('port',cid)
+            assert ed.docker('inspect','--format','{{.HostConfig.ReadonlyRootfs}}',cid)=='true'
+            fixture="""
+from http.server import BaseHTTPRequestHandler,HTTPServer
+import json
+class Backend(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.headers['Authorization']=='Bearer '+'a'*64
+        assert self.path=='/v1/articles/1113'
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(ROW).encode())
+HTTPServer(('127.0.0.1',8080),Backend).serve_forever()
+"""
+            ed.docker('exec','-d',cid,'python3','-c','ROW='+repr(row())+'\n'+fixture)
+            for _ in range(10):
+                out=subprocess.run(['curl','-qfs','--max-time','3','--unix-socket',str(sock),'-u','editor:'+password,ed.LOCAL+'/'],
+                                   capture_output=True,text=True)
+                if out.returncode==0:break
+                time.sleep(.25)
+            assert 'Preview changes' in out.stdout and 'a'*64 not in out.stdout and '<script>' not in out.stdout
+            print('Isolated review, authorization and fixture publisher passed')
+        finally:ed.docker('stop','-t','5',cid)
+
+if __name__=='__main__':smoke()

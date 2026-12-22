@@ -1,0 +1,40 @@
+# Private editorial review for staging
+
+This is a manual, one-article session for a trusted reviewer with sudo on the managed Debian server. No DNS, host nginx, development timer or public container changes are required. The reviewer can edit a summary or restore a prior live version as a new edition. It cannot create articles, delete history, manage users, change images or approve workers. The existing worker review process stays separate.
+
+## Start a session
+
+Use a private SSH terminal. Confirm current staging backups and an isolated restore test before approving writes. A preview is read-only. Choose a quiet interval outside image replacement. A replaced publisher requires a fresh session.
+
+Set REV to the full 64-character commit from a successful Dawn checks run with the private-review job. Review the files and compare the two digests below with that revision before running as root. The following example opens article 1113.
+
+```bash
+(
+  set -eu
+  umask 077
+  test "${#REV}" = 64
+  cd "$(mktemp -d)"
+  base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
+  for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
+  sha256sum --strict -c <<'HASH'
+a3357523429702a2c3005f229135acb7a04fe241126e548c5e37aac79e628d31  editor.py
+5c523785afd694ab727c23547b25321598074ed712add2c1df33aa85701e13f2  drafts.py
+HASH
+  sudo /usr/bin/python3 -I editor.py 1113
+)
+```
+
+The launcher builds a disposable review container and checks for one staging publisher with a private network and no port bindings. It uses that container's network namespace and mounts the publisher credential read-only. The credential never goes to the browser. The reviewer process runs unprivileged with a read-only filesystem. It exposes only a temporary Unix socket inside a private directory. The launcher checks for an unauthenticated 401 response before presenting a session password. Do not copy the password into chat, screenshots or shell commands.
+
+1. Run the printed SSH forwarding command on your workstation in a second terminal. Substitute your normal SSH destination if necessary. Keep the workstation listener on 127.0.0.1. SSH must allow forwarding to a remote Unix socket.
+2. Run `curl -qs -o /dev/null -w '%{http_code}\n' http://127.0.0.1:18765/` on the workstation. Expect 401. Stop if it differs.
+3. Open http://127.0.0.1:18765/ in a private browser window. Use editor and the password shown only in the first terminal. Confirm the article ID, current edition, original source and any proposed summary. A suggestion stays local until reviewed.
+4. Preview the changes. Only the explicit approval button submits a write to the private publisher. A source change invalidates the approval. If the result is unclear, reopen the current edition before trying again.
+5. For rollback, select the earlier edition, preview every difference and explicitly approve a new edition. Withdrawn editions and conflicting cover revisions are blocked. Avoid concurrent media replacements. The publisher checks the article version atomically, while the separate media check runs immediately before submission.
+6. Reopen the current edition and verify its number and staging article. Close the private browser and tunnel. Press Enter in the first terminal to stop the disposable container. Authentication expires within an hour. Verify the printed container ID is absent with `sudo docker ps -a --filter id=CONTAINER_ID`. If the terminal was killed abruptly, inspect and stop only that session by its ID.
+
+## Restricted hostname
+
+Use `--private-origin` only with an existing private, access-controlled TLS gateway for https://publish.dawnbringer.net. The gateway must have access as the dedicated reviewer to this session's printed Unix socket. Preserve Host, Origin and the reviewer's Basic authorization header, disable caching and request body or credential logging, and restrict access to the reviewer before forwarding. Never point a public ingress at the socket or the publisher. The launcher does not provision this gateway, DNS or certificates.
+
+Verify certificate validation and a 401 challenge from the authorized private client before signing in. Check that unauthenticated users outside the private boundary cannot reach the reviewer at all. If those controls are unavailable use the SSH procedure. This is a temporary editorial interface. Scheduling, persistent reviewer identity and worker approvals are separate work.

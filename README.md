@@ -71,7 +71,7 @@ Run verified `python3 -I monitor.py --watch` with sudo on either machine. This r
 
 ## Publishing assistant
 
-The intended approval portal is publish.dawnbringer.net. The draft assistant is an offline component only. Feed the JSON from the existing private publisher's GET for one live article to `python3 -I drafts.py` via standard input. It proposes an extractive summary when one is missing and marks illustration or layout review tasks. Keep the output private. It contains editorial suggestions and a revision fingerprint, never an executable publication request. It cannot publish, withdraw or connect to a database. The review portal still needs to authenticate reviewers, compare the current source revision and fingerprint, and submit approved edits through the private publisher with optimistic concurrency checks. Keep the publisher token and all write routes off the public site.
+The intended approval portal is publish.dawnbringer.net. The draft assistant is an offline component only. Feed the JSON from the existing private publisher's GET for one live article to `python3 -I drafts.py` via standard input. It proposes an extractive summary when one is missing and marks illustration or layout review tasks. Keep the output private. It contains editorial suggestions and a revision fingerprint, never an executable publication request. It cannot publish, withdraw or connect to a database. Use the [private reviewer](EDITOR.md) for a single staging article. It ties each human approval to a preview and the current edition. Keep the publisher token and all write routes off the public site.
 
 ## Daily Dawn application image refresh
 

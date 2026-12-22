@@ -1,0 +1,278 @@
+"""Private, single-article review session. The public website never loads this module."""
+import base64
+import hashlib
+import hmac
+import html
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import time
+from urllib.parse import parse_qs
+
+LOCAL='http://127.0.0.1:18765'
+PRIVATE='https://publish.dawnbringer.net'
+e=lambda value:html.escape(str(value),quote=True)
+
+class Rejected(Exception):
+    def __init__(self,status,reason):
+        self.status=status
+        self.reason=reason
+
+def need(ok,status='400 Bad Request',why='Invalid request.'):
+    if not ok: raise Rejected(status,why)
+
+def call(path,data=None):
+    token=Path('/run/secrets/publish_token').read_text().strip()
+    need(re.fullmatch('[a-f0-9]{64}',token),'503 Service Unavailable','Publisher unavailable.')
+    body=None if data is None else json.dumps(data,ensure_ascii=False).encode()
+    need(not body or len(body)<=1048576)
+    conn=http.client.HTTPConnection('127.0.0.1',8080,timeout=8)
+    try:
+        conn.request('GET' if data is None else 'PUT','/v1/'+path,body,
+                     {'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+        reply=conn.getresponse()
+        if reply.status==404:raise Rejected('404 Not Found','Edition unavailable.')
+        need(reply.status!=409,'409 Conflict','A newer edition exists. Reload before reviewing.')
+        need(reply.status==200,'502 Bad Gateway','Publisher did not confirm the request. Check history before retrying.')
+        return json.loads(reply.read(2097152))
+    finally:conn.close()
+
+def page(content):
+    return '''<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dawnbringer · Editorial review</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f6fa;color:#10273d;font:17px/1.55 system-ui}
+header{background:#09243f;color:#fff;padding:1.2rem max(4%,(100% - 58rem)/2)}
+main{margin:2rem auto;width:min(92%,58rem)}section{background:white;border:1px solid #d5e4ec;border-radius:16px;padding:clamp(1rem,3vw,2rem);margin:1rem 0}
+a,small{color:#00656b;font-weight:650}h1,h2{line-height:1.16;overflow-wrap:anywhere;letter-spacing:-.03em}
+h2{font-size:1.25rem}textarea,pre{font:inherit;width:100%;padding:1rem;background:#edf5fa;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid #b5cbd9;border-radius:8px}
+pre{max-height:24rem;overflow:auto}button{background:#076972;color:white;font:inherit;font-weight:bold;border:0;border-radius:10px;padding:.8rem 1rem;cursor:pointer}nav{display:flex;flex-wrap:wrap;gap:1rem}
+</style><header><b>Dawnbringer</b> &nbsp; / &nbsp; Private editorial review</header><main>'''+content+'</main></html>'
+
+def fields(text):
+    params=parse_qs(text,keep_blank_values=True,strict_parsing=True,max_num_fields=6,errors='strict')
+    need(all(len(v)==1 for v in params.values()))
+    return {k:v[0] for k,v in params.items()}
+
+class Portal:
+    def __init__(self,article,password_hash,until,origin=LOCAL,backend=call):
+        if not (10<article<10**9 and origin in (LOCAL,PRIVATE) and re.fullmatch('[0-9a-f]{64}',password_hash)):
+            raise ValueError('Invalid review configuration')
+        self.path='articles/'+str(article)
+        self.article=article
+        self.until=until
+        self.origin=origin
+        self.password_hash=password_hash
+        self.key=secrets.token_bytes(32)
+        self.backend=backend
+
+    def sign(self,*values):
+        value=json.dumps(values,sort_keys=True,separators=(',',':')).encode()
+        return hmac.digest(self.key,value,'sha256').hex()
+
+    def get(self,version):
+        row=self.backend(self.path+('?version='+str(version) if version else ''))
+        need(row['id']==self.article and (not version or version==row['version']) and row['live'] is True,
+             '409 Conflict','Withdrawn or unexpected edition. No changes allowed.')
+        return row
+
+    def handle(self,env):
+        from drafts import propose
+        need(time.time()<self.until,'403 Forbidden','Session expired.')
+        need(env.get('HTTP_HOST')==self.origin.split('//')[1] and env.get('PATH_INFO')=='/','404 Not Found','Unknown address.')
+        header=env.get('HTTP_AUTHORIZATION','')
+        try:raw=base64.b64decode(header[6:],validate=True) if header.startswith('Basic ') else b''
+        except ValueError:raw=b''
+        need(raw.startswith(b'editor:') and hmac.compare_digest(hashlib.sha256(raw[7:]).hexdigest(),self.password_hash),
+             '401 Unauthorized','Sign in as editor.')
+        method=env['REQUEST_METHOD']
+        need(method in ('GET','POST'),'405 Method Not Allowed','Method not allowed.')
+        query=fields(env.get('QUERY_STRING',''))
+        need(set(query)<={'version'} and re.fullmatch('[1-9][0-9]{0,8}',query.get('version','1')))
+        selected=int(query.get('version',0))
+        if method=='POST':
+            need(env.get('HTTP_ORIGIN')==self.origin,'403 Forbidden','Origin rejected.')
+            need(env.get('CONTENT_TYPE')=='application/x-www-form-urlencoded')
+            size=int(env.get('CONTENT_LENGTH') or 0)
+            need(0<size<=60000)
+            form=fields(env['wsgi.input'].read(size).decode())
+            need(set(form)=={'action','source','summary','proof'})
+            need(form['action'] in ('preview','approve'))
+        current=self.get(0)
+        version=current['version']
+        need(0<=selected<=version)
+        restoring=0<selected<version
+        edition=self.get(selected) if restoring else current
+        source=self.sign('source',current,edition)
+        data=edition['data'].copy()
+        label='Restore edition '+str(selected) if restoring else 'Review summary'
+        head=f'<small>ARTICLE {self.article} · CURRENT EDITION {version}</small><h1>{e(data["title"])}</h1>'
+        nav='<nav><a href="/">Current edition</a>'
+        cursor=selected or version
+        if cursor>1:nav+=f'<a href="/?version={cursor-1}">← Edition {cursor-1}</a>'
+        if cursor<version:nav+=f'<a href="/?version={cursor+1}">Edition {cursor+1} →</a>'
+        nav+='</nav>'
+        if method=='GET':
+            draft=propose(edition)
+            suggestion=data.get('summary','') if restoring else draft['proposal'].get('summary',data.get('summary',''))
+            notes=' · '.join(map(e,draft['notes']))
+            return head+nav+f'''<section><small>EDITION {cursor} · {e(edition['changed'])}</small>
+<h2>{label}</h2><p>{notes}</p>
+<form method="post"><input type="hidden" name="source" value="{source}">
+<input type="hidden" name="proof" value="{self.sign('preview',source)}">
+<label for="summary">{'Historical summary' if restoring else 'Draft summary'}</label>
+<textarea id="summary" name="summary" rows="5" maxlength="4000" {'readonly' if restoring else ''}>{e(suggestion)}</textarea>
+<button name="action" value="preview">Preview changes</button></form></section>
+<section><h2>Article source</h2><pre>{e(data['body'])}</pre></section>'''
+        need(hmac.compare_digest(source,form['source']),'409 Conflict','Edition changed. Reopen the current article.')
+        summary=form['summary'].replace('\r\n','\n').strip()
+        need(len(summary)<=4000 and '\0' not in summary)
+        if not restoring:
+            need(summary and summary!=data.get('summary',''),'422 Unprocessable Entity','Provide a changed, nonempty summary.')
+            data['summary']=summary
+        if isinstance(data.get('toc'),str):data['toc']=json.loads(data['toc'])
+        payload={'expected':version,'data':data}
+        proof=self.sign('approve',source,payload)
+        if form['action']=='preview':
+            need(hmac.compare_digest(form['proof'],self.sign('preview',source)),'403 Forbidden','Invalid request.')
+            differences=[]
+            for key in sorted(set(current['data'])|set(edition['data'])):
+                before=current['data'].get(key)
+                after=edition['data'].get(key) if restoring else data['summary'] if key=='summary' else before
+                if before!=after:
+                    differences.append(f'<h2>{e(key)}</h2>Current<pre>{e(before)}</pre>Proposed<pre>{e(after)}</pre>')
+            need(differences,'422 Unprocessable Entity','These editions have identical content.')
+            return head+nav+f'''<section><small>REVIEW BEFORE PUBLISHING</small>{''.join(differences)}
+<p>Approval publishes a new edition immediately. Earlier editions remain in history.</p>
+<form method="post"><input type="hidden" name="source" value="{source}">
+<input type="hidden" name="proof" value="{proof}"><textarea hidden name="summary">{e(summary)}</textarea>
+<button name="action" value="approve">Approve and publish edition {version+1}</button></form></section>'''
+        need(hmac.compare_digest(form['proof'],proof),'403 Forbidden','Review the exact changes before approving.')
+        key=data['cover'].removesuffix('.webp')
+        need(re.fullmatch('[a-z0-9-]{1,80}',key))
+        need(self.backend('media/'+key)['version']==data['cover_version'],'409 Conflict','Cover changed. Review the media separately.')
+        result=self.backend(self.path,payload)
+        need(result=={'id':self.article,'version':version+1,'live':True},'502 Bad Gateway','Check history before retrying.')
+        return head+f'<section><h2>Edition {version+1} published</h2><a href="/">Check current edition</a></section>'
+
+    def __call__(self,env,start):
+        status='200 OK'
+        try:content=self.handle(env)
+        except Rejected as err:
+            status=err.status
+            content=e(err.reason)+' <a href="/">Start over</a>'
+        except (ValueError,TypeError,KeyError,OSError,http.client.HTTPException):
+            status='503 Service Unavailable'
+            content='Review unavailable. Check current history before retrying.'
+        headers=[('Content-Type','text/html; charset=utf-8'),('Cache-Control','private, no-store'),
+                 ('Referrer-Policy','no-referrer'),('X-Content-Type-Options','nosniff'),
+                 ('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")]
+        if status.startswith('401'):headers.append(('WWW-Authenticate','Basic realm="Dawn private review"'))
+        start(status,headers)
+        return [page(content).encode()]
+
+def create():
+    return Portal(int(os.environ['ARTICLE']),os.environ['REVIEW_HASH'],int(os.environ['EXPIRES']),os.environ['REVIEW_ORIGIN'])
+
+IMAGE='dawn-editor:session'
+DRAFT_SHA='5c523785afd694ab727c23547b25321598074ed712add2c1df33aa85701e13f2'
+TOKEN='/var/lib/dawn-web/publish_token'
+DOCKERFILE="""FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends gunicorn python3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --chmod=0644 editor.py drafts.py ./
+ENV PYTHONDONTWRITEBYTECODE=1
+USER 65532:65532
+ENTRYPOINT ["gunicorn","--bind","unix:/access/review.sock","--umask","63","--workers","1","--threads","2","--timeout","30","editor:create()"]
+"""
+
+def docker(*args):
+    import subprocess
+    return subprocess.check_output(['docker',*args],text=True).strip()
+
+def build():
+    import tempfile
+    draft=Path(__file__).with_name('drafts.py').read_bytes()
+    if hashlib.sha256(draft).hexdigest()!=DRAFT_SHA:raise SystemExit('Check drafts.py')
+    with tempfile.TemporaryDirectory() as ctx:
+        for name,body in [('Dockerfile',DOCKERFILE.encode()),('editor.py',Path(__file__).read_bytes()),('drafts.py',draft)]:
+            (Path(ctx)/name).write_bytes(body)
+        docker('build','--pull','--tag',IMAGE,ctx)
+        return docker('image','inspect','--format','{{.Id}}',IMAGE)
+
+def check_publisher(info):
+    cfg=info['Config']
+    labels=cfg['Labels']
+    if not (info['State']['Running'] and labels.get('com.docker.compose.project')=='dawn-web'
+            and labels.get('com.docker.compose.service')=='publisher'
+            and 'LISTEN_ADDR=127.0.0.1:8080' in cfg['Env']
+            and 'WEB_ORIGIN=https://new.dawnbringer.net' in cfg['Env']
+            and not info['HostConfig']['PortBindings']
+            and info['HostConfig']['NetworkMode']=='dawn-web_data'
+            and list(info['NetworkSettings']['Networks'])==['dawn-web_data']
+            and any(m['Source']==TOKEN and m['Destination']=='/run/secrets/publish_token'
+                    and not m['RW'] for m in info['Mounts'])):
+        raise SystemExit('Expected the isolated staging publisher. Check deployment.')
+
+def launch(image,network,access,uid,gid,article,password,until,origin,token=TOKEN):
+    return docker('run','--rm','--detach','--network',network,'--read-only',
+        '--user',f'{uid}:{gid}','--cap-drop','ALL','--security-opt','no-new-privileges',
+        '--pids-limit','64','--memory','192m','--tmpfs','/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777',
+        '--mount',f'type=bind,src={access},dst=/access',
+        '--mount',f'type=bind,src={token},dst=/run/secrets/publish_token,readonly',
+        '-e','ARTICLE='+str(article),'-e','REVIEW_ORIGIN='+origin,
+        '-e','EXPIRES='+str(until),'-e','REVIEW_HASH='+hashlib.sha256(password.encode()).hexdigest(),image)
+
+def ready(path,origin):
+    import socket
+    for _ in range(60):
+        try:
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(2)
+                sock.connect(str(path))
+                sock.sendall(('GET / HTTP/1.1\r\nHost: '+origin.split('//')[1]+'\r\nConnection: close\r\n\r\n').encode())
+                if sock.makefile('rb').readline(128).startswith(b'HTTP/1.1 401 '):return
+        except OSError:pass
+        time.sleep(.2)
+    raise SystemExit('Private authentication check failed')
+
+def main():
+    import select,sys,tempfile,signal
+    if not (sys.flags.isolated and os.geteuid()==0 and os.isatty(0) and os.isatty(1)
+            and len(sys.argv)>=2 and re.fullmatch('[1-9][0-9]{1,8}',sys.argv[1]) and int(sys.argv[1])>10
+            and sys.argv[2:] in ([],['--private-origin'])):
+        raise SystemExit('Use sudo /usr/bin/python3 -I editor.py ARTICLE_ID [--private-origin] in a private terminal')
+    uid,gid=int(os.environ.get('SUDO_UID',0)),int(os.environ.get('SUDO_GID',0))
+    if uid<=0 or gid<=0:raise SystemExit('Use sudo from a non-root reviewer account')
+    os.environ.clear()
+    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
+    os.umask(0o077)
+    origin=PRIVATE if sys.argv[2:] else LOCAL
+    image=build()
+    publisher=docker('ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-web',
+                     '--filter','label=com.docker.compose.service=publisher')
+    if not re.fullmatch('[0-9a-f]{64}',publisher):raise SystemExit('Expected one staging publisher')
+    check_publisher(json.loads(docker('inspect',publisher))[0])
+    def stop(*unused):raise SystemExit('Closing review')
+    for sig in (signal.SIGHUP,signal.SIGTERM):signal.signal(sig,stop)
+    with tempfile.TemporaryDirectory(dir='/run',prefix='dawn-review-') as access:
+        os.chown(access,uid,gid)
+        password=secrets.token_urlsafe(32)
+        until=int(time.time())+3600
+        cid=launch(image,'container:'+publisher,access,uid,gid,int(sys.argv[1]),password,until,origin)
+        try:
+            path=Path(access)/'review.sock'
+            ready(path,origin)
+            print('Private review container',cid[:12],'image',image[:19])
+            if origin==LOCAL:print('From your workstation run ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:18765:'+str(path)+' twilight@dawnbringer.net')
+            else:print('Private TLS gateway upstream for this reviewer only',path)
+            print('Open',origin,'as editor. Session password',password)
+            print('Press Enter to close. Expires within one hour.',flush=True)
+            if select.select([sys.stdin],[],[],max(0,until-time.time()))[0]:sys.stdin.readline()
+        finally:docker('stop','-t','5',cid)
+
+if __name__=='__main__':main()
