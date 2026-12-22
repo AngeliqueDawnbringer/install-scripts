@@ -547,6 +547,52 @@ SINGLE_SLOT_PATCH='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b
 PATCH_SHA='e30b4903bd496acc835ddcacbb4848b437580cedbb14b224ef884fbcec9bb535'
 PATCH_PATH=Path('/opt/dawn-patch/patch.py')
 
+PATCH_LOCK=Path('/run/dawn-patch.lock')
+
+def refresh_patcher(role):
+    """Replace only the reviewed patch executable on an already scheduled host."""
+    import stat
+    require(role in ('server','worker'),'Choose server or worker')
+    root=PATCH_PATH.parent
+    timer='dawn-patch@'+role
+    def preflight():
+        require(root.resolve(strict=True)==root and root.stat().st_uid==os.geteuid()
+                and not root.stat().st_mode&0o077,'Private patch directory required')
+        info=PATCH_PATH.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and info.st_nlink==1
+                and stat.S_IMODE(info.st_mode)==0o700 and info.st_size<=131072,'Unsafe patcher')
+        require(not any(root.glob('*.pending')),'Complete pending recovery first')
+        require(read('systemctl','is-enabled',timer+'.timer')=='enabled' and
+                read('systemctl','is-active',timer+'.timer')=='active' and
+                read('systemctl','show',timer+'.service','--property=ActiveState','--value')=='inactive',
+                'Check existing patch timer and service first')
+        return PATCH_PATH.read_bytes()
+    with PATCH_LOCK.open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        old=preflight()
+        digest=hashlib.sha256(old).hexdigest()
+        if digest==PATCH_SHA:
+            print('Reviewed patcher already installed')
+            return
+        require(digest==SINGLE_SLOT_PATCH,'Unrecognised installed patcher')
+    # The candidate acquires its own patch and application locks for each group.
+    candidate=Path(__file__).with_name('patch.py').read_bytes()
+    require(hashlib.sha256(candidate).hexdigest()==PATCH_SHA,'Unexpected candidate patcher')
+    with tempfile.TemporaryDirectory() as folder:
+        path=Path(folder)/'patch.py'
+        write(path,candidate)
+        sp.run(['/usr/bin/python3','-I',str(path),'check',role],check=True)
+    with PATCH_LOCK.open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(preflight()==old,'Patcher changed during rehearsal')
+        backup=root/'patch.before-slots'
+        require(not backup.is_symlink() and (not backup.exists() or
+                (backup.is_file() and backup.read_bytes()==old)),'Unexpected patcher backup')
+        if not backup.exists():write(backup,old)
+        write(PATCH_PATH,candidate,0o700)
+        require(PATCH_PATH.read_bytes()==candidate,'Check installed patcher')
+    print('Verified patcher installed. Existing timers and application containers unchanged.')
+
 def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
@@ -933,6 +979,7 @@ def dispatch(args):
     if args==['--queue-mx']: return queue_mx()
     if len(args)==2 and args[0]=='--setup':return setup(args[1])
     if args==['--stop']: return stop()
+    if len(args)==2 and args[0]=='--refresh-patcher':return refresh_patcher(args[1])
     if args==['--refresh-server']: return refresh_server()
     if args==['--worker-update']: return worker_update()
     if len(args)==2 and args[0]=='--dev':return install_dev(args[1])

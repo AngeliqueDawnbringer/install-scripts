@@ -105,14 +105,13 @@ The intended approval portal is publish.dawnbringer.net. The draft assistant is 
 
 Use patch.py from this repository on the managed installation only. The site.py development timer cannot install host services. This separate timer does not fetch application source or extend development mode. It rebuilds from the existing PHP 8.4 Apache Bookworm, nginx 1.28 Alpine, Debian Trixie and Python 3.12 slim image lines. It refreshes container OS packages as well as security fixes. Upstream updates must exist on those lines. A distribution series change, runtime series change or runtime downgrade stops the rollout.
 
-Download into a private directory on each host and verify the checksum against the reviewed commit before invoking sudo.
+Use a private, trusted checkout on each host at the exact reviewed commit with successful CI. Keep `site.py`, `patch.py`, `monitor.py` and `SHA256SUMS` together. From the repository root verify the complete checkout before running anything as root.
 
 ```bash
-curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/dfa333726d0344ba003b0adb0e8e95670a0947e311d727457cc47217190baaf2/patch.py
-echo '35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070  patch.py' | sha256sum -c -
+sha256sum --strict -c SHA256SUMS
 ```
 
-Only after a successful checksum use one of the following commands.
+For an existing timer use the **Existing hosts with the release agent** instructions below. Only for a first installation on a managed application host with no existing Dawn patcher, run the matching command after successful verification.
 
 - Debian with staging and API uses `sudo /usr/bin/python3 -I patch.py install server`.
 - Ubuntu with an enrolled worker uses `sudo /usr/bin/python3 -I patch.py install worker`.
@@ -405,12 +404,23 @@ Before replacing the installed patcher, check the latest read-only monitor repor
 
 ### Existing hosts with the release agent
 
-Use the verified standalone patcher from the daily image refresh section on each host. In a trusted checkout first run `sha256sum --strict -c SHA256SUMS`. As root run `/usr/bin/python3 -I monitor.py` and check for pending changes, available disk, the current rollback inventory and any failed services. Stop on pending recovery. Omit the combined setup command here because it would also queue the separate MX task.
+Run these checks independently for each host. Use a private checkout at the reviewed main commit after all CI jobs pass. On Debian set `ROLE=server`. On the enrolled worker set `ROLE=worker`. Check the role, reviewed commit ID and checksums before granting privileges. Never run the combined setup command here because it also queues the separate MX task.
 
-* On Debian use `sudo /usr/bin/python3 -I patch.py install server` and then `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status server`.
-* On the enrolled worker use `sudo /usr/bin/python3 -I patch.py install worker` and then `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status worker`.
+```bash
+git rev-parse HEAD
+sha256sum --strict -c SHA256SUMS &&
+  sudo /usr/bin/python3 -I monitor.py --updaters "$ROLE"
+```
 
-Installation builds and probes the candidates. The independent daily job performs the switch when a tested image changes. After the first scheduled check confirm successful execution, the matching patcher digest, application health and previous image IDs on each host. Retain the prior verified installer. An installer update alone does not prove a successful image switch. Leave the existing temporary development poller untouched.
+Confirm available disk and rollback inventory. Resolve failed jobs and pending recovery first. This upgrade accepts only the reviewed single-slot patcher beginning `38953085ac68` or the already installed matching candidate. An old digest will show as different on the first report. The compact monitor also compares the separate development poller or worker script and can exit nonzero for those files. Review each line independently. Use the checksum-verified checkout’s `sudo /usr/bin/python3 -I patch.py status "$ROLE"` and full `sudo /usr/bin/python3 -I monitor.py` for operating evidence. The installer checks the full digest and requires an enabled, active patch timer and an idle patch service. Stop on any other mismatch.
+
+```bash
+sha256sum --strict -c SHA256SUMS &&
+  sudo /usr/bin/python3 -I site.py --refresh-patcher "$ROLE" &&
+  sudo /usr/bin/python3 -I monitor.py --updaters "$ROLE"
+```
+
+The candidate runs a build and health rehearsal before replacement. The installer rechecks the patch lock, pending journals, timer and old file, saves the previous executable at `/opt/dawn-patch/patch.before-slots` and atomically replaces only the patcher. Repeat runs with the matching executable skip the rehearsal. It does not enable timers, queue MX, change the development poller, switch images or restart services. Do not copy the backup into service while alternate-slot journals exist. Use the matching installed patcher for image rollback. After the first scheduled check confirm successful execution, the matching digest, application health and previous image IDs on each host. An installer update alone does not prove a successful image switch.
 
 ### Reuse staging connections
 

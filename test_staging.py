@@ -345,6 +345,84 @@ class Stage(unittest.TestCase):
                 self.assertIn('--pull=false',build[0])
                 self.assertIn('--network=none',build[0])
 
+class PatcherRefresh(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.live=self.root/'patch.py'
+        self.backup=self.root/'patch.before-slots'
+        self.old=b'single slot fixture'
+        self.live.write_bytes(self.old)
+        self.live.chmod(0o700)
+        self.states={'is-active':'active','is-enabled':'enabled','show':'inactive'}
+        def query(tool,action,unit,*options):
+            self.assertEqual(tool,'systemctl')
+            self.assertIn(action,self.states)
+            self.assertIn(unit,{'dawn-patch@'+role+'.'+suffix for role in ('server','worker')
+                                for suffix in ('timer','service')})
+            return self.states[action]
+        self.read=Mock(side_effect=query)
+        self.run=Mock()
+        overrides=patch.dict(g,PATCH_PATH=self.live,PATCH_LOCK=self.root/'test.lock',
+                             SINGLE_SLOT_PATCH=hashlib.sha256(self.old).hexdigest(),read=self.read,
+                             sp=Mock(run=self.run),queue_mx=Mock(side_effect=AssertionError))
+        overrides.start()
+        self.addCleanup(overrides.stop)
+
+    def test_existing_timer_rehearses_without_enable_or_switch(self):
+        for role in ('server','worker'):
+            self.live.write_bytes(self.old)
+            def check(cmd,check):
+                self.assertTrue(check)
+                self.assertEqual(cmd[:2],['/usr/bin/python3','-I'])
+                self.assertEqual(cmd[-2:],['check',role])
+                self.assertEqual(Path(cmd[2]).read_bytes(),Path('patch.py').read_bytes())
+            self.run.side_effect=check
+            g['refresh_patcher'](role)
+            self.assertEqual(self.backup.read_bytes(),self.old)
+            self.assertEqual(self.live.read_bytes(),Path('patch.py').read_bytes())
+            self.assertEqual(self.live.stat().st_mode&0o777,0o700)
+            g['refresh_patcher'](role)
+            self.run.assert_called_once()
+            self.run.reset_mock()
+
+    def test_refuses_unknown_inputs_or_busy_service(self):
+        for key,bad in [('is-active','inactive'),('is-enabled','disabled'),('show','activating'),('show','failed')]:
+            with patch.dict(self.states,{key:bad}),self.assertRaises(RuntimeError):g['refresh_patcher']('server')
+        with patch.dict(g,PATCH_SHA='0'*64),self.assertRaises(RuntimeError):g['refresh_patcher']('worker')
+        with self.assertRaises(RuntimeError):g['refresh_patcher']('web')
+        self.live.chmod(0o755)
+        with self.assertRaises(RuntimeError):g['refresh_patcher']('worker')
+        self.live.chmod(0o700)
+        self.live.write_bytes(b'unknown')
+        with self.assertRaises(RuntimeError):g['refresh_patcher']('worker')
+        self.run.assert_not_called()
+        self.assertFalse(self.backup.exists())
+
+    def test_failed_checks_and_concurrent_recovery_leave_installed_bytes(self):
+        self.run.side_effect=RuntimeError('candidate failed')
+        with self.assertRaises(RuntimeError):g['refresh_patcher']('server')
+        self.run.side_effect=lambda *a,**kw:(self.root/'web.pending').touch()
+        with self.assertRaises(RuntimeError):g['refresh_patcher']('server')
+        self.run.reset_mock()
+        with self.assertRaises(RuntimeError):g['refresh_patcher']('server')
+        self.run.assert_not_called()
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.live.read_bytes(),self.old)
+
+    def test_lock_or_replacement_during_checks(self):
+        import fcntl
+        with g['PATCH_LOCK'].open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):g['refresh_patcher']('server')
+        self.run.assert_not_called()
+        self.run.side_effect=lambda *a,**kw:self.live.write_bytes(b'new release')
+        with self.assertRaises(RuntimeError):g['refresh_patcher']('worker')
+        self.assertEqual(self.live.read_bytes(),b'new release')
+        self.assertFalse(self.backup.exists())
+
 class Agent(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
