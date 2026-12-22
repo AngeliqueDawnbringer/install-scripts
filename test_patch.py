@@ -8,6 +8,67 @@ import patch as p
 A='sha256:'+'1'*64
 B='sha256:'+'2'*64
 
+class InstallScopes(unittest.TestCase):
+    """Use disposable files and a recorded systemctl boundary. Never touch the host."""
+    def invoke(self,role,failed=None):
+        import os
+        from unittest.mock import call
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)
+            root=folder/'patch'
+            units=folder/'units'
+            units.mkdir()
+            existing=units/'dawn-dev@.timer'
+            existing.write_text('leave unchanged')
+            previous=units/'dawn-patch@.service'
+            previous.write_text('previous')
+            fake=Mock(wraps=os,O_DIRECTORY=os.O_DIRECTORY,environ={},geteuid=Mock(return_value=0),umask=Mock())
+            stat=Path.stat
+            def metadata(path,*args,**kwargs):
+                value=stat(path,*args,**kwargs)
+                return Mock(st_uid=0,st_mode=value.st_mode) if path==root else value
+            events=[]
+            def run(group,activate):
+                events.append((group,activate))
+                self.assertEqual(previous.read_text(),'previous')
+                self.assertFalse((root/'patch.py').exists())
+                if group==failed:raise RuntimeError('Fixture build rejected')
+            with patch.object(p,'os',fake),patch.object(p,'ROOT',root),patch.object(p,'UNITS',units), \
+                    patch.object(Path,'stat',metadata),patch.object(p,'execute',side_effect=run), \
+                    patch.object(p,'cmd',return_value='active') as command:
+                if failed:
+                    with self.assertRaisesRegex(RuntimeError,'Unsuccessful groups: '+failed):
+                        p.main('install',role)
+                else:p.main('install',role)
+            self.assertEqual(events,[('web',False),('api',False)] if role=='server' else [('worker',False)])
+            self.assertEqual(existing.read_text(),'leave unchanged')
+            timer=units/'dawn-patch@.timer'
+            file=root/'patch.py'
+            if failed:
+                command.assert_not_called()
+                self.assertEqual(previous.read_text(),'previous')
+                self.assertFalse(timer.exists() or file.exists())
+                return
+            self.assertEqual(file.read_bytes(),Path(p.__file__).read_bytes())
+            self.assertEqual(file.stat().st_mode & 0o777,0o700)
+            for path,text in [(previous,p.SERVICE),(timer,p.TIMER)]:
+                self.assertEqual(path.read_text(),text)
+                self.assertEqual(path.stat().st_mode & 0o777,0o644)
+            self.assertIn('ExecStart=/usr/bin/python3 -I /opt/dawn-patch/patch.py run %i',p.SERVICE)
+            self.assertIn('OnCalendar=*-*-* 06:20:00 UTC',p.TIMER)
+            unit='dawn-patch@'+role+'.timer'
+            self.assertEqual(command.call_args_list,[
+                call('systemctl','daemon-reload'),call('systemctl','enable','--now',unit),
+                call('systemctl','is-active',unit)])
+
+    def test_separate_daily_timers(self):
+        for role in ('worker','server'):
+            with self.subTest(role=role):self.invoke(role)
+
+    def test_failed_checks_preserve_installed_service(self):
+        for group in ('worker','web','api'):
+            with self.subTest(group=group):self.invoke('worker' if group=='worker' else 'server',group)
+
 class Patches(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

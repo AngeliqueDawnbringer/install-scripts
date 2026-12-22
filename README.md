@@ -400,3 +400,25 @@ The reports check verifies the TLSA, network path and reputation pages use the s
 ### Container rollback evidence
 
 The isolated GitHub Docker matrix checks a stalled worker, an unavailable broker, an unavailable private publisher and a website with an empty article feed. Each fixture passes its image smoke test first. The normal switch must then fail its health check, restore the original image IDs, remove the pending journal and pass health checks again. The website exercise also switches and restores its nginx container with PHP. Use the job logs to confirm the final recovery assertions. Check the installed revision and local health separately on each host. Never run these disposable Compose fixtures on a shared server.
+
+### Offline live and saved navigation test
+
+Run this optional check on a workstation as an unprivileged user. Use reviewed website and API checkouts, Playwright, a local Chromium executable and the captured AMP runtime files listed in the website's `tests/amp_browser.py`. Start in a clean fixture environment without database or worker settings. Set SITE_TESTS to the website tests directory, API_SRC to the API checkout root, CAPTURES to the capture directory and CHROMIUM to the browser executable.
+
+The following fixed HTML downloads do not execute the pages or request any live checks. Capture the eleven pages together after confirming the deployed revision. Do not copy cookies, tokens or browser profiles.
+
+```bash
+(
+  set -eu
+  cd "$CAPTURES"
+  base=https://new.dawnbringer.net/tools/
+  curl -qfsS --max-time 15 --max-filesize 2000000 -o overview.html "$base"
+  for key in mx spf dmarc mta_sts tls_rpt; do
+    curl -qfsS --max-time 15 --max-filesize 2000000 -o "live-$key.html" "${base}?domain=dawnbringer.net&record=$key"
+    curl -qfsS --max-time 15 --max-filesize 2000000 -o "saved-$key.html" "${base}services/?domain=dawnbringer.net&saved=$key"
+  done
+)
+PYTHONPATH="$SITE_TESTS:$API_SRC" python3 roundtrip.py "$CAPTURES" --chromium "$CHROMIUM"
+```
+
+The test intercepts browser requests and runs the API, broker and worker with a temporary SQLite queue and synthetic DNS. It checks all five records twice at each width, first without stored details and then with a dated storage fixture. The second pass substitutes only the saved report sources. Verify four PASS lines, the expected source identifier, no additional jobs and no reporting address on the page. These runs cannot establish the state of the hosted PostgreSQL tables, the installed worker or the live broker connection.
