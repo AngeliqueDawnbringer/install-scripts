@@ -1049,3 +1049,117 @@ class FpmSwitch(unittest.TestCase):
         for digest in ('',historical[:-1],historical[:-1]+'0','0'*64):
             with self.assertRaisesRegex(RuntimeError,'Review installed patcher'):
                 verify(digest)
+
+
+class WorkerRefresh(unittest.TestCase):
+    def setUp(self):
+        import worker_refresh as worker
+        self.worker = worker
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        app = root/'worker-app'
+        (app/'worker').mkdir(parents=True)
+        (app/'worker'/'compose.yaml').write_text('fixture')
+        self.original = b'# old\necho refs/heads/main refs/heads/main\n'
+        self.candidate = self.original.replace(b'old', b'new')
+        self.live = app/'update.sh'
+        self.backup = app/'update.sh.before-source-refresh'
+        self.live.write_bytes(self.original)
+        self.live.chmod(0o755)
+        self.deadline = root/'until'
+        self.deadline.write_text('1798250217')
+        settings = patch.multiple(worker, APP=app, LOCK=root/'lock',
+                                  PENDING=(root/'manager.pending',root/'worker.pending'),
+                                  ORIGINAL=worker.digest(self.original), REVIEWED=worker.digest(self.candidate))
+        settings.start()
+        self.addCleanup(settings.stop)
+
+    def test_roundtrip(self):
+        refresh = self.worker.refresh
+        self.assertEqual(refresh('check',self.candidate),'Ready to install')
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(refresh('install',self.candidate),'Installed')
+        self.assertEqual(self.backup.read_bytes(),self.original)
+        self.assertEqual(self.backup.stat().st_mode & 0o777,0o600)
+        self.assertEqual(self.live.read_bytes(),self.candidate)
+        self.assertEqual(refresh('install',self.candidate),'Already installed')
+        self.assertEqual(refresh('check',self.candidate),'Installed')
+        self.assertEqual(refresh('rollback'),'Restored original')
+        self.assertEqual(self.live.read_bytes(),self.original)
+        self.assertEqual(self.live.stat().st_mode & 0o777,0o755)
+        self.assertEqual(self.deadline.read_text(),'1798250217')
+        self.assertEqual(refresh('install',self.candidate),'Installed')
+
+    def test_locked_or_pending(self):
+        import fcntl
+        w = self.worker
+        with w.LOCK.open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                w.refresh('install',self.candidate)
+        for marker in (*w.PENDING,w.APP/'.refresh-base'):
+            marker.touch()
+            with self.assertRaisesRegex(RuntimeError,'pending'):
+                w.refresh('install',self.candidate)
+            marker.unlink()
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.live.read_bytes(),self.original)
+
+    def test_fingerprints_and_modes(self):
+        w = self.worker
+        with self.assertRaisesRegex(RuntimeError,'checksum'):
+            w.refresh('install',self.candidate+b' ')
+        self.live.chmod(0o777)
+        with self.assertRaisesRegex(RuntimeError,'Unsafe'):
+            w.refresh('install',self.candidate)
+        self.live.chmod(0o755)
+        self.live.write_bytes(b'local edits')
+        with self.assertRaisesRegex(RuntimeError,'Unrecognized'):
+            w.refresh('install',self.candidate)
+        self.assertEqual(self.live.read_bytes(),b'local edits')
+        self.assertFalse(self.backup.exists())
+
+    def test_symlinks(self):
+        for path in (self.live,self.backup):
+            if path==self.live:
+                path.unlink()
+            path.symlink_to(self.deadline)
+            with self.assertRaisesRegex(RuntimeError,'Unsafe'):
+                self.worker.refresh('install',self.candidate)
+            path.unlink()
+            self.live.write_bytes(self.original)
+            self.live.chmod(0o755)
+        self.assertEqual(self.deadline.read_text(),'1798250217')
+
+    def test_backup_drift(self):
+        w = self.worker
+        w.refresh('install',self.candidate)
+        self.backup.write_bytes(b'changed')
+        with self.assertRaisesRegex(RuntimeError,'checksum'):
+            w.refresh('rollback')
+        self.backup.unlink()
+        with self.assertRaisesRegex(RuntimeError,'missing'):
+            w.refresh('rollback')
+        self.assertEqual(self.live.read_bytes(),self.candidate)
+
+    def test_failed_replace_and_retry(self):
+        w = self.worker
+        replace = os.replace
+        def fail_live(src,dest):
+            if dest==self.live:
+                raise OSError('simulated replacement failure')
+            replace(src,dest)
+        with patch.object(os,'replace',side_effect=fail_live):
+            with self.assertRaises(OSError):
+                w.refresh('install',self.candidate)
+        self.assertEqual(self.live.read_bytes(),self.original)
+        self.assertEqual(self.backup.read_bytes(),self.original)
+        self.assertFalse(list(w.APP.glob('.worker-refresh-*')))
+        self.assertEqual(w.refresh('install',self.candidate),'Installed')
+
+    def test_incompatible_wrapper(self):
+        data = b'echo refs/heads/main\n'
+        with patch.object(self.worker,'REVIEWED',self.worker.digest(data)):
+            with self.assertRaisesRegex(RuntimeError,'Incompatible'):
+                self.worker.refresh('check',data)
