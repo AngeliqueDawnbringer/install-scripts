@@ -265,31 +265,42 @@ class TransportShell(unittest.TestCase):
     def test_switch(self):
         import subprocess
         source=Path('transport.sh').read_text()
-        tail=source[source.index('[[ $action != rehearse ]]'):]
+        select=source[source.index("rollback=''"):source.index('preflight(){')]
+        tail=source[source.index('[[ $action != rehearse &&'):]
         with tempfile.TemporaryDirectory() as tmp:
             for name in ('step','rollback'):(Path(tmp)/(name+'.sql')).write_text(name+'\n')
             fixture="""
 set -eu
 folder=$1
 scenario=$2
-current=ready
-action=enable
-if [[ $scenario = rehearse ]]; then action=rehearse; fi
-if [[ $scenario = disable ]]; then action=disable; current=enabled; fi
+current=$3
+action=$4
 status=$current
 if [[ $scenario = changed ]]; then status=inspect; fi
 window(){ [[ $scenario != expired ]]; }
-sql(){ read -r op; echo "$op"; status=enabled; if [[ $action = disable || $op = rollback ]]; then status=disabled; fi; }
+sql(){ read -r op; echo "$op"; status=$expected; if [[ $op = rollback ]]; then status=$fallback; fi; }
 state(){ echo "$status"; }
-healthy(){ [[ $scenario != offline && ( $scenario != failure || $status != enabled ) ]]; }
+healthy(){ [[ $scenario != offline && ( $scenario != failure || $status != "$expected" ) ]]; }
+preflight(){ healthy || exit 1; }
 sleep(){ :; }
 die(){ exit 1; }
 """
-            for case,expected,rc in [('expired',[],1),('success',['step'],0),('failure',['step','rollback'],1),
-                                     ('disable',['step'],0),('changed',[],1),('offline',[],1),('rehearse',[],0)]:
-                result=subprocess.run(['bash','-c',fixture+tail,'test',tmp,case],capture_output=True,text=True)
-                self.assertEqual(result.returncode,rc,(case,result.stderr))
+            def run(current,action,case,expected,rc):
+                result=subprocess.run(['bash','-c',fixture+select+tail,'test',tmp,case,current,action],capture_output=True,text=True)
+                self.assertEqual(result.returncode,rc,(case,current,action,result.stderr))
                 self.assertEqual([x for x in result.stdout.splitlines() if x in ('step','rollback')],expected,case)
+            for before,action,trial in [('ready','enable','rehearse'),('legacy','upgrade','rehearse-upgrade')]:
+                for case,expected,rc in [('expired',[],1),('success',['step'],0),('failure',['step','rollback'],1),
+                                         ('changed',[],1),('offline',[],1)]:
+                    run(before,action,case,expected,rc)
+                run(before,trial,'success',[],0)
+            for before in ('enabled','legacy','upgraded','reverted'):
+                run(before,'disable','success',['step'],0)
+            run('upgraded','revert','success',['step'],0)
+            for before in ('ready','enabled','disabled','upgraded','reverted','inspect'):
+                run(before,'upgrade','success',[],1)
+            for before in ('ready','legacy','disabled','enabled','reverted','inspect'):
+                run(before,'revert','success',[],1)
 
 class PolicyShell(unittest.TestCase):
     def test_guarded_switch(self):
@@ -384,3 +395,17 @@ class PublicReadiness(unittest.TestCase):
                        pages[path].replace('transport.tls_rpt','transport.mta_sts')]:
             with patch.dict(pages,{path:broken}),self.assertRaises(ValueError):
                 v.verify_saved(pages.__getitem__)
+
+class Experience(unittest.TestCase):
+    def test_bookmarks(self):
+        import verify_release as v
+        path='/about/angelique/experience/'
+        link=f'<a href="{path}">Experience</a>'
+        content=f'<link rel="canonical" href="{v.SITE}{path}"><a href="/about/">About</a>Networks and infrastructure'+link
+        pages={'/':link,'/about/':link,'/experience/':content,'/about/experience/':content,path:content,
+               '/sitemap.xml':f'<urlset xmlns="urn:map"><url><loc>{v.SITE}{path}</loc></url></urlset>'}
+        v.verify_experience(pages.__getitem__)
+        for key in pages:
+            broken=pages[key].replace(path,'/about/experience/',1)
+            with self.subTest(key=key),patch.dict(pages,{key:broken}),self.assertRaises(ValueError):
+                v.verify_experience(pages.__getitem__)

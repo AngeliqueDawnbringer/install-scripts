@@ -27,12 +27,34 @@ class Lists(HTMLParser):
         super().__init__()
         self.sources=[]
         self.links=[]
+        self.canonical=[]
         self.feed(body)
         self.close()
 
     def handle_starttag(self,tag,attrs):
+        if tag=='link' and dict(attrs).get('rel')=='canonical':self.canonical.append(dict(attrs).get('href'))
         if tag=='a':self.links.append(dict(attrs).get('href',''))
         if tag=='amp-list':self.sources.append(dict(attrs).get('src',''))
+
+def verify_experience(fetch=get):
+    from xml.etree import ElementTree
+    route='/about/angelique/experience/'
+    aliases=['/experience/','/about/experience/']
+    paths=['/','/about/',route,*aliases,'/sitemap.xml']
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        pages=dict(zip(paths,pool.map(fetch,paths)))
+    for path in paths[:-1]:
+        view=Lists(pages[path])
+        if route not in view.links or any(alias in view.links for alias in aliases):
+            raise ValueError('Experience navigation out of date at '+path)
+        if path in aliases+[route] and (view.canonical!=[SITE+route] or '/about/' not in view.links
+                or 'Networks and infrastructure' not in pages[path] or 'id="family"' in pages[path]):
+            raise ValueError('Unexpected Experience page at '+path)
+    locations=[e.text for e in ElementTree.fromstring(pages['/sitemap.xml']).iter() if e.tag.split('}')[-1]=='loc']
+    if locations.count(SITE+route)!=1 or any(SITE+a in locations for a in aliases):
+        raise ValueError('Unexpected Experience sitemap entries')
+    print('Verified Experience canonical, both bookmarks, parent navigation and sitemap.')
+
 
 def verify_tools(fetch):
     # Parse markup only. Never request a worker lookup URL from a document.
@@ -116,7 +138,9 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--api-source',help='expected 20-character public source fingerprint')
     parser.add_argument('--saved-details',action='store_true',help='check read-only Service Map drilldowns')
+    parser.add_argument('--experience',action='store_true',help='check Experience aliases and canonical navigation')
     args=parser.parse_args()
+    if args.experience:verify_experience()
     verify()
     if args.saved_details:verify_saved()
     if args.api_source:verify_api(args.api_source)
