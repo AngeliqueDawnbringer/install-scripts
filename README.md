@@ -80,7 +80,7 @@ Use patch.py from this repository on the managed installation only. The site.py 
 Download into a private directory on each host and verify the checksum against the reviewed commit before invoking sudo.
 
 ```bash
-curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/patch.py
+curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/dfa333726d0344ba003b0adb0e8e95670a0947e311d727457cc47217190baaf2/patch.py
 echo '35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070  patch.py' | sha256sum -c -
 ```
 
@@ -128,7 +128,7 @@ In a new private directory run this block once. It checks the downloaded file an
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
-  echo '726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116  site.py' | sha256sum -c -
+  echo '00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414  site.py' | sha256sum -c -
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
   sudo /usr/bin/python3 -I site.py --refresh-server
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
@@ -318,3 +318,13 @@ The initial selector must already contain all five records for the selected doma
 ### Recovery before a patch switch
 
 Before replacing the installed patcher, check the latest read-only monitor report. Resolve any pending patch with the matching installer first. Keep the original journal and rollback images. A changed Compose manifest, missing previous image, unexpected service or different deployment now holds recovery before any service is recreated. Investigate the drift before retrying. Do not edit or remove journals to force a switch. This update changes only the application patcher and can be installed with the server or worker command above. It does not require updating the development timer.
+
+
+### Existing hosts with the release agent
+
+Use the verified standalone patcher from the daily image refresh section on each host. In a trusted checkout first run `sha256sum --strict -c SHA256SUMS`. As root run `/usr/bin/python3 -I monitor.py` and check for pending changes, available disk, the current rollback inventory and any failed services. Stop on pending recovery. Omit the combined setup command here because it would also queue the separate MX task.
+
+* On Debian use `sudo /usr/bin/python3 -I patch.py install server` and then `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status server`.
+* On the enrolled worker use `sudo /usr/bin/python3 -I patch.py install worker` and then `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status worker`.
+
+Installation builds and probes the candidates. The independent daily job performs the switch when a tested image changes. After the first scheduled check confirm successful execution, the matching patcher digest, application health and previous image IDs on each host. Retain the prior verified installer. An installer update alone does not prove a successful image switch. Leave the existing temporary development poller untouched.

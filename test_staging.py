@@ -113,6 +113,9 @@ class Stage(unittest.TestCase):
                 with self.assertRaises(RuntimeError):g['setup']('server')
                 run.assert_not_called()
                 g['setup']('worker')
+                g['pinned'].assert_called_once_with('patch.py',g['PATCH_SHA'],g['PATCH_REV'])
+                self.assertEqual(g['PATCH_SHA'],g['hashlib'].sha256(Path('patch.py').read_bytes()).hexdigest())
+                self.assertNotEqual(g['PATCH_REV'],g['REVIEWED'])
                 queue.assert_not_called()
                 self.assertEqual(run.call_args.args[0][-2:],['install','worker'])
                 (base/'until').write_text('9999999999')
@@ -122,6 +125,7 @@ class Stage(unittest.TestCase):
                 run.side_effect=None
                 g['setup']('server')
                 queue.assert_called_once()
+                g['pinned'].assert_called_with('patch.py',g['PATCH_SHA'],g['PATCH_REV'])
                 self.assertEqual(run.call_args.args[0][-2:],['install','server'])
         with patch('subprocess.check_output',return_value=b'bad'):
             with self.assertRaisesRegex(RuntimeError,'checksum'):g['pinned']('mx.sh',g['MX_SHA'])
