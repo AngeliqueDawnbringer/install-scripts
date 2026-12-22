@@ -50,3 +50,7 @@ Run sudo /usr/bin/python3 -I new.py from the verified installer directory. This 
 Enter PUBLIC to publish without a visitor password. Search robots receive noindex. If a dedicated certificate is missing, the script asks for ACME contact and terms acceptance before using Certbot webroot. Check renewal with sudo certbot renew --cert-name new.dawnbringer.net --dry-run. Existing unmanaged sites are left in place. A failed activation restores the prior staging file. To withdraw staging, move only the managed zz-dawn-new.conf outside sites-enabled, test nginx and reload. This also removes the HTTP-01 renewal route. Keep /opt/dawn-web and /var/lib/dawn-web private and back up the website database separately.
 
 Run python3 test_new.py to check guardrails and simulated rollback without Docker or nginx.
+
+## Update the managed staging website
+
+After the first installation, run `sudo /usr/bin/python3 -I site.py` from the verified installer directory. The updater uses the existing deploy key and imports 131 published editions from the private website checkout. It skips any article ID with revision history, keeps the configured email and only expands the unedited starter profile. A private PostgreSQL dump is stored under /var/lib/dawn-web. The website container is briefly replaced. Failed local checks restore the previous image and keep imported rows. The update is resumable. No nginx reload or changes to API, broker or legacy site are required.
