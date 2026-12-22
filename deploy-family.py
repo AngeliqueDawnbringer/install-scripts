@@ -1,7 +1,3 @@
-"""One-time Debian installer. Run with sudo python3 -I deploy-family.py.
-Requires existing matching Let's Encrypt certificates or --cert-dir /path/to/wildcard.
-The directory must contain fullchain.pem and privkey.pem.
-"""
 import argparse, os, subprocess as sp, tempfile, time, re, sys
 from pathlib import Path
 def run(*a):
@@ -22,88 +18,223 @@ def download():
     if hashlib.sha256(raw).hexdigest()!='261d885cccc769d88eb8b78dfdab683c4fd421c0c8d1195777fdf0487a65d065':
         sys.exit('Unexpected site bundle checksum')
     return json.loads(raw)
-def main():
-    parser=argparse.ArgumentParser(description='Requires Docker Compose v2, host nginx and existing TLS certificates.')
-    parser.add_argument('--cert-dir',type=Path,help='Absolute wildcard certificate directory containing fullchain.pem and privkey.pem')
-    opt=parser.parse_args()
-    if os.geteuid(): sys.exit('Run as root')
-    os.environ.clear()
-    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin',HOME='/root',LANG='C.UTF-8')
-    os.umask(0o077)
-    conf=run('nginx','-T').decode()
-    if not re.search(r'include\s+/etc/nginx/conf.d/\*\.conf;',conf): sys.exit('Check nginx conf.d include')
-    run('docker','compose','version')
-    jobs=[]
-    for n,port in [('jeanie',18181),('tino',18182)]:
-        host=n+'.dawnbringer.net'
-        dest=Path('/etc/nginx/conf.d')/(host+'.conf')
-        root=Path('/opt')/host
-        if host in conf or any(os.path.lexists(p) for p in (dest,root)):
-            sys.exit('Review existing host configuration for '+host)
-        if run('docker','ps','-aq','--filter','label=com.docker.compose.project=dawnbringer-'+n).strip():
-            sys.exit('Existing Compose project for '+host)
-        cert=None
-        for d in ([opt.cert_dir] if opt.cert_dir else [Path('/etc/letsencrypt/live')/k for k in (host,'dawnbringer.net')]):
-            if not re.fullmatch('/[a-zA-Z0-9_./-]+',str(d)): sys.exit('Invalid certificate path')
-            chain=d/'fullchain.pem'
-            key=d/'privkey.pem'
-            if not chain.is_file() or not key.is_file(): continue
-            if b'does match certificate' in run('openssl','x509','-in',chain,'-noout','-checkhost',host):
-                run('openssl','x509','-in',chain,'-noout','-checkend','3600')
-                cert=d
-                break
-        if not cert: sys.exit('Missing matching TLS certificate for '+host+' (see --help)')
-        jobs.append((n,host,port,dest,root,cert))
-    DATA=download()
-    added=[]; started=[]
-    try:
-        for n,host,port,dest,root,cert in jobs:
-            root.mkdir()
-            for f,body in DATA[n].items():
-                p=root/f
-                p.write_text(body)
-                p.chmod(0o644)
-            dc=['docker','compose','--project-directory',root,'-f',root/'compose.yaml']
-            print('Building',host,flush=True)
-            run(*dc,'config','-q')
-            run(*dc,'build','--pull')
-            run(*dc,'run','--rm','--no-deps','web','-t')
-            started.append(dc)
-            run(*dc,'up','-d','--wait','--wait-timeout','90')
-            if run('curl','-fsS','--max-time','10',f'http://127.0.0.1:{port}/')!=DATA[n]['index.html'].encode():
-                raise RuntimeError(host+' failed content check')
-        for n,host,port,dest,root,cert in jobs:
-            with dest.open('x') as out:
-                added.append(dest)
-                out.write(f"""server {{
-    listen 80;
+import fcntl, shutil, secrets
+from contextlib import contextmanager
+LIVE=Path('/etc/letsencrypt/live')
+WEB=Path('/var/www/dawn-family-acme')
+ETC=Path('/etc/nginx')
+TAG='# Managed by dawn-family-v2\n'
+
+def check(ok,msg):
+    if not ok: raise RuntimeError(msg)
+
+def layout(conf,host):
+    patterns=re.findall(r'^\s*include\s+["\x27]?([^;\s"\x27]+)["\x27]?\s*;',conf,re.M)
+    for folder in ('sites-enabled','conf.d'):
+        for suffix in ('','.conf'):
+            for prefix in (str(ETC)+'/', ''):
+                if prefix+folder+'/*'+suffix in patterns:
+                    link=ETC/folder/(host+suffix)
+                    return (ETC/'sites-available'/link.name if folder=='sites-enabled' else link),link
+    raise RuntimeError('No supported nginx site include in nginx -T')
+
+def render(host,port,cert,v6):
+    def listen(p,opt=''):
+        return f'listen {p}{opt};'+(f'\n    listen [::]:{p}{opt};' if v6 else '')
+    action=f'return 301 https://{host}$request_uri;' if cert else 'return 404;'
+    text=TAG+f"""server {{
+    {listen(80)}
     server_name {host};
-    return 301 https://{host}$request_uri;
+    location ^~ /.well-known/acme-challenge/ {{
+        root {WEB};
+        default_type text/plain;
+        try_files $uri =404;
+    }}
+    location / {{ {action} }}
 }}
-server {{
-    listen 443 ssl;
+"""
+    if cert:
+        text+=f"""server {{
+    {listen(443,' ssl')}
     server_name {host};
     ssl_certificate {cert}/fullchain.pem;
     ssl_certificate_key {cert}/privkey.pem;
     location / {{
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
         proxy_pass http://127.0.0.1:{port};
     }}
 }}
-""")
-        run('nginx','-t')
-        run('systemctl','reload','nginx')
-        time.sleep(2)
-        for n,host,port,dest,root,cert in jobs:
-            if run('curl','-fsS','--max-time','10','--resolve',host+':443:127.0.0.1','https://'+host+'/')!=DATA[n]['index.html'].encode():
-                raise RuntimeError(host+' failed HTTPS check')
-            print(host,'origin HTTPS verified')
+"""
+    return text
+
+def atomic(path,text):
+    with tempfile.NamedTemporaryFile(mode='w',dir=path.parent,delete=False) as t:
+        t.write(text)
+    os.replace(t.name,path)
+
+def reload_nginx():
+    r=sp.run(['nginx','-t'],stderr=sp.PIPE)
+    msg=r.stderr.decode()
+    check(r.returncode==0 and 'conflicting server name' not in msg,msg)
+    run('systemctl','reload','nginx')
+    time.sleep(2)
+
+@contextmanager
+def configuration(dest,link):
+    dest.parent.mkdir(exist_ok=True,mode=0o755)
+    before=dest.read_text() if dest.exists() else None
+    created=False
+    def apply(text):
+        nonlocal created
+        atomic(dest,text)
+        if dest!=link and not link.is_symlink():
+            link.symlink_to(dest)
+            created=True
+        reload_nginx()
+    try: yield apply
     except BaseException:
-        for p in added: p.unlink(missing_ok=True)
-        if added:
-            run('nginx','-t')
-            run('systemctl','reload','nginx')
-        for dc in started: sp.run(dc+['down'])
-        print('Inspect newly created /opt site directories before retrying.',file=sys.stderr)
+        if created: link.unlink()
+        if before is None: dest.unlink(missing_ok=True)
+        else: atomic(dest,before)
+        reload_nginx()
         raise
+
+def matching(d,host):
+    if not re.fullmatch('/[a-zA-Z0-9_./-]+',str(d)): return False
+    chain=d/'fullchain.pem'
+    if not chain.is_file() or not (d/'privkey.pem').is_file(): return False
+    r=sp.run(['openssl','x509','-in',chain,'-noout','-checkhost',host],stdout=sp.PIPE)
+    return r.returncode==0 and b'does match certificate' in r.stdout and sp.run(['openssl','x509','-in',chain,'-noout','-checkend','3600'],stdout=sp.PIPE).returncode==0
+
+def issue(host):
+    token=secrets.token_hex(18)
+    probe=WEB/'.well-known/acme-challenge'/token
+    probe.write_text(token)
+    probe.chmod(0o644)
+    try:
+        url='http://'+host+'/.well-known/acme-challenge/'+token
+        for extra in (['--resolve',host+':80:127.0.0.1'],[]):
+            check(run('curl','-fsSL','--max-time','20',*extra,url)==token.encode(),
+                  'Challenge failed at '+url+' Check A/AAAA, port 80 and CDN redirects.')
+    finally: probe.unlink(missing_ok=True)
+    name='dawn-family-'+host
+    print('Requesting certificate for',host,flush=True)
+    sp.run(['certbot','certonly','--webroot','-w',WEB,'--cert-name',name,'-d',host,
+            '--keep-until-expiring'],umask=0o022,check=True)
+    check(matching(LIVE/name,host),'Certificate verification failed')
+    return LIVE/name
+
+def renewal():
+    hook=Path('/etc/letsencrypt/renewal-hooks/deploy/95-dawn-family')
+    hook.parent.mkdir(parents=True,exist_ok=True)
+    text="""#!/bin/sh
+case "$RENEWED_LINEAGE" in
+  /etc/letsencrypt/live/dawn-family-jeanie.dawnbringer.net|/etc/letsencrypt/live/dawn-family-tino.dawnbringer.net)
+    /usr/sbin/nginx -t && /usr/bin/systemctl reload nginx ;;
+esac
+"""
+    if os.path.lexists(hook):
+        check(not hook.is_symlink() and hook.read_text()==text,'Existing renewal hook differs')
+    else: atomic(hook,text)
+    hook.chmod(0o755)
+    if run('systemctl','list-unit-files','certbot.timer','--no-legend').strip():
+        run('systemctl','enable','--now','certbot.timer')
+    else: print('Check Certbot renewal schedule on this host.')
+
+def deploy(n,port,data,custom):
+    host=n+'.dawnbringer.net'
+    conf=run('nginx','-T').decode()
+    dest,link=layout(conf,host)
+    print(host,'using',link,flush=True)
+    if os.path.lexists(dest):
+        check(not dest.is_symlink() and dest.is_file() and dest.read_text().startswith(TAG),
+              'Review existing file '+str(dest))
+    if dest!=link and os.path.lexists(link):
+        check(link.is_symlink() and link.resolve()==dest and dest.exists(),'Review existing link '+str(link))
+    for section in re.split(r'(?m)^# configuration file ',conf):
+        if any(host in names.split() for names in re.findall(r'(?m)^\s*server_name\s+([^;]+);',section)):
+            check(section.startswith(str(link)+':\n'+TAG),'Existing nginx host in '+section.splitlines()[0])
+    root=Path('/opt')/host
+    check(not root.is_symlink(),'Unexpected site symlink')
+    existing=run('docker','ps','-aq','--filter','label=com.docker.compose.project=dawnbringer-'+n).strip()
+    if root.exists():
+        check(root.stat().st_uid==0 and not root.stat().st_mode&0o022 and
+              {p.name for p in root.iterdir()}==set(data) and all(
+              not (root/f).is_symlink() and (root/f).read_text()==body for f,body in data.items()),
+              'Review existing directory '+str(root))
+    else:
+        check(not existing,'Compose project already exists')
+        with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+            for f,body in data.items():
+                p=Path(tmp)/f
+                p.write_text(body)
+                p.chmod(0o644)
+            Path(tmp).rename(root)
+    dc=['docker','compose','--project-directory',root,'-f',root/'compose.yaml']
+    page=data['index.html'].encode()
+    backend=f'http://127.0.0.1:{port}/'
+    if existing:
+        ids=run(*dc,'ps','-aq','web').split()
+        check(len(ids)==1,'Unknown Compose project')
+        info=json.loads(run('docker','inspect',ids[0].decode()))[0]
+        check(info['Config']['Labels']['com.docker.compose.project.working_dir']==str(root),'Wrong project directory')
+    try:
+        run(*dc,'config','-q')
+        if not existing:
+            print('Building',host,flush=True)
+            run(*dc,'build','--pull')
+            run(*dc,'run','--rm','--no-deps','web','-t')
+        run(*dc,'up','-d','--no-recreate','--wait','--wait-timeout','90')
+        check(run('curl','-fsS','--max-time','10',backend)==page,'Container returned unexpected content')
+        dirs=[custom] if custom else [LIVE/('dawn-family-'+host),LIVE/host,LIVE/'dawnbringer.net',*sorted(LIVE.glob('*'))]
+        cert=next((d for d in dirs if matching(d,host)),None)
+        if custom: check(cert,'Supplied certificate does not cover '+host)
+        v6=Path('/proc/net/if_inet6').exists() and bool(Path('/proc/net/if_inet6').read_text().strip())
+        with configuration(dest,link) as apply:
+            if not cert:
+                if not shutil.which('certbot'):
+                    sp.run(['apt-get','update'],umask=0o022,check=True)
+                    sp.run(['apt-get','install','-y','--no-remove','--no-install-recommends','certbot'],umask=0o022,check=True)
+                apply(render(host,port,None,v6))
+                cert=issue(host)
+            if cert==LIVE/('dawn-family-'+host): renewal()
+            apply(render(host,port,cert,v6))
+            check(run('curl','-fsS','--max-time','15','--resolve',host+':443:127.0.0.1','https://'+host+'/')==page,
+                  'Origin HTTPS content mismatch')
+    except BaseException:
+        if not existing: sp.run(dc+['down'])
+        raise
+    print(host,'origin HTTPS verified',flush=True)
+    result=sp.run(['curl','-fsS','--max-time','20','https://'+host+'/'],stdout=sp.PIPE)
+    check(result.returncode==0 and result.stdout==page,'Origin active, public HTTPS pending. Check DNS and CDN settings.')
+    print(host,'public URL verified')
+
+def main():
+    parser=argparse.ArgumentParser(description='Install family placeholders on Debian with nginx and Certbot.')
+    parser.add_argument('--cert-dir',type=Path)
+    opt=parser.parse_args()
+    if opt.cert_dir: check(re.fullmatch('/[a-zA-Z0-9_./-]+',str(opt.cert_dir)),'Invalid certificate path')
+    check(os.geteuid()==0,'Run with sudo')
+    os.environ.clear()
+    os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin:/snap/bin',HOME='/root',LANG='C.UTF-8')
+    os.umask(0o077)
+    os.chdir('/')
+    lock=open('/run/dawn-family.lock','a')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    run('docker','compose','version')
+    run('nginx','-t')
+    data=download()
+    for d in [WEB,WEB/'.well-known',WEB/'.well-known/acme-challenge']:
+        check(not d.is_symlink() and (not d.exists() or (d.stat().st_uid==0 and not d.stat().st_mode&0o022)),'Unsafe webroot')
+        d.mkdir(exist_ok=True)
+        d.chmod(0o755)
+    failed=[]
+    for n,port in [('jeanie',18181),('tino',18182)]:
+        try: deploy(n,port,data[n],opt.cert_dir)
+        except Exception as e:
+            print(n,'FAILED:',e,file=sys.stderr,flush=True)
+            failed.append(n)
+    if failed: sys.exit('Check above errors for '+', '.join(failed))
+
 if __name__=='__main__': main()
