@@ -192,3 +192,23 @@ if __name__=='__main__':
     if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted':
         raise SystemExit('Use only on a disposable GitHub-hosted runner')
     with tempfile.TemporaryDirectory() as folder:exercise(sys.argv[1],Path(folder))
+    if sys.argv[1]=='cache':
+        import subprocess
+        checks=Path('mx-recovery.sh').read_text().split('[[ $EUID = 0 ]]')[0]
+        subprocess.run(['bash','-ec',checks+r"""
+        src=$(docker run --rm -d --network none -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=dawnbringer_api postgres:17-bookworm -c listen_addresses=)
+        folder=$(mktemp -d)
+        trap 'cleanup; docker rm -fv "$src"; rm -rf "$folder"' EXIT
+        for _ in {1..60}; do
+            if docker exec "$src" sh -ec 'test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres'; then break; fi
+            sleep 1
+        done
+        docker exec "$src" psql -U postgres -d dawnbringer_api -c 'CREATE ROLE dawn_owner;CREATE SCHEMA api AUTHORIZATION dawn_owner;CREATE ROLE dawn_public;GRANT USAGE ON SCHEMA api TO dawn_public;'
+        docker exec "$src" pg_dump -Fc -U postgres -d dawnbringer_api >"$folder/api.dump"
+        cat >"$folder/mx.sql" <<'SQL'
+CREATE TABLE api.mx_observations(id integer);
+CREATE FUNCTION api.lookup(text,text,boolean) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL::jsonb $$;
+SQL
+        verify_copy "$src" "$(docker inspect -f '{{.Image}}' "$src")" "$folder/api.dump" "$folder/mx.sql"
+        test "$(docker exec "$src" psql -XAtq -U postgres -d dawnbringer_api -c "SELECT to_regclass('api.mx_observations') IS NULL")" = t
+        """],check=True)
