@@ -19,7 +19,7 @@ def command(*args):
 
 def read(path):
     try: return Path(path).read_text().strip()
-    except OSError: return ''
+    except (OSError,UnicodeError): return ''
 
 def revision(path):
     value=read(path)
@@ -345,7 +345,7 @@ WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php
            'views/published-report.php','views/blog.php','views/article.php',
            'views/styles/blog.php','views/styles/tools.php','views/styles/shared.php',
            'views/styles/inside.php','views/styles/about.php','views/styles/article.php',
-           'views/styles/home.php','views/image-meta.php')
+           'views/styles/home.php','views/image-meta.php','views/report-scope.php')
 
 def worker_source(now=None,root=Path('/opt/dawn-worker')):
     """Check the worker's existing local bare repository and validated-exchange heartbeat."""
@@ -497,6 +497,37 @@ def publisher_check():
     if status!='401':return 'REVIEW anonymous publisher returned HTTP '+status
     return 'staging loopback configuration, internal network and selected mounts match | anonymous HTTP 401'
 
+MARKERS={'site':'/opt/dawn-web/staging-active','api':'/opt/dawn-dev/api-active',
+         'worker':'/opt/dawn-worker/revision'}
+
+REVISION_FORMAT={'site':r'[a-f0-9]{40}','api':r'[a-f0-9]{64}','worker':r'[a-f0-9]{40}(?:[a-f0-9]{24})?'}
+
+def options(args):
+    watch=False
+    expected={}
+    while args:
+        flag,*args=args
+        if flag=='--watch' and not watch:
+            watch=True
+            continue
+        role=flag.removeprefix('--expect-')
+        if (role not in MARKERS or flag!='--expect-'+role or role in expected or not args or
+                not re.fullmatch(REVISION_FORMAT[role],args[0])):
+            raise SystemExit('Use [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
+        expected[role]=args.pop(0)
+    return watch,expected
+
+def compare_markers(expected):
+    """Compare local markers only. Keep partial and unreadable values out of the report."""
+    matched=True
+    for role,desired in expected.items():
+        current=read(MARKERS[role])
+        valid=bool(re.fullmatch(REVISION_FORMAT[role],current))
+        state='MATCH' if current==desired else ('MISMATCH' if valid else 'UNKNOWN')
+        print(role,'recorded revision',state,'expected',desired,'observed',current if valid else 'unconfirmed')
+        if state!='MATCH':matched=False
+    return matched
+
 def report(full=True):
     print(dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
     end=read('/opt/dawn-dev/until')
@@ -506,9 +537,9 @@ def report(full=True):
     else: print('No readable development deadline')
     detected=set()
     for role,project,marker,failed in [
-        ('site','dawn-web','/opt/dawn-web/staging-active','/opt/dawn-web/staging-failed'),
-        ('api','dawn-api','/opt/dawn-dev/api-active','/opt/dawn-dev/api-failed'),
-        ('worker','dawn-mail-worker','/opt/dawn-worker/revision',None)]:
+        ('site','dawn-web',MARKERS['site'],'/opt/dawn-web/staging-failed'),
+        ('api','dawn-api',MARKERS['api'],'/opt/dawn-dev/api-failed'),
+        ('worker','dawn-mail-worker',MARKERS['worker'],None)]:
         containers=command('docker','ps','-aq','--filter','label=com.docker.compose.project='+project).splitlines()
         if not containers and not Path('/opt/dawn-dev',role).exists(): continue
         detected.add(role)
@@ -559,13 +590,16 @@ if __name__=='__main__':
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root' if os.geteuid()==0 else '/nonexistent',
                       LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
-    if sys.argv[1:] not in ([],['--watch']):raise SystemExit('Use --watch for 15-second snapshots')
+    watch,expected=options(sys.argv[1:])
     try:
         next_check=0
         while True:
             full=time.monotonic()>=next_check
             report(full)
             if full:next_check=time.monotonic()+900
-            if len(sys.argv)==1:break
+            matched=compare_markers(expected)
+            if not watch:
+                if not matched:raise SystemExit(2)
+                break
             time.sleep(15)
     except KeyboardInterrupt:pass

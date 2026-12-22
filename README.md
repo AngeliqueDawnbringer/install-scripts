@@ -67,7 +67,7 @@ Run `python3 test_staging.py` for simulated rollout, rollback and expiry checks.
 
 ## Local deployment evidence
 
-Run verified `python3 -I monitor.py --watch` with sudo on either machine. This reads local Docker and systemd state every 15 seconds. It prints no container environment, application logs, keys or tokens. Recorded release, image ID, start time and health are distinct. A missing health check is not a passing check. The full check also compares 22 selected public PHP and template files in the running staging website container with the Git blobs at the recorded revision. A match covers those files only. A changed container or missing file yields UNKNOWN. Press Ctrl+C to exit. Nothing is installed by this monitor.
+Run verified `python3 -I monitor.py --watch` with sudo on either machine. This reads local Docker and systemd state every 15 seconds. It prints no container environment, application logs, keys or tokens. Recorded release, image ID, start time and health are distinct. A missing health check is not a passing check. The full check also compares 23 selected public PHP and template files in the running staging website container with the Git blobs at the recorded revision. A match covers those files only. A changed container or missing file yields UNKNOWN. Press Ctrl+C to exit. Nothing is installed by this monitor.
 
 ## Publishing assistant
 
@@ -148,10 +148,17 @@ Use a private working directory on each host. The following monitor is read-only
   umask 077
   cd "$(mktemp -d)"
   curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '03dcbd0e263b95884ed8e52afeb3358301775a756b581cbccdfdc58bb21ce9d4  monitor.py' | sha256sum -c -
+  echo 'c20982b3d4a2c13b0585121360ff3b80ebcf47b6e0da25237fe47bcbc0ab2f2a  monitor.py' | sha256sum -c -
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
+
+To compare with tested commits, append the following optional arguments to the verified monitor command in the private directory. Use the complete site SHA (40 lowercase hex digits) and API SHA (64). Workers accept a full 40 or 64 digit SHA for compatibility with both repository formats. Choose the approved worker revision separately if it differs from the API.
+
+- Debian server — `sudo /usr/bin/python3 -I monitor.py --expect-site "$SITE_SHA" --expect-api "$API_SHA"`
+- Worker — `sudo /usr/bin/python3 -I monitor.py --expect-worker "$WORKER_SHA"`
+
+A single run exits with status 2 if any requested marker is unreadable, invalid or different. Watch mode keeps reporting without writing. A match only confirms the recorded revision. Check selected file comparisons, image IDs, heartbeat, health and pending recovery independently. Other readiness warnings do not change this exit code.
 
 Record a snapshot before and after the development deadline on both machines. Watch mode refreshes release and container state every 15 seconds and the more expensive readiness checks every 15 minutes. Unavailable evidence is marked UNKNOWN. Keep the report private.
 

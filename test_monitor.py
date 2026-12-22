@@ -4,6 +4,30 @@ from unittest.mock import patch
 import monitor as m
 
 class Evidence(unittest.TestCase):
+    def test_exact_recorded_revisions(self):
+        site='1'*40
+        api='2'*64
+        watch,expected=m.options(['--expect-site',site,'--watch','--expect-api',api])
+        self.assertTrue(watch)
+        self.assertEqual(expected,{'site':site,'api':api})
+        self.assertEqual(m.options([]),(False,{}))
+        for observed,ok,label in [(site,True,'MATCH'),(site[:-1]+'0',False,'MISMATCH'),
+                                  ('private',False,'UNKNOWN'),('',False,'UNKNOWN')]:
+            output=io.StringIO()
+            with patch.object(m,'read',side_effect=[observed,api]) as read,contextlib.redirect_stdout(output):
+                self.assertEqual(m.compare_markers(expected),ok)
+                self.assertIn('site recorded revision '+label+' ',output.getvalue())
+                self.assertIn('api recorded revision MATCH ',output.getvalue())
+                self.assertNotIn('private',output.getvalue())
+                self.assertEqual([x.args[0] for x in read.call_args_list],[m.MARKERS['site'],m.MARKERS['api']])
+        for flags in [['--expect-site',api],['--expect-worker',site[:12]],['--expect-api','x'*64],
+                      ['--expect-site',site,'--expect-site',site],['--expect-site'],['worker',api],['--watch','--watch']]:
+            with self.assertRaises(SystemExit):m.options(flags)
+        self.assertEqual(m.options(['--expect-worker',api]),(False,{'worker':api}))
+        self.assertEqual(m.options(['--expect-worker',site]),(False,{'worker':site}))
+        self.assertIn('views/report-scope.php',m.WEB_FILES)
+
+
     @patch('monitor.command')
     def test_publisher_readiness(self,run):
         ids=['a'*64,'b'*64,'c'*64]
