@@ -36,4 +36,55 @@ class Stage(unittest.TestCase):
         for case in ('unchanged','blocked','success','failure'):
             with self.subTest(case=case):self.simulate(case)
 
+    def test_expiry(self):
+        for role in ('worker','server'):
+            with self.subTest(role=role),tempfile.TemporaryDirectory() as d:
+                p=Path(d)
+                (p/'update.sh').write_text('refs/heads/main refs/heads/main')
+                for name in ('deploy','.managed'): (p/name).touch()
+                (p/'website-revision').write_text(g['REV'])
+                calls=Mock()
+                with patch.dict(g,DEV=p/'state',UNITS=p,WORKER=p,BASE=p,API=p,DROP=p/'drop.conf',
+                                run=calls,check=Mock()),patch('time.time',return_value=1000) as ts:
+                    g['install_dev'](role)
+                    self.assertTrue(g['active']())
+                    if role=='worker':
+                        g['worker_update']()
+                        self.assertEqual(calls.call_args.args[-1],'refs/heads/staging refs/heads/staging')
+                    ts.return_value=1000+96*3600
+                    self.assertFalse(g['active']())
+                    g['stop']()
+                    self.assertFalse((p/'drop.conf').exists())
+                    self.assertFalse((p/'state/until').exists())
+                    g['install_dev'](role)
+                    self.assertTrue(g['active']())
+                    g['stop']()
+                    self.assertFalse(g['active']())
+
+    def test_api(self):
+        for failure in (False,True):
+            with self.subTest(failure=failure),tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
+                p=Path(d)
+                src=p/'releases/v1'
+                src.mkdir(parents=True)
+                (p/'current').symlink_to(src)
+                (p/'.managed').touch()
+                target='a'*64
+                old='b'*64
+                calls=Mock()
+                responses=[target,old,'','basic.py']+['id','dawn-api-local:'+old]*3
+                ok=['{"status":"ok"}','{"items":[{"online":1}]}','403']
+                responses+=ok+(['{"status":"bad"}']+ok if failure else ok)
+                real=Path.read_text
+                def read_file(path,*a,**kw):
+                    return '33' if path.name=='web-gid' else real(path,*a,**kw)
+                with patch.dict(g,DEV=p,API=p,run=calls,read=Mock(side_effect=responses)),patch('subprocess.check_output',return_value=b''),patch('shutil.copyfile'),patch.object(Path,'read_text',read_file):
+                    if failure:
+                        with self.assertRaises(RuntimeError):g['api_release']()
+                    else:g['api_release']()
+                self.assertEqual((p/'api-active').exists(),not failure)
+                self.assertEqual((p/'api-failed').exists(),failure)
+                self.assertEqual([x.args[-1] for x in calls.call_args_list if 'up' in x.args],
+                    ['public','broker','observer']+(['observer','broker','public'] if failure else []))
+
 if __name__=='__main__':unittest.main()

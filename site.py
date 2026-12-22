@@ -158,40 +158,7 @@ def main():
     timings("After")
     print("Website checks passed. Open https://"+HOST+"/")
 
-AUTO=BASE/"staging-updater.py"
-UNIT=Path("/etc/systemd/system/dawn-staging")
 CHANNEL="refs/heads/staging"
-
-def install_timer():
-    import shutil
-    main()  # bootstrap the pinned cache and verify the existing installation
-    tmp=BASE/".staging-updater.new"
-    shutil.copyfile(Path(__file__),tmp)
-    tmp.chmod(0o700)
-    tmp.replace(AUTO)
-    UNIT.with_suffix(".service").write_text("""[Unit]
-Description=Apply promoted Dawn website changes on staging
-After=docker.service network-online.target
-Requires=docker.service
-[Service]
-Type=oneshot
-UMask=0077
-ExecStart=/usr/bin/python3 -I /opt/dawn-web/staging-updater.py --poll
-TimeoutStartSec=20min
-""")
-    UNIT.with_suffix(".timer").write_text("""[Unit]
-Description=Check Dawn staging releases every two minutes
-[Timer]
-OnBootSec=90s
-OnUnitInactiveSec=2min
-AccuracySec=5s
-[Install]
-WantedBy=timers.target
-""")
-    run("systemctl","daemon-reload")
-    run("systemctl","enable","--now","dawn-staging.timer")
-    run("systemctl","start","--no-block","dawn-staging.service")
-    print("Staging automatic updates enabled.")
 
 def allowed(paths):
     return all(name.startswith(("views/","app/","public/","tests/","docs/")) or name=="README.md"
@@ -261,8 +228,178 @@ def deploy_promoted():
     failed.unlink(missing_ok=True)
     print("Staging checks passed",target)
 
-if __name__=="__main__":
-    if sys.argv[1:]==["--install-auto"]: install_timer()
-    elif sys.argv[1:]==["--poll"]: poll()
-    elif len(sys.argv)==1: main()
-    else: raise SystemExit("Use --install-auto or --poll")
+# Temporary application deployments. Never import code from fetched commits on the host.
+DEV=Path('/opt/dawn-dev')
+UNITS=Path('/etc/systemd/system')
+API=Path('/opt/dawn-api')
+WORKER=Path('/opt/dawn-worker')
+LIFETIME=96*3600
+API_FILES=('basic.py','broker.py','observe.py','pgstore.py')
+API_BASE='3bb8a9226beb55c52ff53357c90213e8235a287385319982b678ad6af6a5b761'
+DROP=UNITS/'dawn-worker-update.service.d/96-dawn-dev.conf'
+
+def write(path,data,mode=0o600):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        f.write(data if isinstance(data,bytes) else data.encode())
+        os.fchmod(f.fileno(),mode)
+    os.replace(f.name,path)
+
+def api_poll():
+    with open('/run/dawn-api-bootstrap.lock','w') as boot, open('/run/dawn-api-admin.lock','w') as admin:
+        for fd in (boot,admin): fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        api_release()
+
+def api_release():
+    src=(API/'current').resolve(strict=True)
+    require(src.parent==API/'releases' and (API/'.managed').exists(),'Managed API required')
+    os.environ.update(STATE='/var/lib/dawn-api',WEB_GID=Path('/etc/dawn-api/web-gid').read_text().strip(),
+        GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+    remote='git@github.com:AngeliqueDawnbringer/dawnbringer-api.git'
+    git=['git','-C',src]
+    run(*git,'fetch','--quiet','--no-tags','--no-recurse-submodules',remote,'+'+CHANNEL+':refs/dawn/staging')
+    target=read(*git,'rev-parse','refs/dawn/staging^{commit}')
+    marker=DEV/'api-active'
+    failed=DEV/'api-failed'
+    prior=marker.read_text().strip() if marker.exists() else read(*git,'rev-parse','HEAD')
+    if target==prior: return
+    require(not failed.exists() or failed.read_text().strip()!=target,'Failed release held')
+    run(*git,'merge-base','--is-ancestor',prior,target)
+    run(*git,'merge-base','--is-ancestor',API_BASE,target)
+    changed=read(*git,'diff','--name-only','--no-renames',API_BASE,target,'--','debian/','pgstore.py').splitlines()
+    require(not any(x.endswith(('.sql','.yaml','.sh','Dockerfile')) for x in changed),'Manual infrastructure review required')
+    if not read(*git,'diff','--name-only',prior,target,'--',*API_FILES):
+        write(marker,target)
+        return
+    dc=['docker','compose','--env-file','/dev/null','-p','dawn-api','-f',src/'debian/compose.yaml','--profile','signed']
+    os.environ['DAWN_REV']=prior
+    services=('public','broker','observer')
+    old={}
+    for service in services:
+        cid=read(*dc,'ps','-q',service)
+        name=read('docker','inspect','-f','{{.Config.Image}}',cid)
+        require(name.startswith('dawn-api-local:'),'Unexpected API image')
+        old[service]=name.partition(':')[2]
+    image='dawn-api-local:'+target
+    with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+        import shutil
+        for name in (*API_FILES,'relay.py','worker/enroll.py','enrollment/authority.py','enrollment/server.py',
+                     'debian/tasks.py','debian/Dockerfile','debian/Dockerfile.dockerignore'):
+            dst=Path(tmp)/name
+            dst.parent.mkdir(exist_ok=True)
+            if name in API_FILES:
+                dst.write_bytes(sp.check_output([*git,'show',target+':'+name]))
+            else: shutil.copyfile(src/name,dst)
+        run('docker','build','-t',image,'-f',Path(tmp)/'debian/Dockerfile',tmp)
+    run('docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',image,
+        'python3','-c','import basic,broker,observe,pgstore; assert callable(basic.application) and callable(broker.worker_api)')
+    def up(service,revision):
+        os.environ['DAWN_REV']=revision
+        run(*dc,'up','-d','--wait','--wait-timeout','100','--no-build','--no-deps','--force-recreate',service)
+    def health():
+        socket=Path('/var/lib/dawn-api/sockets')
+        public=['curl','-qfsS','--max-time','10','--unix-socket',socket/'public/http.sock']
+        require(json.loads(read(*public,'http://localhost/health'))['status']=='ok','API health')
+        require('online' in json.loads(read(*public,'http://localhost/v1/basic/amp/status'))['items'][0],'Worker status')
+        code=read('curl','-qsS','--max-time','10','--unix-socket',socket/'broker/http.sock','-o','/dev/null','-w','%{http_code}','-d','{}','http://localhost/exchange')
+        require(code=='403','Broker authorization')
+    health()
+    attempted=[]
+    try:
+        for service in services:
+            attempted.append(service)
+            up(service,target)
+        health()
+        write(marker,target)
+    except BaseException:
+        write(failed,target)
+        for service in reversed(attempted):
+            try: up(service,old[service])
+            except Exception as e: print('Rollback error',service,e,file=sys.stderr)
+        health()
+        raise
+    failed.unlink(missing_ok=True)
+    print('API checks passed',target)
+
+def active():
+    expiry=DEV/'until'
+    return expiry.is_file() and time.time()<int(expiry.read_text())
+
+def worker_update():
+    source=WORKER/'update.sh'
+    if not active(): os.execv('/bin/bash',['bash',str(source)])
+    script=source.read_text()
+    require(script.count('refs/heads/main')==2,'Unexpected worker updater version')
+    run('/bin/bash','-c',script.replace('refs/heads/main',CHANNEL))
+
+def stop():
+    (DEV/'until').unlink(missing_ok=True)
+    for role in ('site','api','worker'):
+        timer='dawn-dev@'+role+'.timer'
+        if (DEV/role).exists():
+            run('systemctl','disable','--now',timer)
+    if (DEV/'worker').exists():
+        DROP.unlink(missing_ok=True)
+        run('systemctl','daemon-reload')
+    print('Development polling stopped. Existing releases stay in place.')
+
+def install_dev(kind):
+    require(kind in ('server','worker'),'Choose server or worker')
+    roles=['site','api'] if kind=='server' else ['worker']
+    if kind=='server':
+        require((API/'.managed').exists() and (API/'deploy').exists(),'Managed API required')
+        if not (BASE/'website-revision').exists() or (BASE/'website-revision').read_text().strip()!=REV:
+            main()
+        else: check()
+    else:
+        require((WORKER/'update.sh').read_text().count('refs/heads/main')==2,'Check worker installation')
+        run('systemctl','cat','dawn-worker-update.service',capture=True)
+    DEV.mkdir(mode=0o700,exist_ok=True)
+    require(not DEV.is_symlink() and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o022,'Unsafe installer directory')
+    write(DEV/'dev.py',Path(__file__).read_bytes(),0o700)
+    write(UNITS/'dawn-dev@.service',"""[Unit]
+Description=Temporary Dawn development updates for %i
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=25min
+ExecStart=/usr/bin/python3 -I /opt/dawn-dev/dev.py --tick %i
+""",0o644)
+    write(UNITS/'dawn-dev@.timer',"""[Unit]
+Description=Temporary Dawn development checks for %i
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=2min
+AccuracySec=5s
+[Install]
+WantedBy=timers.target
+""",0o644)
+    if kind=='worker':
+        write(DROP,'[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/dawn-dev/dev.py --worker-update\n',0o644)
+    until=int(time.time())+LIFETIME
+    write(DEV/'until',str(until))
+    run('systemctl','daemon-reload')
+    for role in roles:
+        write(DEV/role,'enabled')
+        run('systemctl','enable','--now','dawn-dev@'+role+'.timer')
+        run('systemctl','start','--no-block','dawn-dev@'+role+'.service')
+    print('Development mode expires',time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(until)))
+
+def dispatch(args):
+    require(os.geteuid()==0,'Run with sudo')
+    os.umask(0o077)
+    os.environ.clear()
+    os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',GIT_TERMINAL_PROMPT='0')
+    if not args: return main()
+    if args==['--stop']: return stop()
+    if args==['--worker-update']: return worker_update()
+    if len(args)==2 and args[0]=='--dev':return install_dev(args[1])
+    if len(args)==2 and args[0]=='--tick' and args[1] in ('site','api','worker'):
+        if not active():return stop()
+        if args[1]=='site': return poll()
+        if args[1]=='api': return api_poll()
+        return run('systemctl','start','dawn-worker-update.service')
+    raise SystemExit('Use --dev server, --dev worker, or --stop')
+
+if __name__=='__main__':dispatch(sys.argv[1:])
