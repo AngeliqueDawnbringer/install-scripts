@@ -643,6 +643,44 @@ def agent_status():
     print('Policy v1',status)
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
 
+SERVICE_MAP_API_REV='c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84'
+SERVICE_MAP_DOMAIN='dawnbringer.net'
+SERVICE_MAP_FEATURES='addresses,nameservers,tlsa'
+
+def enable_service_map():
+    """Extend the existing Dawnbringer approval and publish its passive DNS facts."""
+    with open('/run/dawn-api-bootstrap.lock','w') as boot, open('/run/dawn-api-admin.lock','w') as admin:
+        for lock in (boot,admin):fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(active(),'Development window closed')
+        require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
+        src=(API/'current').resolve(strict=True)
+        require(src.parent==API/'releases' and (API/'.managed').is_file(),
+                'Managed API required')
+        rev=(DEV/'api-active').read_text().strip()
+        require(re.fullmatch('[a-f0-9]{64}',rev),'Unexpected API release marker')
+        run('git','-C',src,'merge-base','--is-ancestor',SERVICE_MAP_API_REV,rev)
+        os.environ.update(STATE='/var/lib/dawn-api',
+                          WEB_GID=Path('/etc/dawn-api/web-gid').read_text().strip(),
+                          DAWN_REV=rev)
+        dc=['docker','compose','--env-file','/dev/null','-p','dawn-api','-f',src/'debian/compose.yaml','--profile','signed']
+        cid=read(*dc,'ps','-q','observer')
+        require(re.fullmatch('[0-9a-f]{12,64}',cid or ''),'Observer is not running')
+        name,image=read('docker','inspect','-f','{{.Config.Image}} {{.Image}}',cid).split()
+        require(name=='dawn-api-local:'+rev and re.fullmatch('sha256:[a-f0-9]{64}',image),
+                'Observer does not match the active API release')
+        observer=[*dc,'exec','-T','observer','python3','-I','observe.py']
+        run(*observer,'extend',SERVICE_MAP_DOMAIN,SERVICE_MAP_FEATURES)
+        observed=json.loads(read(*observer,'run',SERVICE_MAP_DOMAIN).splitlines()[-1])
+        require(all(isinstance(observed.get(key),str) and observed[key] for key in SERVICE_MAP_FEATURES.split(',')),
+                'Passive observation did not return every approved field')
+        proof=json.loads(read('curl','-qfsS','--max-time','15',
+            'https://api.dawnbringer.net/v1/basic/amp/reports/'+SERVICE_MAP_DOMAIN+'?proof='+str(time.time_ns())))
+        item=proof.get('items',[{}])[0]
+        published={field.get('label'):field.get('latest') for field in item.get('fields',[])}
+        require(all(published.get(label) for label in ('Web addresses','Nameservers','TLSA')),
+                'Public report did not expose every approved field')
+    print('Service Map observations verified for',SERVICE_MAP_DOMAIN,'. Timer deadlines unchanged.')
+
 FPM_REV='f01bcac289bb8c4f6815af16aace20814d292aa3'
 # SHA256SUMS at install-scripts 159b14f2eb991dacd9bd97c21f11db64c64f44d1ac1cfccfb8e708f079ac827d
 EARLY_PATCH='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
@@ -756,6 +794,7 @@ def dispatch(args):
     os.environ.clear()
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',GIT_TERMINAL_PROMPT='0')
     if args==['--migrate-fpm']:return switch_fpm()
+    if args==['--enable-service-map']:return enable_service_map()
     marker=BASE/'website-revision'
     if marker.is_file() and marker.read_text().strip()==FPM_REV:
         REV=FPM_REV
