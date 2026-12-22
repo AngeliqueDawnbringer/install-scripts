@@ -248,6 +248,65 @@ import pathlib,subprocess,unittest
 from unittest.mock import patch
 import json,time,datetime
 
+class SwitchRecovery(unittest.TestCase):
+    """Run patch, apply and journal recovery with an isolated Compose recorder."""
+    def test_second_probe_failure_rolls_back_only_changed_services(self):
+        for group,targets in [('web',['website','publisher','cache']),('web',['cache']),
+                              ('api',['public','broker','observer']),('worker',['mail'])]:
+            with self.subTest(group=group,targets=targets),tempfile.TemporaryDirectory() as work:
+                self.exercise(Path(work),group,targets)
+
+    def exercise(self,root,group,targets):
+        cfg=root/'compose.yaml'
+        cfg.write_text('fixture')
+        receipt=root/(group+'.last')
+        receipt.write_bytes(b'previous receipt')
+        journal=root/(group+'.pending')
+        before=dict.fromkeys(p.GROUPS[group],A)
+        running=before.copy()
+        changed={p.kind(service) for service in targets}
+        switches=[]
+        probes=[]
+        tags={}
+        def build(kind,old,compose):
+            return B if kind in changed else old
+        def docker(*args):
+            if args[0]=='tag':
+                tags[args[2]]=args[1]
+            elif args[:2]==('image','inspect'):
+                self.assertEqual(args[-1],A)
+                return A
+            elif args[0]=='inspect':return running[args[-1]]
+            else:self.fail(args)
+        def compose(scope,path,*args):
+            self.assertEqual((scope,path),(group,cfg))
+            if args[0]=='ps':return args[-1]
+            service=args[-1]
+            self.assertIn(service,targets)
+            self.assertEqual(args[args.index('up'):],('up','-d','--wait','--wait-timeout','90',
+                '--pull','never','--no-build','--no-deps','--force-recreate',service))
+            self.assertEqual(json.loads(journal.read_text())['changed'],targets)
+            tag={'cache':'dawn-patch-cache:active','api':'dawn-api-local:patch-current'}.get(
+                p.kind(service),p.PROJECT[group]+'-'+service)
+            running[service]=tags[tag]
+            switches.append((service,running[service]))
+        def health(*args):
+            probes.append(running.copy())
+            if B in running.values() and len(probes)%2==0:
+                raise RuntimeError('unstable candidate')
+        with patch.multiple(p,ROOT=root,capacity=Mock(),build=build,docker=docker,dc=compose,
+                            current=lambda *_:running.copy(),health=health),patch.object(p.time,'sleep'):
+            with self.assertRaisesRegex(RuntimeError,'unstable candidate'):
+                p.patch(group,cfg,True)
+        self.assertEqual(switches,[(s,image) for image in (B,A) for s in targets])
+        self.assertEqual(probes[:2],[before,before])
+        self.assertEqual(probes[2:-2],[dict(before,**dict.fromkeys(targets,B))]*30)
+        self.assertEqual(probes[-2:],[before,before])
+        self.assertEqual(running,before)
+        self.assertEqual(receipt.read_bytes(),b'previous receipt')
+        self.assertFalse(journal.exists())
+
+
 class Evidence(unittest.TestCase):
     def setUp(self):
         src=pathlib.Path('mx.sh').read_text()
