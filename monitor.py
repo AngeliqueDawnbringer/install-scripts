@@ -189,7 +189,7 @@ def timer_state(name,expected):
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
-DEV_SHA='ff91464b26aa58ae629d8d629e4d561b39fc29354b60f346a29ad320bbbaef02'
+DEV_SHA='98af7c70dfb3b43afcae3255a730c7fc0425fd2862d4aa232e677f1e9889c94a'
 
 WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
 ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
