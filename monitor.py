@@ -189,7 +189,7 @@ def timer_state(name,expected):
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
-DEV_SHA='320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628'
+DEV_SHA='aaf7a0a97af9e83ec5df43dfb20d525c1e97a4ffcfcf55a7aaee82c63dda427b'
 
 WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
 ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
@@ -749,6 +749,8 @@ def report(full=True):
     if 'api' in detected:
         print('MX migration',mx_status())
         print('SPF and DMARC migration',policy_status())
+        print('Observation history', 'running or held' if Path('/opt/dawn-dev/history-v1.attempt').exists()
+              else 'activation verified' if Path('/opt/dawn-dev/history-v1.done').exists() else 'no receipt')
         if full:
             print('Public API source',api_source())
             map_evidence()
