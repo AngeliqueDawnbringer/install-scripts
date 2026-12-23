@@ -360,7 +360,7 @@ The check downloads the staging HTML and archive JSON, verifies archive ranges, 
 
 The Service Map also distinguishes a current null MX verdict from an absent MX record. Both use the existing short-lived queue result. After the optional migration, an expired negative answer appears as last known with its original UTC date. An accepted positive MX answer clears that negative even if it lacks individual mail servers. The map never submits a job. Live checks still use the one-minute cache.
 
-The normal poller deploys the reader. It does not activate this schema. The migration SQL stays pinned to API commit `97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a`, source `207db55d8c3797ad1df1`. It stores the latest confirmed MTA-STS, TLS-RPT and negative MX verdicts with domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
+The default poller deploys the reader. The opt-in history migration agent can install this schema as a prerequisite. The migration SQL stays pinned to API commit `97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a`, source `207db55d8c3797ad1df1`. It stores the latest confirmed MTA-STS, TLS-RPT and negative MX verdicts with domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
 
 The transport helper accepts the original revision and source pair above or API commit `67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6` with source `f22685aae8bd6b37edb3`. Use the source fingerprint for the actual approved commit in the verification commands below. The helper rejects crossed pairs, unrecognised release markers, unavailable workers and a failed API deployment marker before enabling or upgrading storage. The existing migration checksums, isolated rehearsal and rollback steps apply to both releases.
 
@@ -510,7 +510,9 @@ For host evidence, use the verified checkout and the full separately approved si
 
 The Debian API poll can consume one approved release ID from
 `migrations/agent-request.txt` at the active API revision. The first release
-is `history-v1` followed by a single LF. It covers the API database only.
+is `history-v1` followed by a single LF. The request is in API staging commit
+`baab4cc4484b267bfa3a148611df802134b4958cccd5a3d6660035df0388958b`.
+The reviewed helper comes from `db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02`. It covers the API database only.
 Requests carry no commands, arguments, URLs, credentials or SQL.
 
 The trusted host installer must first provision the updated poller using
