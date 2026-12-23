@@ -611,3 +611,21 @@ If interrupted, compare website-revision and the running config mount with
 the old and new worktrees under /opt/dawn-web before recovery. Preserve the
 worktrees, attempt marker and logs. A successful release leaves cache-v1.done.
 No database restore, new timer, window extension or worker changes are needed.
+
+### History status before the queue rollout
+
+On the managed API host, run the verified installer checkout's
+`sudo /usr/bin/python3 -I monitor.py --history-status`. The command does
+not install the poller, change timers, clear markers, migrate data or start
+containers. It reads a fixed set of PostgreSQL 17 catalogue flags in a
+read-only transaction. Credentials stay in the database container. Output
+does not include customer records or raw command errors.
+
+Exit 2 means missing, conflicting or incomplete evidence. Preserve any
+attempt marker. A previous helper receipt needs review even when it prevents
+replay. A missing daily migration is expected on history-v1 alone.
+Exit 0 covers the reviewed agent, runtime, receipt ancestry, absence of the
+listed holds and expected schema structure. It does not confirm recent
+collection, backup quality, release eligibility or readiness to cut over.
+Check the separately reported temporary window and follow API ADR-005
+before switching the observer. Never extend the deadline to clear a hold.
