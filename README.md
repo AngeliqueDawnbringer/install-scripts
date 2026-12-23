@@ -579,3 +579,21 @@ timers. The existing worker poll checks releases following source updates.
 The earlier of the original worker deadline and 2026-12-26 01:56:57 UTC
 applies. There is no new development window. On expiry the ordinary worker
 update path resumes. Never use the API migration command on a worker.
+
+### Staging cache release for website PR 47
+
+The existing opted-in Debian site poll can switch from the FPM baseline to
+the pinned PR 47 worktree during the original window. It checks the complete
+stack diff, reviewed config digest, running image and nginx syntax. Only
+the cache container is recreated. The site lock excludes web patching.
+The existing source poll accepts application changes against either reviewed
+stack during the transition. No general infrastructure path is enabled.
+
+Verify X-Dawn-Cache-Policy get-only-v1 on /, /blog/ and /api/articles/latest,
+meaningful content and a subsequent cache HIT. Check --agent-status and
+the next site poll. If the postflight fails the poll restores the previous
+cache using the same image and leaves cache-v1.attempt for investigation.
+If interrupted, compare website-revision and the running config mount with
+the old and new worktrees under /opt/dawn-web before recovery. Preserve the
+worktrees, attempt marker and logs. A successful release leaves cache-v1.done.
+No database restore, new timer, window extension or worker changes are needed.

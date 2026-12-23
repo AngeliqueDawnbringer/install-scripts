@@ -1363,3 +1363,55 @@ class WorkerAgentWindow(unittest.TestCase):
         with self.assertRaises(RuntimeError):g['arm_worker_window']()
         self.assertEqual((self.d/'dev.py').read_bytes(),b'previous')
         self.commands.assert_not_called()
+
+class CacheBaseline(unittest.TestCase):
+    def test_only_reviewed_stacks(self):
+        for changes,expected in [(['views/home.php','stack/compose.yaml'],True),
+                (['stack/cache.conf','stack/feed.sql'],False),(['stack/cache.conf','docs/test.md'],True)]:
+            with patch.dict(g,REV=g['CACHE_REV'],run=Mock(side_effect=changes)):
+                self.assertEqual(g['source_allowed'](['git'],'candidate'),expected)
+
+    def test_skip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            with patch.dict(g,REV=g['FPM_REV'],BASE=d,DEV=d,run=Mock(),window_deadline=lambda:'123'):
+                g['cache_upgrade']([],None)
+                (d/'release-window').write_text('999')
+                g['cache_upgrade']([],None)
+                (d/'release-window').write_text('123')
+                (d/'staging-active').touch()
+                (d/'cache-v1.attempt').touch()
+                g['cache_upgrade']([],None)
+                g['run'].assert_not_called()
+
+    def test_switch(self):
+        for case in ('ok','patch','expired','hash','rollback','drift','preflight'):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as tmp:
+                d=Path(tmp)
+                marker=d/'website-revision'
+                marker.write_text(g['FPM_REV'])
+                (d/'release-window').write_text('123')
+                candidate=d/'new'
+                (candidate/'stack').mkdir(parents=True)
+                (candidate/'stack/cache.conf').write_bytes(b'test')
+                ident='sha256:'+'1'*64
+                def read(*a):
+                    if 'ps' in a:return 'id'
+                    if 'port' in a:return '127.0.0.1:18081'
+                    if '{{.Config.Image}}' in a:return 'dawn-patch-cache:active' if case=='patch' else 'nginx:1.28-alpine'
+                    if 'inspect' in a:return 'other' if case=='drift' and 'image' in a else ident
+                    return 'missing' if case=='rollback' else 'X-Dawn-Cache-Policy: get-only-v1'
+                run=Mock(side_effect=RuntimeError if case=='preflight' else None)
+                with patch.dict(g,BASE=d,DEV=d,check=Mock(),run=run,read=read,
+                        window_deadline=lambda:'124' if case=='expired' else '123',
+                        CACHE_HASH='' if case=='hash' else g['hashlib'].sha256(b'test').hexdigest()):
+                    ok=case in ('ok','patch')
+                    if ok:g['cache_switch'](candidate,d/'old')
+                    else:
+                        with self.assertRaises(RuntimeError):g['cache_switch'](candidate,d/'old')
+                    self.assertEqual(marker.read_text().strip(),g['CACHE_REV' if ok else 'FPM_REV'])
+                    switches=[c.args for c in run.call_args_list if 'up' in c.args]
+                    self.assertEqual(len(switches),1 if ok else 2 if case=='rollback' else 0)
+                    self.assertTrue(all(a[-1]=='cache' and '--no-deps' in a for a in switches))
+                    if case=='rollback':self.assertIn(d/'old/stack/compose.yaml',switches[-1])
+                    if case=='patch':self.assertIn(d/'cache-v1-image.json',switches[0])
