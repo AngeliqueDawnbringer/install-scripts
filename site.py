@@ -369,6 +369,7 @@ def api_poll():
     policy_tick()
     draft_tick()
     migration_tick()
+    check_window_update()
 
 def next_slot(names):
     require(len(set(names))==1,'Mixed API releases. Review prior deployment.')
@@ -490,6 +491,8 @@ def worker_update():
 
 def stop():
     (DEV/'until').unlink(missing_ok=True)
+    for key in ('release-window','migration-approval.json'):
+        (DEV/key).unlink(missing_ok=True)
     for role in ('site','api','worker'):
         timer='dawn-dev@'+role+'.timer'
         if (DEV/role).exists():
@@ -551,6 +554,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        'aaf7a0a97af9e83ec5df43dfb20d525c1e97a4ffcfcf55a7aaee82c63dda427b',
         '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',
         '00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414',
         '726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116',
@@ -708,18 +712,100 @@ MIGRATIONS={
 }
 MIGRATION_REQUEST='migrations/agent-request.txt'
 
+# This bootstrap is deliberately scoped to the December development window.
+# No new timers, host credentials or writes to the original expiry file.
+WINDOW_END=1798250217
+INSTALLER='AngeliqueDawnbringer/install-scripts'
+WORKFLOW_HASH='62a578d546e4f317c3afc9ea76fa3a99ee209955e22fb077236105e70af3cc24'
+
+def window_deadline():
+    until=(DEV/'until').read_text().strip()
+    require(re.fullmatch('[0-9]{10}',until) and time.time()<int(until)<=WINDOW_END,
+            'Original server window expired or changed')
+    return until
+
+def arm_window():
+    deadline=window_deadline()
+    require(read('systemctl','is-active','dawn-dev@api.timer')=='active','API timer unavailable')
+    enable_migrations(deadline)
+    require(window_deadline()==deadline,'Deadline changed during installation')
+    write(DEV/'release-window',deadline)
+    run('systemctl','start','--no-block','dawn-dev@api.service')
+    print('Agent updates and migration checks enabled until',time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(int(deadline))))
+
+def release_fetch(url):
+    return sp.check_output(['curl','-qfsS','--proto','=https','--max-time','12',
+        '--max-filesize','262144','-H','User-Agent: Dawnbringer-agent',url],timeout=16)
+
+def window_update():
+    opt=DEV/'release-window'
+    if not opt.is_file() or not active():return
+    deadline=window_deadline()
+    if opt.read_text()!=deadline or (DEV/'worker').exists():return
+    if any((PATCH_PATH.parent/(k+'.pending')).exists() for k in ('web','api')):return
+    live=DEV/'dev.py'
+    require(DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o077
+            and not live.is_symlink() and live.is_file(),'Unsafe updater location')
+    installed=live.read_bytes()
+    if installed!=Path(__file__).read_bytes():return
+    api='https://api.github.com/repos/'+INSTALLER
+    response=json.loads(release_fetch(api+'/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
+    runs=response['workflow_runs']
+    if not runs:return
+    r=runs[0]
+    if r['status']!='completed' or r['conclusion']!='success':return
+    revision=r['head_sha']
+    require(r['workflow_id']==462593177 and r['path']=='.github/workflows/dawn.yml'
+        and r['head_branch']=='main' and r['event']=='push' and r['actor']['id']==7858578
+        and r['repository']['id']==1505700211 and r['head_repository']['id']==1505700211
+        and re.fullmatch('[a-f0-9]{64}',revision),'Untrusted installer release')
+    number=r['run_number']
+    marker=DEV/'release-number'
+    if type(number)!=int or number<=max(165,int(marker.read_text()) if marker.exists() else 0):return
+    raw='https://raw.githubusercontent.com/'+INSTALLER+'/'+revision+'/'
+    release=json.loads(release_fetch(raw+'agent-release.json'))
+    sha=lambda data:hashlib.sha256(data).hexdigest()
+    if release['to']==sha(installed):return
+    require(release=={'from':sha(installed),'to':release['to'],'until':WINDOW_END}
+            and re.fullmatch('[a-f0-9]{64}',release['to']),'Wrong agent predecessor or window')
+    require(sha(release_fetch(raw+'.github/workflows/dawn.yml'))==WORKFLOW_HASH,'Workflow changed')
+    candidate=release_fetch(raw+'site.py')
+    require(sha(candidate)==release['to'] and
+            (release['to']+'  site.py') in release_fetch(raw+'SHA256SUMS').decode().splitlines(),
+            'Agent checksum mismatch')
+    compile(candidate,'site.py','exec')
+    # The successor verifies the predecessor again before doing its atomic swap.
+    with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+        path=Path(tmp)/'site.py'
+        write(path,candidate)
+        require(window_deadline()==deadline and opt.read_text()==deadline and live.read_bytes()==installed,
+                'Window or installed agent changed during download')
+        run('/usr/bin/python3','-I',str(path),'--accept-window-release',deadline)
+        require(live.read_bytes()==candidate and window_deadline()==deadline,'Agent activation failed')
+        write(marker,str(number))
+        print('Updated deployment agent',revision,'original expiry',deadline)
+
+def check_window_update():
+    try:
+        window_update()
+    except Exception as error:
+        # Temporary release feed errors must not block a verified deployment.
+        print('Agent update held:',type(error).__name__,file=sys.stderr,flush=True)
+
 def migration_approval():
     deadline=(DEV/'until').read_text().strip()
     require(re.fullmatch('[0-9]{10}',deadline),'Invalid deadline')
     return json.dumps(dict(until=deadline,catalog=MIGRATIONS),sort_keys=True)
 
-def enable_migrations():
+def enable_migrations(expected=None):
     require(active() and DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid()
         and not DEV.stat().st_mode&0o077 and not (DEV/'worker').exists(),
         'Active private API host required')
     approval=migration_approval()
     with (DEV/'agent.lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if expected is not None:
+            require(window_deadline()==expected,'Original window changed')
         refresh_server()
         require(active() and migration_approval()==approval,'Development window changed')
         write(DEV/'migration-approval.json',approval)
@@ -1006,6 +1092,11 @@ def dispatch(args):
         if not args:
             check()
             return
+    if args==['--arm-window']:return arm_window()
+    if len(args)==2 and args[0]=='--accept-window-release':
+        require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
+                'Automatic updates disabled')
+        return enable_migrations(args[1])
     if args==['--enable-migrations']:return enable_migrations()
     if args==['--agent-status']:return agent_status()
     if args==['--upgrade-agent']:return upgrade_agent()
