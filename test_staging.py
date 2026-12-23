@@ -1306,3 +1306,60 @@ class TemporaryAgent(unittest.TestCase):
         self.fetch.side_effect=expire
         g['check_window_update']()
         self.run.assert_not_called()
+
+class WorkerAgentWindow(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        (d/'worker').touch()
+        (d/'dev.py').write_bytes(b'previous')
+        (d/'update.sh').write_bytes(b'worker')
+        (d/'override').write_text('[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/dawn-dev/dev.py --worker-update\n')
+        (d/'until').write_text(str(g['WINDOW_END']-60))
+        sha=lambda s:g['hashlib'].sha256(s).hexdigest()
+        self.commands=Mock()
+        for ctx in (patch.dict(g,DEV=d,WORKER=d,DROP=d/'override',PATCH_PATH=d/'patch.py',
+                WORKER_PENDING=d/'manager.pending',WORKER_UPDATERS=(sha(b'worker'),),
+                ORIGINAL_DEV=sha(b'previous'),read=Mock(return_value='active'),run=self.commands),
+                patch('time.time',return_value=g['WINDOW_END']-300)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_worker_only(self):
+        d=self.d
+        g['arm_worker_window']()
+        self.commands.assert_called_once_with('systemctl','start','--no-block','dawn-dev@worker.service')
+        self.assertEqual((d/'dev.previous').read_bytes(),b'previous')
+        self.assertEqual((d/'update.sh').read_bytes(),b'worker')
+        self.assertEqual((d/'release-window').read_text(),str(g['WINDOW_END']-60))
+        self.assertEqual((d/'until').read_text(),str(g['WINDOW_END']-60))
+        self.assertFalse((d/'migration-approval.json').exists())
+        with self.assertRaises(RuntimeError):g['enable_migrations']()
+        g['arm_worker_window'](str(g['WINDOW_END']-60))
+        self.assertEqual(self.commands.call_count,1)
+        with patch('time.time',return_value=g['WINDOW_END']-60):
+            self.assertFalse(g['active']())
+            with self.assertRaises(RuntimeError):g['arm_worker_window']()
+        g['stop']()
+        for key in ('until','override','release-window'):self.assertFalse((d/key).exists())
+
+    def test_later_worker_clock_is_capped(self):
+        (self.d/'until').write_text(str(g['WINDOW_END']+200))
+        g['arm_worker_window']()
+        self.assertEqual((self.d/'release-window').read_text(),str(g['WINDOW_END']))
+        with patch('time.time',return_value=g['WINDOW_END']):
+            self.assertFalse(g['active']())
+            with patch('os.execv',side_effect=SystemExit) as execute:
+                with self.assertRaises(SystemExit):g['worker_update']()
+                execute.assert_called_once_with('/bin/bash',['bash',str(self.d/'update.sh')])
+
+    def test_holds(self):
+        for name in ('api','site','worker.pending','manager.pending','.refresh-base'):
+            (self.d/name).touch()
+            with self.assertRaises(RuntimeError):g['arm_worker_window']()
+            (self.d/name).unlink()
+        (self.d/'update.sh').write_bytes(b'other')
+        with self.assertRaises(RuntimeError):g['arm_worker_window']()
+        self.assertEqual((self.d/'dev.py').read_bytes(),b'previous')
+        self.commands.assert_not_called()
