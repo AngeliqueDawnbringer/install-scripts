@@ -556,6 +556,8 @@ def worker_source(now=None,root=Path('/opt/dawn-worker')):
     return evidence+' | '+heartbeat+' | container '+cid[:12]
 
 
+REPORT_VIEWS=('views/published-field.php','views/standards.php')
+
 def website_source():
     import hashlib
     base=read('/opt/dawn-web/website-revision')
@@ -568,11 +570,22 @@ def website_source():
            '--filter','label=com.docker.compose.service=website')
     cid=command(*query)
     if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN expected one running website'
-    names=['/srv/web/'+p for p in WEB_FILES]
+    # These views were added at different releases. Trust the recorded tree to
+    # select which are required, never a successful file probe in the container.
+    try:
+        extra=sp.check_output(['git','-C',checkout,'--no-replace-objects','ls-tree','-z',
+                               '--name-only',rev,'--',*REPORT_VIEWS],stderr=sp.DEVNULL,timeout=5)
+        if extra and not extra.endswith(b'\0'):return 'UNKNOWN recorded report views'
+        report_paths=tuple(name.decode('ascii') for name in extra.split(b'\0')[:-1])
+        if len(set(report_paths))!=len(report_paths) or any(path not in REPORT_VIEWS for path in report_paths):
+            return 'UNKNOWN recorded report views'
+    except (OSError,sp.SubprocessError,UnicodeError):return 'UNKNOWN recorded report views'
+    selected=WEB_FILES+report_paths
+    names=['/srv/web/'+p for p in selected]
     rows=command('docker','exec',cid,'/usr/bin/sha256sum',*names).splitlines()
     if len(rows)!=len(names):return 'UNKNOWN website files'
     changed=[]
-    for path,name,row in zip(WEB_FILES,names,rows):
+    for path,name,row in zip(selected,names,rows):
         if not re.fullmatch('[a-f0-9]{64}  '+re.escape(name),row):return 'UNKNOWN website checksum'
         try:
             blob=sp.check_output(['git','-C',checkout,'--no-replace-objects','cat-file','blob',rev+':'+path],

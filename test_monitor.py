@@ -460,13 +460,14 @@ class WebsiteCode(unittest.TestCase):
         rows='\n'.join(hashlib.sha256(path.encode()).hexdigest()+'  '+name for path,name in zip(m.WEB_FILES,names))
         def blob(args,**kw):
             self.assertIn('--no-replace-objects',args)
+            if 'ls-tree' in args:return b''
             self.assertTrue(args[-1].startswith(rev+':'))
             return args[-1].split(':')[1].encode()
         with patch.object(m,'read',return_value=rev),patch.object(m,'command') as run,patch.object(m.sp,'check_output',side_effect=blob) as git:
             run.side_effect=[cid,rows,cid]
             self.assertIn('selected files match',m.website_source())
             self.assertEqual(run.call_args_list[1].args,('docker','exec',cid,'/usr/bin/sha256sum',*names))
-            self.assertEqual(git.call_count,len(names))
+            self.assertEqual(git.call_count,len(names)+1)
             run.side_effect=[cid,'0'*64+rows[64:],cid]
             self.assertEqual(m.website_source(),'MISMATCH '+rev[:12]+' public/index.php')
             for seq in ([cid,rows,'3'*64],[cid+'\n'+cid],[cid,'private'],[cid,rows.replace(names[0],'private')]):
@@ -475,6 +476,31 @@ class WebsiteCode(unittest.TestCase):
             git.side_effect=OSError()
             run.side_effect=[cid,rows]
             self.assertIn('UNKNOWN',m.website_source())
+
+    def test_release_specific_views_and_incomplete_tree(self):
+        import hashlib
+        rev,cid='1'*40,'2'*64
+        def verify(extra,drift=False):
+            def git(args,**kw):
+                if 'ls-tree' in args:
+                    self.assertIn(rev,args)
+                    self.assertEqual(args[-2:],list(m.REPORT_VIEWS))
+                    return extra
+                return args[-1].split(':')[1].encode()
+            def docker(*cmd):
+                if cmd[1]=='ps':return cid
+                names=cmd[4:]
+                self.assertEqual(names,tuple('/srv/web/'+p for p in m.WEB_FILES+m.REPORT_VIEWS))
+                return '\n'.join(hashlib.sha256((('changed' if drift and name.endswith('standards.php') else '')
+                                 +name.removeprefix('/srv/web/')).encode()).hexdigest()+'  '+name for name in names)
+            with patch.object(m,'read',return_value=rev),patch.object(m,'command',side_effect=docker),patch.object(
+                    m.sp,'check_output',side_effect=git):
+                return m.website_source()
+        listing=b'views/published-field.php\0views/standards.php\0'
+        self.assertIn('selected files match',verify(listing))
+        self.assertEqual(verify(listing,True),'MISMATCH '+rev[:12]+' views/standards.php')
+        for bad in (listing[:-1],listing*2,b'private\0',b'\xff\0',b'\0'):
+            self.assertEqual(verify(bad),'UNKNOWN recorded report views')
 
 class ReadinessEvidence(unittest.TestCase):
     def test_source_layer_budget_no_mutations(self):
