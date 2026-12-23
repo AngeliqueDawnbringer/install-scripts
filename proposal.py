@@ -19,6 +19,13 @@ def _number(value, minimum=1):
     return value
 
 
+def _article(value):
+    # Match the existing private draft assistant. IDs 0–10 are reserved.
+    if _number(value,11) > 999999999:
+        raise ValueError('invalid article')
+    return value
+
+
 def _hex(value, size):
     if type(value) is not str or not re.fullmatch('[a-f0-9]{%s}' % size, value):
         raise ValueError('invalid identifier')
@@ -43,7 +50,7 @@ def prepare(article_id, edition, media_revision, fields, rationale, provenance, 
         changes['cover'] = dict(asset=_hex(cover['asset'],32),sha256=_hex(cover['sha256'],64),
                                 alt=_text(cover['alt'],300),licence=_text(cover['licence'],300))
     kind = ('combined' if len(changes)>1 else 'cover') if 'cover' in fields else 'copy'
-    body = dict(article_id=_number(article_id), edition=_number(edition),
+    body = dict(article_id=_article(article_id), edition=_number(edition),
                 media_revision=_number(media_revision,0), fields=changes, kind=kind,
                 rationale=_text(rationale,1000), provenance=_text(provenance,500))
     return dict(body=body, digest=digest(body), key=_hex(key,32))
@@ -97,7 +104,7 @@ def comparison(envelope, *, source, private_cover):
     from html import escape
     if type(source) is not dict or source.get('live') is not True:
         raise ValueError('missing current edition')
-    article = _number(source.get('id'))
+    article = _article(source.get('id'))
     data = source.get('data')
     if type(data) is not dict:
         raise ValueError('missing article data')

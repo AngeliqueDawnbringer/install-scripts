@@ -204,6 +204,13 @@ class DraftTests(unittest.TestCase):
             comparison(prepare(**dict(self.args,fields={'title':'Unchanged'})),
                        source=row,private_cover=lambda *_:None)
 
+    def test_reserved_and_out_of_range_ids(self):
+        for article_id in (0,1,9,10,True,'1114',1000000000):
+            with self.assertRaises(ValueError):
+                prepare(**dict(self.args,article_id=article_id))
+        for article_id in (11,999999999):
+            self.assertEqual(prepare(**dict(self.args,article_id=article_id))['body']['article_id'],article_id)
+
     def test_decision_is_metadata_only(self):
         from datetime import datetime, timezone
         from proposal import decision
