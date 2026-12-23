@@ -375,7 +375,7 @@ The check downloads the staging HTML and archive JSON, verifies archive ranges, 
 
 The Service Map also distinguishes a current null MX verdict from an absent MX record. Both use the existing short-lived queue result. After the optional migration, an expired negative answer appears as last known with its original UTC date. An accepted positive MX answer clears that negative even if it lacks individual mail servers. The map never submits a job. Live checks still use the one-minute cache.
 
-The normal poller deploys the reader. It does not activate this schema. The migration SQL stays pinned to API commit `97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a`, source `207db55d8c3797ad1df1`. It stores the latest confirmed MTA-STS, TLS-RPT and negative MX verdicts with domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
+The default poller deploys the reader. The opt-in history migration agent can install this schema as a prerequisite. The migration SQL stays pinned to API commit `97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a`, source `207db55d8c3797ad1df1`. It stores the latest confirmed MTA-STS, TLS-RPT and negative MX verdicts with domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
 
 The transport helper accepts the original revision and source pair above or API commit `67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6` with source `f22685aae8bd6b37edb3`. Use the source fingerprint for the actual approved commit in the verification commands below. The helper rejects crossed pairs, unrecognised release markers, unavailable workers and a failed API deployment marker before enabling or upgrading storage. The existing migration checksums, isolated rehearsal and rollback steps apply to both releases.
 
@@ -531,3 +531,77 @@ python3 verify_release.py --pooled --feed-retry --details --result-states --save
 API revision `ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b` has public source ID `d779b745e61754142a61`. The transport helper recognises this exact tested pair and the earlier reviewed pairs; it still rejects crossed, shortened or unknown revision/source combinations.
 
 For host evidence, use the verified checkout and the full separately approved site and API revisions with the read-only monitor. Compare the worker to its own release. A successful public check does not confirm the broker, the worker image or a private review gateway. Retain the latest healthy images and their rollback records. At the original cutoff on 26 December 2026 at 02:56:57 Stockholm time, stop promotions. After the next polling cycle confirm temporary timers stopped and both daily image timers remain enabled. Do not restart development mode.
+
+## API migration agent
+
+The Debian API poll can consume one approved release ID from
+`migrations/agent-request.txt` at the active API revision. The first release
+is `history-v1` followed by a single LF. The request is in API staging commit
+`baab4cc4484b267bfa3a148611df802134b4958cccd5a3d6660035df0388958b`.
+The reviewed helper comes from `db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02`. It covers the API database only.
+Requests carry no commands, arguments, URLs, credentials or SQL.
+
+The trusted host installer must first provision the updated poller using
+`sudo /usr/bin/python3 -I site.py --enable-migrations` from the verified
+installer release. This operation preserves the original deadline and timers.
+Only the API host can enable it. The existing poller cannot install itself
+from an application commit. Do not mount the admin socket or database
+credentials in application containers.
+
+Once provisioned, the next successful API poll consumes the request automatically.
+The installed catalog fixes the exact helper commit, path and SHA-256.
+The helper pins the SQL. Unrecognized releases require a reviewed catalog
+update. An agent upgrade does not clear holds or replay completed migrations.
+The agent checks the active revision, runtime diff, helper bytes, deadline,
+patch status and deployment locks. The helper requires a healthy worker and
+enough space for a private dump and a network-isolated restore. It tests
+the forward migration, permissions, history fixture and disable path on
+that restore before applying the transaction on the API database.
+If needed, the transaction installs or upgrades the transport projection.
+The history seed uses only observations that remain in PostgreSQL.
+A failed postflight disables capture and retains cleanup and transport.
+No live restore or destructive database reset is automated.
+
+Check `--agent-status` and the API unit journal. A receipt at
+`/opt/dawn-dev/history-v1.done` records successful activation, not ongoing
+health. A remaining `history-v1.attempt` indicates an in-progress or held
+operation. Inspect the database state, private backup and journal before
+deciding whether recovery is necessary. A new request cannot reset a hold.
+Retain the private dump under the existing backup policy.
+
+## December server agent releases
+
+The explicit --arm-window bootstrap enables the existing API timer to check
+installer releases. It keeps the original server deadline and refuses a
+deadline later than 2026-12-26 01:56:57 UTC. No timer is created.
+Stopping development removes the local opt-in and migration approval.
+An in-flight migration may finish its health checks or disable capture.
+Live collection and retention do not depend on the installer timer.
+
+For a successor, add the current site.py SHA-256 to refresh_predecessors.
+Update site.py, the monitor digest, tests and SHA256SUMS. Set agent-release.json
+to exactly three keys. Use the installed SHA-256 for "from", the new site.py
+SHA-256 for "to", and the integer 1798250217 for "until". Preserve the guard.
+Release through the installer owner's main push. The API timer checks the
+GitHub workflow identity, original workflow bytes, repository, branch, actor,
+run sequence, successful result, release pair and checksums before activation.
+The installer repository and owner account are trusted for root code during
+this opt-in window. Protect both. API staging cannot publish agent releases.
+Do not skip an intermediate release until its activation has been confirmed.
+Only an unchanged window can renew catalog approval. Holds remain in effect.
+
+### Temporary mail worker agent updates
+
+The Debian API deployment already includes the broker and observer.
+Workers use mTLS to submit results to the broker. They have no observation
+database, migration credentials or local history to upgrade. Normal application
+updates remain independent of agent updates.
+
+On a previously enrolled worker with an active development timer, the
+verified site.py option `--arm-worker-window` opts the temporary agent into
+the same reviewed installer releases. It backs up dev.py and preserves the
+signed manager, worker source updater, certificates, maintenance and patch
+timers. The existing worker poll checks releases following source updates.
+The earlier of the original worker deadline and 2026-12-26 01:56:57 UTC
+applies. There is no new development window. On expiry the ordinary worker
+update path resumes. Never use the API migration command on a worker.

@@ -213,6 +213,8 @@ class Stage(unittest.TestCase):
     def test_reviewed_refresh_sources(self):
         import hashlib,runpy
         accepted=g['refresh_predecessors']()
+        self.assertIn('3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',accepted)
+        self.assertNotIn('3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa',accepted)
         self.assertIn('320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',accepted)
         self.assertEqual(g['SINGLE_SLOT_PATCH'],'38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774')
         for pin in ('1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1', '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff', '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a'):
@@ -1310,3 +1312,203 @@ class WorkerRefresh(unittest.TestCase):
         with patch.object(self.worker,'REVIEWED',self.worker.digest(data)):
             with self.assertRaisesRegex(RuntimeError,'Incompatible'):
                 self.worker.refresh('check',data)
+
+class MigrationAgent(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        for k in ('site','api'):(d/k).touch()
+        (d/'dev.py').write_bytes(Path(g['__file__']).read_bytes())
+        (d/'until').write_text('1900000000')
+        (d/'api-active').write_text('b'*64)
+        self.blob=b'local fixture'
+        self.request=b'history-v1\n'
+        self.changes=''
+        def read(*args):
+            if 'ls-tree' in args:return 'blob'
+            if 'cat-file' in args:return str(len(self.request))
+            if 'diff' in args:return self.changes
+            raise AssertionError(args)
+        def output(args):
+            return self.request if args[-1].endswith('agent-request.txt') else self.blob
+        self.calls=[]
+        def execute(*args):
+            if args[0]=='/bin/bash':
+                self.assertEqual(Path(args[1]).read_bytes(),b'local fixture')
+                self.calls.append(args[2:])
+                if self.fail:raise RuntimeError('restore failed')
+        self.fail=False
+        for ctx in (patch.dict(g,DEV=d,API=d,PATCH_PATH=d/'unused',read=read,run=execute,
+                        MIGRATIONS={'history-v1':('a'*64,'migrations/history.sh',hashlib.sha256(self.blob).hexdigest())}),
+                    patch('time.time',return_value=1800000000),patch('subprocess.check_output',side_effect=output)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+        g['enable_migrations']()
+
+    def test_receipt_prevents_replay(self):
+        g['migration_tick']()
+        g['enable_migrations']()
+        g['migration_tick']()
+        self.assertEqual(self.calls,[('enable','1900000000','b'*64)])
+        self.assertEqual(json.loads((self.d/'history-v1.done').read_text())['verified'],1800000000)
+        self.assertEqual((self.d/'until').read_text(),'1900000000')
+
+    def test_held_on_failure(self):
+        self.fail=True
+        with self.assertRaisesRegex(RuntimeError,'restore failed'):g['migration_tick']()
+        g['migration_tick']()
+        self.assertEqual(len(self.calls),1)
+        self.assertTrue((self.d/'history-v1.attempt').exists())
+        self.assertFalse((self.d/'history-v1.done').exists())
+
+    def test_pins(self):
+        for req in (b'../outside\n',b'history-v1\nenable',b'x'*65,b'history-v2\n'):
+            self.request=req
+            with self.assertRaises(RuntimeError):g['migration_tick']()
+        self.request=b'history-v1\n'
+        self.changes='pgstore.py'
+        with self.assertRaisesRegex(RuntimeError,'runtime'):g['migration_tick']()
+        self.changes=''
+        self.blob=b'changed'
+        with self.assertRaisesRegex(RuntimeError,'checksum'):g['migration_tick']()
+        self.assertFalse(self.calls)
+
+    def test_window_and_holds(self):
+        for key in ('api-failed','api.pending','mx.request','policy-v1.attempt'):
+            (self.d/key).touch()
+            g['migration_tick']()
+            (self.d/key).unlink()
+        with patch('time.time',return_value=1900000001):g['migration_tick']()
+        (self.d/'until').write_text('1900000001')
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+
+class TemporaryAgent(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        self.end=str(g['WINDOW_END'])
+        for key in ('until','release-window'):(d/key).write_text(self.end)
+        self.old=Path(g['__file__']).read_bytes()
+        (d/'dev.py').write_bytes(self.old)
+        self.new=self.old+b'\n# test update\n'
+        sha=lambda b:g['hashlib'].sha256(b).hexdigest()
+        self.runinfo=dict(status='completed',conclusion='success',event='push',workflow_id=462593177,
+            path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),
+            head_repository=dict(id=1505700211),head_branch='main',head_sha='a'*64,run_number=166)
+        self.files={'agent-release.json':json.dumps({'from':sha(self.old),'to':sha(self.new),'until':int(self.end)}).encode(),
+            'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),
+            'site.py':self.new,'SHA256SUMS':(sha(self.new)+'  site.py\n').encode()}
+        def fetch(url):
+            if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
+            return self.files[url.split('/')[-1]]
+        def activate(*args):
+            self.assertEqual(args[-2:],('--accept-window-release',self.end))
+            (d/'dev.py').write_bytes(Path(args[2]).read_bytes())
+        self.fetch=Mock(side_effect=fetch)
+        self.run=Mock(side_effect=activate)
+        for ctx in (patch.dict(g,DEV=d,PATCH_PATH=d/'unused',release_fetch=self.fetch,run=self.run),
+                    patch('time.time',return_value=int(self.end)-100)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_once(self):
+        g['window_update']()
+        self.assertEqual((self.d/'dev.py').read_bytes(),self.new)
+        self.assertEqual((self.d/'until').read_text(),self.end)
+        self.assertEqual((self.d/'release-number').read_text(),'166')
+        self.run.assert_called_once()
+
+    def test_no_extension(self):
+        with patch('time.time',return_value=int(self.end)):g['window_update']()
+        (self.d/'until').write_text(str(int(self.end)+1))
+        with self.assertRaises(RuntimeError):g['window_update']()
+        (self.d/'until').write_text(str(int(self.end)-1))
+        g['window_update']()
+        self.fetch.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_invalid(self):
+        self.runinfo['conclusion']='failure'
+        g['window_update']()
+        self.runinfo['conclusion']='success'
+        self.runinfo['head_branch']='topic'
+        with self.assertRaises(RuntimeError):g['window_update']()
+        self.runinfo['head_branch']='main'
+        for key in ('dawn.yml','site.py','SHA256SUMS'):
+            old=self.files[key]
+            self.files[key]=b'changed'
+            with self.assertRaises(RuntimeError):g['window_update']()
+            self.files[key]=old
+        self.run.assert_not_called()
+
+    def test_expired_during_fetch(self):
+        fn=self.fetch.side_effect
+        def expire(url):
+            if url.endswith('SHA256SUMS'):(self.d/'until').unlink()
+            return fn(url)
+        self.fetch.side_effect=expire
+        g['check_window_update']()
+        self.run.assert_not_called()
+
+class WorkerAgentWindow(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        (d/'worker').touch()
+        (d/'dev.py').write_bytes(b'previous')
+        (d/'update.sh').write_bytes(b'worker')
+        (d/'override').write_text('[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/dawn-dev/dev.py --worker-update\n')
+        (d/'until').write_text(str(g['WINDOW_END']-60))
+        sha=lambda s:g['hashlib'].sha256(s).hexdigest()
+        self.commands=Mock()
+        for ctx in (patch.dict(g,DEV=d,WORKER=d,DROP=d/'override',PATCH_PATH=d/'patch.py',
+                WORKER_PENDING=d/'manager.pending',WORKER_UPDATERS=(sha(b'worker'),),
+                ORIGINAL_DEV=sha(b'previous'),read=Mock(return_value='active'),run=self.commands),
+                patch('time.time',return_value=g['WINDOW_END']-300)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_worker_only(self):
+        d=self.d
+        g['arm_worker_window']()
+        self.commands.assert_called_once_with('systemctl','start','--no-block','dawn-dev@worker.service')
+        self.assertEqual((d/'dev.previous').read_bytes(),b'previous')
+        self.assertEqual((d/'update.sh').read_bytes(),b'worker')
+        self.assertEqual((d/'release-window').read_text(),str(g['WINDOW_END']-60))
+        self.assertEqual((d/'until').read_text(),str(g['WINDOW_END']-60))
+        self.assertFalse((d/'migration-approval.json').exists())
+        with self.assertRaises(RuntimeError):g['enable_migrations']()
+        g['arm_worker_window'](str(g['WINDOW_END']-60))
+        self.assertEqual(self.commands.call_count,1)
+        with patch('time.time',return_value=g['WINDOW_END']-60):
+            self.assertFalse(g['active']())
+            with self.assertRaises(RuntimeError):g['arm_worker_window']()
+        g['stop']()
+        for key in ('until','override','release-window'):self.assertFalse((d/key).exists())
+
+    def test_later_worker_clock_is_capped(self):
+        (self.d/'until').write_text(str(g['WINDOW_END']+200))
+        g['arm_worker_window']()
+        self.assertEqual((self.d/'release-window').read_text(),str(g['WINDOW_END']))
+        with patch('time.time',return_value=g['WINDOW_END']):
+            self.assertFalse(g['active']())
+            with patch('os.execv',side_effect=SystemExit) as execute:
+                with self.assertRaises(SystemExit):g['worker_update']()
+                execute.assert_called_once_with('/bin/bash',['bash',str(self.d/'update.sh')])
+
+    def test_holds(self):
+        for name in ('api','site','worker.pending','manager.pending','.refresh-base'):
+            (self.d/name).touch()
+            with self.assertRaises(RuntimeError):g['arm_worker_window']()
+            (self.d/name).unlink()
+        (self.d/'update.sh').write_bytes(b'other')
+        with self.assertRaises(RuntimeError):g['arm_worker_window']()
+        self.assertEqual((self.d/'dev.py').read_bytes(),b'previous')
+        self.commands.assert_not_called()
