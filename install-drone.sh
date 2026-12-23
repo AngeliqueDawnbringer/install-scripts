@@ -121,11 +121,71 @@ dawn_memory_check(){
         (( dawn_total >= 750000 )) || { echo 'Need 750000 KiB online without Hyper-V Dynamic Memory support.' >&2; return 1; }
     fi
 }
+dawn_request_memory(){
+    local goal=$1
+    (( dawn_hv && dawn_available < goal*1024 && dawn_available >= 112*1024 )) || return 0
+    echo "Hyper-V demand sample for $goal MiB available. Online $((dawn_total/1024)) MiB, available $((dawn_available/1024)) MiB."
+    timeout -k 2 32 /usr/bin/python3 -I - "$goal" <<'DEMAND' || echo 'Demand sample stopped. Checking guest RAM.' >&2
+"""One bounded demand sample. Never lock pages or change kernel settings."""
+import mmap,os,sys,time
+from pathlib import Path
+M=1024**2
+def available():
+    values={}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith(('MemAvailable:','MemTotal:')):
+            values[line.split(':')[0]]=int(line.split()[1])*1024
+    free=values['MemAvailable']
+    # Preserve headroom in the service's own cgroup and each constrained parent.
+    group=next((x[3:] for x in Path('/proc/self/cgroup').read_text().splitlines() if x.startswith('0::')),None)
+    if group is not None:
+        root=Path('/sys/fs/cgroup')
+        cg=(root/group.lstrip('/')).resolve()
+        if not cg.is_relative_to(root): return 0
+        while cg!=root:
+            for field in ('memory.max','memory.high'):
+                limit=(cg/field).read_text().strip() if (cg/field).exists() else 'max'
+                if limit!='max':
+                    free=min(free,int(limit)-int((cg/'memory.current').read_text()))
+            cg=cg.parent
+    return max(0,free)
+def chunk(n):
+    page=mmap.mmap(-1,n,flags=mmap.MAP_PRIVATE|mmap.MAP_ANONYMOUS)
+    for pos in range(0,n,mmap.PAGESIZE): page[pos]=1
+    return page
+def request(goal,read=available,make=chunk,sleep=time.sleep):
+    held=[]
+    try:
+        for tick in range(24):
+            free=read()
+            if free<96*M or free+len(held)*4*M>=goal: break
+            if len(held)<24 and free>=104*M:
+                held.append(make(4*M))
+            elif not held: break
+            sleep(1)
+        return len(held)*4
+    finally:
+        for item in held: item.close()
+if __name__=='__main__':
+    try:
+        Path('/proc/self/oom_score_adj').write_text('1000')
+        amount=request(int(sys.argv[1])*M)
+        print(f'Hyper-V demand sample released {amount} MiB.',flush=True)
+    except (MemoryError,OSError,ValueError,KeyError):
+        print('Demand sample unavailable. Rechecking actual RAM.',file=sys.stderr)
+DEMAND
+    dawn_memory_probe || return 1
+    echo "After release: $((dawn_total/1024)) MiB online, $((dawn_available/1024)) MiB available."
+}
 dawn_wait_memory(){
     local stage=$1 min=$2 i
     for ((i=0;i<120;i++)); do
         dawn_memory_probe || return 1
         if (( dawn_available >= min*1024 )); then return 0; fi
+        if (( dawn_hv && (i==0 || i==6 || i==18) )); then
+            dawn_request_memory "$min" || return 1
+            if (( dawn_available >= min*1024 )); then return 0; fi
+        fi
         if (( i%6==0 )); then
             echo "Waiting for $min MiB available before $stage. Currently $((dawn_available/1024)) MiB." >&2
         fi
@@ -148,10 +208,12 @@ if [[ ${1:-} != --unattended ]]; then
     read -rp 'Approve this storage plan, enrol and provision after broker approval? Type YES > ' ok
     [[ $ok == YES ]] || exit 2
 fi
-dawn_wait_memory dependencies 160
 export DEBIAN_FRONTEND=noninteractive
-apt-get -o APT::Update::Error-Mode=any update
-apt-get install -y --no-install-recommends ca-certificates openssl python3 python3-cryptography
+dawn_request_memory 160
+if [[ ! -x /usr/bin/openssl || ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    apt-get -o APT::Update::Error-Mode=any update
+    apt-get install -y --no-install-recommends ca-certificates openssl
+fi
 state=/var/lib/dawn-drone-pending
 [[ ! -L $state ]] || fail 'Invalid staging path.'
 install -d -m700 -o root -g root "$state"
@@ -159,10 +221,7 @@ cd "$state"
 /usr/bin/python3 -I - "$size" "$plan" <<'PY'
 import base64,hashlib,http.client,json,os,ssl,subprocess,sys,tempfile,time
 from pathlib import Path
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes,serialization as ser
-from cryptography.hazmat.primitives.asymmetric import ec
-PIN='e3c30ff99b95ad8778824eb621b411da9d59f9348b4b058b550a4231a6e22227'
+PIN='c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'
 def post(host,path,body,ctx=None):
     con=http.client.HTTPSConnection(host,timeout=20,context=ctx)
     try:
@@ -191,38 +250,44 @@ def fetch(fp):
     if hashlib.sha256(data).hexdigest()!=PIN:
         raise SystemExit('Worker bundle checksum mismatch. No worker code executed.')
     return json.loads(data)
+def openssl(*args,data=b''):
+    return subprocess.check_output(['/usr/bin/openssl',*args],input=data)
 def enrol():
     keyfile=Path('worker.key')
     if not keyfile.exists():
-        key=ec.generate_private_key(ec.SECP256R1())
-        put(keyfile,key.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,ser.NoEncryption()))
-    key=ser.load_pem_private_key(keyfile.read_bytes(),None)
-    pub=key.public_key().public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo)
+        put(keyfile,openssl('genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:P-256'))
+    pub=openssl('pkey','-in','worker.key','-pubout','-outform','DER')
     fp=hashlib.sha256(pub).hexdigest()
-    subject=x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME,'dawn-'+fp[:16])])
-    csr=x509.CertificateSigningRequestBuilder().subject_name(subject).add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH]),False).sign(key,hashes.SHA256())
-    put('worker.csr',csr.public_bytes(ser.Encoding.PEM))
-    print('Verify the full fingerprint before approval:',fp,flush=True)
-    print('https://api.dawnbringer.net/v1/worker-review/'+fp,flush=True)
+    subject='CN=dawn-'+fp[:16]
+    put('worker.csr',openssl('req','-new','-key','worker.key','-subj','/'+subject,
+                            '-addext','extendedKeyUsage=clientAuth','-sha256'))
+    print('Local public key fingerprint:',fp,flush=True)
+    announced=False
     for i in range(1440):
         stamp=int(time.time())
-        proof=key.sign(f'dawn-enroll-v1 {fp} {stamp}'.encode(),ec.ECDSA(hashes.SHA256()))
+        proof=openssl('dgst','-sha256','-sign','worker.key',data=f'dawn-enroll-v1 {fp} {stamp}'.encode())
         request=dict(timestamp=stamp,proof=base64.b64encode(proof).decode(),csr=Path('worker.csr').read_text())
         status,raw=post('api.dawnbringer.net','/v1/worker-enrollment',request)
+        if status==202 and not announced:
+            print('Request received. Verify the full fingerprint before approval.',flush=True)
+            print('https://api.dawnbringer.net/v1/worker-review/'+fp,flush=True)
+            announced=True
         if status==200: break
         if status not in (202,429,502,503,504): raise SystemExit(f'Enrolment refused (HTTP {status}).')
         time.sleep(60)
     else: raise SystemExit('Still pending. Rerun with the same installer to resume.')
     data=json.loads(raw)
-    root,issuer,leaf=[x509.load_pem_x509_certificate(data[k].encode()) for k in ('root','issuer','certificate')]
-    if leaf.subject!=subject or leaf.public_key().public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo)!=pub:
+    ca,issuer,leaf=[openssl('x509','-outform','PEM',data=data[k].encode('ascii')) for k in ('root','issuer','certificate')]
+    actual=openssl('x509','-noout','-subject','-nameopt','RFC2253',data=leaf).decode().strip()
+    issued=openssl('x509','-noout','-pubkey',data=leaf)
+    if actual!='subject='+subject or openssl('pkey','-pubin','-outform','DER',data=issued)!=pub:
         raise SystemExit('Issued identity mismatch.')
-    ca=root.public_bytes(ser.Encoding.PEM)
     if Path('root.pem').exists() and Path('root.pem').read_bytes()!=ca: raise SystemExit('CA changed.')
-    for name,obj in [('ca',root),('issuer',issuer),('leaf',leaf)]: put(name,obj.public_bytes(ser.Encoding.PEM))
-    subprocess.run(['openssl','verify','-purpose','sslclient','-trusted','ca','-untrusted','issuer','leaf'],check=True)
+    for name,obj in [('ca',ca),('issuer',issuer),('leaf',leaf)]: put(name,obj)
+    openssl('verify','-purpose','sslclient','-trusted','ca','-untrusted','issuer','leaf')
     put('root.pem',ca)
-    put('worker.crt',leaf.public_bytes(ser.Encoding.PEM)+issuer.public_bytes(ser.Encoding.PEM))
+    put('worker.crt',leaf+issuer)
+    print('Certificate received. Checking the private broker extension.',flush=True)
     return fp
 def main():
     files=fetch(enrol())
@@ -232,6 +297,9 @@ def main():
             if not dest.resolve().is_relative_to(d): raise SystemExit('Invalid payload path.')
             dest.parent.mkdir(parents=True,exist_ok=True)
             dest.write_text(value)
+        subprocess.run(['/bin/bash','-ec','source ./memory.sh; dawn_wait_memory dependencies 160'],cwd=d,check=True)
+        subprocess.run(['apt-get','-o','APT::Update::Error-Mode=any','update'],check=True)
+        subprocess.run(['apt-get','install','-y','--no-install-recommends','ca-certificates','openssl','python3','python3-cryptography'],check=True)
         subprocess.run(['/bin/bash','install.sh','approved',sys.argv[1],sys.argv[2]],cwd=d,check=True)
 if __name__=='__main__': main()
 PY
