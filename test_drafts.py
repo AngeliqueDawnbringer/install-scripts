@@ -98,4 +98,88 @@ class EditorialTest(unittest.TestCase):
             self.row['live']=flag
             with self.assertRaises(ValueError):propose(self.row)
 
+from proposal import prepare_summary, prepare, validate, retry_decision, digest
+
+
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        self.cover = dict(asset='a'*32,sha256='b'*64,alt='A mail gateway',licence='Original')
+        self.args = dict(article_id=1114,edition=2,media_revision=3,
+                         fields=dict(summary='Mail policy guide',cover=self.cover),
+                         rationale='Clarify scope',provenance='Editorial fixture',key='c'*32)
+        self.source = (2,3)
+        self.asset = dict(sha256='b'*64,validated=True,mime='image/webp')
+
+    def check(self, proposal):
+        return validate(proposal,current=lambda article:self.source,
+                        private_cover=lambda article,asset:self.asset)
+
+    def test_digest_and_retry(self):
+        proposal = prepare(**self.args)
+        checked = self.check(proposal)
+        self.assertEqual(checked['body']['kind'],'combined')
+        self.assertEqual(retry_decision(None,checked),'insert')
+        self.assertEqual(retry_decision(proposal['digest'],checked),'return-existing')
+        with self.assertRaises(ValueError):
+            retry_decision('d'*64,checked)
+
+    def test_does_not_accept_control_fields(self):
+        for k in ('publish','approved','reviewer','rollback','delete','body','path'):
+            with self.assertRaises(ValueError):
+                prepare(**dict(self.args,fields={k:'yes'}))
+        with self.assertRaises(ValueError):
+            self.check(dict(prepare(**self.args),publish=True))
+
+    def test_stale(self):
+        for source in (None,(3,3),(2,4)):
+            self.source=source
+            with self.assertRaises(ValueError):
+                self.check(prepare(**self.args))
+
+    def test_invalid_asset(self):
+        for bad in (None,dict(self.asset,mime='text/html'),dict(self.asset,validated=False),
+                    dict(self.asset,sha256='a'*64)):
+            self.asset=bad
+            with self.assertRaises(ValueError):
+                self.check(prepare(**self.args))
+
+    def test_untrusted_markup(self):
+        for text in ('<script>','x\x00',' ','x'*501):
+            with self.assertRaises(ValueError):
+                prepare(**dict(self.args,fields={'summary':text}))
+
+    def test_tampering(self):
+        proposal=prepare(**self.args)
+        proposal['body']['fields']['cover']['alt']='Another image'
+        with self.assertRaises(ValueError):
+            self.check(proposal)
+        proposal['body']['kind']='publish'
+        proposal['digest']=digest(proposal['body'])
+        with self.assertRaises(ValueError):
+            self.check(proposal)
+
+    def test_missing_provenance_and_external_asset(self):
+        with self.assertRaises(ValueError):
+            prepare(**dict(self.args,provenance=''))
+        self.cover['asset']='https://example.test/image'
+        with self.assertRaises(ValueError):
+            prepare(**self.args)
+
+    def test_copy_only(self):
+        self.asset=None
+        checked=self.check(prepare(**dict(self.args,fields={'title':'New title'})))
+        self.assertEqual(checked['body']['kind'],'copy')
+
+
+    def test_summary_adapter(self):
+        row=dict(id=1114,live=True,version=2,data=dict(summary='',body='<p>This is a sufficiently detailed opening sentence for review.</p>'))
+        proposal=prepare_summary(row,media_revision=3,rationale='Summary missing',
+                                 provenance='Existing introduction',key='c'*32)
+        checked=self.check(proposal)
+        self.assertEqual(set(checked['body']['fields']),{'summary'})
+        row['data']['summary']='Existing summary'
+        with self.assertRaises(ValueError):
+            prepare_summary(row,media_revision=3,rationale='Summary missing',
+                            provenance='Existing introduction',key='c'*32)
+
 if __name__=='__main__':unittest.main()
