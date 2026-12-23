@@ -1196,6 +1196,31 @@ class WorkerRefresh(unittest.TestCase):
             self.live.chmod(0o755)
         self.assertEqual(self.deadline.read_text(),'1798250217')
 
+    def test_access_time_can_advance_on_read(self):
+        # Force relatime mounts to update atime on the installer's first read.
+        stamp=self.live.stat()
+        os.utime(self.live,ns=(1000000000,stamp.st_mtime_ns))
+        self.assertEqual(self.worker.refresh('install',self.candidate),'Installed')
+        self.assertEqual(self.backup.read_bytes(),self.original)
+
+    def test_same_bytes_replacement_and_permission_drift(self):
+        w=self.worker
+        original=w.atomic
+        for change in ('replace','permissions'):
+            def mutate(path,data,mode):
+                original(path,data,mode)
+                if path==self.backup:
+                    if change=='replace':
+                        original(self.live,self.original,0o755)
+                    else:
+                        self.live.chmod(0o700)
+            with self.subTest(change=change),patch.object(w,'atomic',side_effect=mutate):
+                with self.assertRaisesRegex(RuntimeError,'changed during refresh'):
+                    w.refresh('install',self.candidate)
+                self.assertEqual(self.live.read_bytes(),self.original)
+                self.assertEqual(self.backup.read_bytes(),self.original)
+                self.backup.unlink()
+
     def test_backup_drift(self):
         w = self.worker
         w.refresh('install',self.candidate)
