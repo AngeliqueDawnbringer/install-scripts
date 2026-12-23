@@ -3,6 +3,44 @@ from pathlib import Path
 from unittest.mock import patch
 import monitor as m
 
+class BrokerBuild(unittest.TestCase):
+    def simulate(self,change=None):
+        inspections=0
+        def fake(*args):
+            nonlocal inspections
+            if args[1]=='ps':
+                if 'name=^/dawn-drone-standby$' in args and change!='extension':return ''
+                return 'a'*64 if change!='duplicate' else 'a'*64+'\n'+'b'*64
+            if args[1]=='inspect':
+                inspections+=1
+                stamp=2 if change=='restart' and inspections>1 else 1
+                return 'sha256:'+'1'*64+' true 2026-12-24T00:00:0'+str(stamp)+'Z'
+            if args[1]=='exec':
+                if change=='bad':return 'private error text'
+                return '\n'.join('2'*64+'  '+p for p in args[4:])
+            raise AssertionError(args)
+        with tempfile.TemporaryDirectory() as folder,patch.object(m,'command',fake):
+            d=Path(folder)
+            (d/'api-active').write_text('f'*64)
+            (d/'drone-standby-v1.done').touch()
+            return m.broker_status(d)
+    def test_build(self):
+        import hashlib
+        r=self.simulate()
+        self.assertEqual(r['broker']['source_id'],hashlib.sha256(bytes.fromhex('2'*256)).hexdigest()[:20])
+        self.assertEqual(r['broker']['files']['/app/broker.py'],'2'*64)
+        self.assertEqual(r['standby_receipt'],'recorded')
+        self.assertIsNone(r['standby'])
+    def test_extension(self):
+        r=self.simulate('extension')
+        self.assertEqual(len(r['standby']['files']),3)
+        self.assertNotEqual(r['standby']['source_id'],r['broker']['source_id'])
+    def test_unavailable(self):
+        for case in ('duplicate','restart','bad'):
+            r=self.simulate(case)
+            self.assertIsNone(r['broker'])
+            self.assertNotIn('private error',json.dumps(r))
+
 class Evidence(unittest.TestCase):
     def test_map_activation_receipt(self):
         with tempfile.TemporaryDirectory() as folder:

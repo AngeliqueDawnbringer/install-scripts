@@ -629,3 +629,18 @@ listed holds and expected schema structure. It does not confirm recent
 collection, backup quality, release eligibility or readiness to cut over.
 Check the separately reported temporary window and follow API ADR-005
 before switching the observer. Never extend the deadline to clear a hold.
+
+## Broker build reporting
+
+On the API host, use a verified checkout and run `sudo python3 -I monitor.py --broker-status`.
+Add `--watch` for JSON lines every 15 seconds. The normal full monitor also prints this report.
+The command reads Docker state locally. It installs nothing and sends nothing externally.
+
+Compare `broker.source_id` with `source_id` at https://api.dawnbringer.net/v1/basic/amp/status.
+The monitor hashes the same four files in the broker container independently.
+Each container report gives its immutable image ID, start time, individual file hashes
+and combined source ID. The separate standby ID covers standby.py, dawn_orders.py and
+release.json in that order. A null result means no stable measurement. A receipt records
+an earlier deployment step and cannot establish current health, routing or worker activity.
+The recorded revision may advance without a change to the running image.
+Single checks exit 2 if the core broker cannot be measured.

@@ -583,6 +583,48 @@ def website_source():
 
 API_FILES=('basic.py','broker.py','observe.py','pgstore.py')
 
+def container_build(filters,paths):
+    import hashlib
+    query=['docker','ps','--no-trunc','-q']
+    for value in filters:query.extend(['--filter',value])
+    cid=command(*query)
+    if not re.fullmatch('[a-f0-9]{64}',cid):return None
+    inspect=['docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',cid]
+    before=command(*inspect)
+    if not re.fullmatch('sha256:[a-f0-9]{64} true [0-9T:Z.+-]+',before):return None
+    rows=command('docker','exec',cid,'sha256sum',*paths).splitlines()
+    if len(rows)!=len(paths) or command(*query)!=cid or command(*inspect)!=before:return None
+    hashes=[]
+    for path,row in zip(paths,rows):
+        if not re.fullmatch('[a-f0-9]{64}  '+re.escape(path),row):return None
+        hashes.append(row[:64])
+    image,_,started=before.split()
+    return dict(image=image,started=started,source_id=hashlib.sha256(bytes.fromhex(''.join(hashes))).hexdigest()[:20],
+                files=dict(zip(paths,hashes)))
+
+def broker_status(dev=Path('/opt/dawn-dev')):
+    rev=read(dev/'api-active')
+    valid=bool(re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?',rev))
+    core=container_build(['label=com.docker.compose.project=dawn-api','label=com.docker.compose.service=broker'],
+                         ['/app/'+p for p in API_FILES])
+    extra=container_build(['name=^/dawn-drone-standby$'],
+                          ['/dawn-extension/'+p for p in ('standby.py','dawn_orders.py','release.json')])
+    receipt='unconfirmed'
+    if (dev/'drone-standby-v1.attempt').exists():receipt='running_or_held'
+    elif (dev/'drone-standby-v1.done').is_file():receipt='recorded'
+    if read(dev/'api-active')!=rev:valid=False
+    return dict(observed_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+                recorded_revision=rev if valid else None,broker=core,standby=extra,standby_receipt=receipt)
+
+def broker_watch(watch):
+    try:
+        while True:
+            data=broker_status()
+            print(json.dumps(data,sort_keys=True),flush=True)
+            if not watch:return 0 if data['broker'] else 2
+            time.sleep(15)
+    except KeyboardInterrupt:return 0
+
 def api_runtime(expected):
     """Match the updater's four files in all three managed services."""
     if len(expected)!=len(API_FILES):return 'UNKNOWN reference files'
@@ -850,6 +892,7 @@ def report(full=True):
         print('Observation history', 'running or held' if Path('/opt/dawn-dev/history-v1.attempt').exists()
               else 'activation verified' if Path('/opt/dawn-dev/history-v1.done').exists() else 'no receipt')
         if full:
+            print('Broker build',json.dumps(broker_status(),sort_keys=True))
             print('Public API source',api_source())
             map_evidence()
             if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')
@@ -867,6 +910,8 @@ if __name__=='__main__':
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root' if os.geteuid()==0 else '/nonexistent',
                       LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
+    if sys.argv[1:] in (['--broker-status'],['--broker-status','--watch']):
+        sys.exit(broker_watch(len(sys.argv)==3))
     if sys.argv[1:]==['--history-status']:
         sys.exit(0 if history_report() else 2)
     if len(sys.argv)==3 and sys.argv[1]=='--updaters' and sys.argv[2] in ('server','worker'):
