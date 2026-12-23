@@ -1208,7 +1208,7 @@ class MigrationAgent(unittest.TestCase):
             if 'diff' in args:return self.changes
             raise AssertionError(args)
         def output(args):
-            return self.request if args[-1].endswith('agent-request.txt') else self.blob
+            return self.request if args[-1].endswith(('agent-request.txt','drone-request.txt')) else self.blob
         self.calls=[]
         def execute(*args):
             if args[0]=='/bin/bash':
@@ -1224,6 +1224,43 @@ class MigrationAgent(unittest.TestCase):
         g['migration_tick']()
         self.assertFalse(self.calls)
         g['enable_migrations']()
+
+    def test_standby_catalog_isolation(self):
+        name='drone-standby-v1'
+        request=g['DRONE_REQUEST']
+        g['MIGRATIONS'][name]=g['MIGRATIONS']['history-v1']
+        g['enable_migrations']()
+        self.request=(name+'\n').encode()
+        with self.assertRaisesRegex(RuntimeError,'outside'):g['migration_tick']()
+        g['migration_tick'](request)
+        opt=self.d/'release-window'
+        opt.write_text('1798250201')
+        g['migration_tick'](request)
+        opt.write_text('1798250200')
+        for hold in ('history-v1.attempt','worker','api-failed','api.pending'):
+            (self.d/hold).touch()
+            g['migration_tick'](request)
+            (self.d/hold).unlink()
+        self.assertFalse(self.calls)
+        g['migration_tick'](request)
+        g['migration_tick'](request)
+        self.assertEqual(len(self.calls),1)
+        self.assertTrue((self.d/(name+'.done')).is_file())
+        self.assertFalse((self.d/'history-v1.done').exists())
+
+    def test_standby_requires_recent_receipts(self):
+        check=g['standby_online']
+        (self.d/'active').write_text('b'*64)
+        root=self.d/'orders'/('B'*64)
+        root.mkdir(parents=True)
+        for k in ('last-node','last-site','last-unlock','last-bundle','receipt'):
+            self.assertFalse(check(self.d))
+            (root/k).write_text(json.dumps(dict(status='ok')))
+            os.utime(root/k,(1798250000,1798250000))
+        self.assertTrue(check(self.d))
+        with patch('time.time',return_value=1798250046):self.assertFalse(check(self.d))
+        (root/'hold').touch()
+        self.assertFalse(check(self.d))
 
     def test_receipt_prevents_replay(self):
         g['migration_tick']()

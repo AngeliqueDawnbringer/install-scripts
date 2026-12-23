@@ -451,6 +451,7 @@ def api_poll():
     policy_tick()
     draft_tick()
     migration_tick()
+    migration_tick(DRONE_REQUEST)
     check_window_update()
 
 def next_slot(names):
@@ -639,6 +640,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        'df221c564e9e05ad62c500bcb08b7abc5e095477de597fbd613be7af7263c476',
         '98af7c70dfb3b43afcae3255a730c7fc0425fd2862d4aa232e677f1e9889c94a',
         'ff91464b26aa58ae629d8d629e4d561b39fc29354b60f346a29ad320bbbaef02',
         '3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',
@@ -792,7 +794,13 @@ def policy_tick():
 
 # Only literal release IDs cross from the active staging tree. All executable
 # identities and arguments are fixed in the locally installed catalog.
+DRONE_REQUEST='migrations/drone-request.txt'
 MIGRATIONS={
+    'drone-standby-v1': (
+        'faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431',
+        'migrations/drone-standby-v1.sh',
+        'c19b63bb2fcac6e712f788d6ef256f159261a2af0938e8baf866857cd721ad96',
+    ),
     'history-v1': (
         '876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a',
         'migrations/history.sh',
@@ -944,7 +952,13 @@ def enable_migrations(expected=None):
         write(DEV/'migration-approval.json',approval)
     print('Migration catalog enabled for the existing API timer. Deadline unchanged.')
 
-def migration_tick():
+def migration_tick(request=MIGRATION_REQUEST):
+    drone=request==DRONE_REQUEST
+    require(drone or request==MIGRATION_REQUEST,'Unknown catalog request')
+    if drone:
+        opt=DEV/'release-window'
+        if (DEV/'worker').exists() or (DEV/'history-v1.attempt').exists():return
+        if not active() or not opt.is_file() or opt.read_text()!=window_deadline():return
     approval_file=DEV/'migration-approval.json'
     if not active() or not approval_file.is_file():return
     with (DEV/'agent.lock').open('a') as lock:
@@ -956,12 +970,12 @@ def migration_tick():
         rev=(DEV/'api-active').read_text().strip()
         require(re.fullmatch('[a-f0-9]{64}',rev),'Unexpected API revision')
         git=['git','--no-replace-objects','-C',API/'current']
-        if not read(*git,'ls-tree',rev,'--',MIGRATION_REQUEST):return
-        obj=rev+':'+MIGRATION_REQUEST
+        if not read(*git,'ls-tree',rev,'--',request):return
+        obj=rev+':'+request
         require(0<int(read(*git,'cat-file','-s',obj))<=64,'Invalid migration request size')
         data=sp.check_output([*git,'cat-file','blob',obj])
         name=next((k for k in MIGRATIONS if data==(k+'\n').encode()),None)
-        require(name is not None,'Migration outside installed catalog')
+        require(name==('drone-standby-v1' if drone else 'history-v1'),'Migration outside installed catalog')
         base,helper,digest=MIGRATIONS[name]
         done=DEV/(name+'.done')
         attempt=DEV/(name+'.attempt')
@@ -985,17 +999,20 @@ def migration_tick():
         deadline=json.loads(approval)['until']
         require(active() and migration_approval()==approval and approval_file.read_text()==approval
                 and (DEV/'api-active').read_text().strip()==rev,'Deployment changed')
+        if drone:
+            require(opt.read_text()==deadline and not (DEV/'history-v1.attempt').exists(),
+                    'Broker activation held')
         receipt=dict(release=name,revision=rev,sha256=digest,until=deadline,started=int(time.time()))
         with tempfile.TemporaryDirectory(dir=DEV) as tmp:
             path=Path(tmp)/'verified.sh'
             write(path,blob)
             write(attempt,json.dumps(receipt,sort_keys=True))
-            print('Starting migration rehearsal',name,rev,flush=True)
+            print('Starting catalog activation',name,rev,flush=True)
             run('/bin/bash',str(path),'enable',deadline,rev)
             receipt['verified']=int(time.time())
             write(attempt,json.dumps(receipt,sort_keys=True))
             os.replace(attempt,done)
-            print('Migration verified',name,rev,flush=True)
+            print('Catalog activation verified',name,rev,flush=True)
 
 def draft_bytes(git,rev,name,limit):
     obj=rev+':review/'+name
@@ -1035,6 +1052,20 @@ def draft_tick():
             print('Private review queued',rev)
     write(marker,rev)
 
+def standby_online(base):
+    try:
+        fp=(base/'active').read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}',fp):return False
+        root=base/'orders'/fp.upper()
+        if (root/'hold').exists() or (root/'retired').exists():return False
+        if not all((root/k).is_file() for k in ('last-unlock','last-bundle')):return False
+        now=time.time()
+        if not all(0<=now-(root/k).stat().st_mtime<45 for k in ('last-node','last-site','receipt')):return False
+        data=json.loads((root/'receipt').read_bytes())
+        return isinstance(data,dict) and data.get('status')=='ok'
+    except (OSError,ValueError):
+        return False
+
 def agent_status():
     for name in ('api-active','api-failed','until'):
         path=DEV/name
@@ -1050,6 +1081,8 @@ def agent_status():
     for name in MIGRATIONS:
         print(name,'held or running' if (DEV/(name+'.attempt')).exists() else
               'activation verified' if (DEV/(name+'.done')).exists() else 'no receipt')
+    if (DEV/'drone-standby-v1.done').is_file():
+        print('Drone standby','online' if standby_online(Path('/var/lib/dawn-api/drone-standby')) else 'unconfirmed')
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
     saved=DEV/'service-map-active'
     print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')
