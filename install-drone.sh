@@ -98,7 +98,43 @@ print(json.dumps(plan(),separators=(',',':')))
 PLAN
 )
 size=$(/usr/bin/python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["size"])' "$plan")
-[[ $(awk '/^MemTotal:/{print $2}' /proc/meminfo) -ge 750000 ]] || fail 'Insufficient RAM.'
+# The guest sees online RAM and a bound VMBus driver, not the host ceiling.
+dawn_memory_probe(){
+    local root=${1:-/sys/bus/vmbus/devices} info=${2:-/proc/meminfo} driver path
+    dawn_hv=0
+    for driver in "$root"/*/driver; do
+        [[ -L $driver ]] || continue
+        path=$(readlink -f "$driver") || continue
+        if [[ ${path##*/} == hv_balloon && -d $path ]]; then dawn_hv=1; break; fi
+    done
+    read -r dawn_total dawn_available < <(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{printf "%d %d\n",t,a}' "$info")
+    (( dawn_total > 0 && dawn_available >= 0 && dawn_available <= dawn_total )) || return 1
+}
+dawn_memory_check(){
+    dawn_memory_probe "$@" || { echo 'Cannot read guest RAM.' >&2; return 1; }
+    printf 'Guest RAM %d MiB online, %d MiB available. ' "$((dawn_total/1024))" "$((dawn_available/1024))"
+    if (( dawn_hv )); then
+        echo 'Hyper-V Dynamic Memory driver bound. Host maximum unknown.'
+        (( dawn_total >= 393216 )) || { echo 'Need 384 MiB online for staged provisioning.' >&2; return 1; }
+    else
+        echo 'No bound Hyper-V Dynamic Memory driver detected.'
+        (( dawn_total >= 750000 )) || { echo 'Need 750000 KiB online without Hyper-V Dynamic Memory support.' >&2; return 1; }
+    fi
+}
+dawn_wait_memory(){
+    local stage=$1 min=$2 i
+    for ((i=0;i<120;i++)); do
+        dawn_memory_probe || return 1
+        if (( dawn_available >= min*1024 )); then return 0; fi
+        if (( i%6==0 )); then
+            echo "Waiting for $min MiB available before $stage. Currently $((dawn_available/1024)) MiB." >&2
+        fi
+        sleep 10
+    done
+    echo "Timed out before $stage. Check Hyper-V assigned RAM and host capacity." >&2
+    return 1
+}
+dawn_memory_check
 for path in /etc/dawn-{worker,worker-enrollment,fleet} /opt/dawn-{api,broker,fleet,bootstrap} /var/lib/{docker,containerd,dawn-vault} /srv/dawn-vault /srv/dawn-storage /dawn-storage /etc/docker /etc/containerd /etc/systemd/system/dawn-*.service /dev/mapper/dawn-data; do
     [[ ! -e $path && ! -L $path ]] || fail "Refusing existing state at $path."
 done
@@ -112,6 +148,7 @@ if [[ ${1:-} != --unattended ]]; then
     read -rp 'Approve this storage plan, enrol and provision after broker approval? Type YES > ' ok
     [[ $ok == YES ]] || exit 2
 fi
+dawn_wait_memory dependencies 160
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o APT::Update::Error-Mode=any update
 apt-get install -y --no-install-recommends ca-certificates openssl python3 python3-cryptography
@@ -125,7 +162,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization as ser
 from cryptography.hazmat.primitives.asymmetric import ec
-PIN='8c767f5bc32934cc4877c9acbfd0debeebdcd9e98140c115e7cfd755a2516b55'
+PIN='e3c30ff99b95ad8778824eb621b411da9d59f9348b4b058b550a4231a6e22227'
 def post(host,path,body,ctx=None):
     con=http.client.HTTPSConnection(host,timeout=20,context=ctx)
     try:
