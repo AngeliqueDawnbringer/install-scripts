@@ -659,3 +659,53 @@ class InstalledUpdaters(unittest.TestCase):
         self.patch.unlink()
         self.assertIn('patch.py UNKNOWN',self.report('server')[1])
         with self.assertRaises(ValueError):self.report('other')
+
+class HistoryStatus(unittest.TestCase):
+    def test_schema_states_and_redaction(self):
+        cid='a'*64
+        for row,expected in [
+            ('17|t|t|t|t|t|t|t|t|f','MATCH'),
+            ('17|t|t|t|t|f|f|f|f|f','HOLD history active'),
+            ('17|t|f|f|t|t|t|t|t|f','HOLD history missing'),
+            ('17|t|t|t|t|t|t|f|t|f','HOLD inconsistent'),
+            ('17|t|t|t|f|t|t|t|f|f','HOLD legacy'),
+            ('17|t|t|t|t|t|t|t|t|t','REVIEW'),
+            ('19|t|t|t|t|t|t|t|t|f','UNKNOWN'),
+            ('private.domain.example','UNKNOWN')]:
+            with self.subTest(row=row),patch.object(m,'command',side_effect=[cid,row,cid]) as run:
+                result=m.history_schema()
+                self.assertTrue(result.startswith(expected),result)
+                self.assertNotIn('private.domain',result)
+                self.assertTrue(run.call_args_list[1].args[-1].startswith('BEGIN READ ONLY;'))
+        with patch.object(m,'command',side_effect=[cid,'17|t|t|t|t|t|t|t|t|f','b'*64]):
+            self.assertIn('changed',m.history_schema())
+
+    def test_receipt_holds_and_ancestry(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(m,'updater_digest',return_value=m.DEV_SHA), \
+             patch.object(m,'api_source',return_value=m.HISTORY_SOURCE+' matches recorded API code '+'a'*12+' | public, broker and observer files match'), \
+             patch.object(m,'history_schema',return_value='MATCH'),patch.object(m.sp,'run') as git, \
+             contextlib.redirect_stdout(io.StringIO()) as out,patch.object(m.time,'time',return_value=1798250000):
+            root=Path(tmp)
+            base=root/'dawn-dev'
+            base.mkdir()
+            (base/'until').write_text(str(m.SPRINT_END))
+            (base/'api-active').write_text('a'*64)
+            receipt=dict(release='history-v1',revision='b'*64,sha256=m.HISTORY_HELPER,
+                         started=1798240000,verified=1798240300,until=str(m.SPRINT_END))
+            p=base/'history-v1.done'
+            for bad in (None,dict(receipt,verified=True),dict(receipt,started=1798250100),
+                        dict(receipt,sha256='private'),dict(receipt,until='1999999999'),
+                        dict(receipt,revision='private')):
+                p.write_text(json.dumps(bad))
+                self.assertFalse(m.history_report(root))
+            git.assert_not_called()
+            p.write_text(json.dumps(receipt))
+            self.assertTrue(m.history_report(root))
+            self.assertEqual(git.call_count,2)
+            for name in ('history-v1.attempt','api-failed','policy-v1.attempt','mx.request'):
+                (base/name).touch()
+                self.assertFalse(m.history_report(root))
+                (base/name).unlink()
+            git.side_effect=m.sp.CalledProcessError(1,'private')
+            self.assertFalse(m.history_report(root))
+            self.assertNotIn('private',out.getvalue())

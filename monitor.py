@@ -676,6 +676,104 @@ MARKERS={'site':'/opt/dawn-web/staging-active','api':'/opt/dawn-dev/api-active',
 
 REVISION_FORMAT={'site':r'[a-f0-9]{40}','api':r'[a-f0-9]{64}','worker':r'[a-f0-9]{40}(?:[a-f0-9]{24})?'}
 
+# A receipt proves a past event. Check the live runtime and schema independently.
+HISTORY_PIN='876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a'
+HISTORY_HELPER='685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53'
+HISTORY_SOURCE='8e6aeef16643da2b738e'
+HISTORY_SQL="""BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s';
+SET LOCAL lock_timeout='1s';
+SET LOCAL search_path=pg_catalog;
+SELECT current_setting('server_version_num')::int/10000,
+ to_regclass('api.observation_runs') IS NOT NULL,
+ to_regprocedure('api.publish_tracked(text,jsonb,jsonb)') IS NOT NULL,
+ (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled='O'
+ AND ((tgrelid=to_regclass('api.jobs') AND tgname='history_job')
+      OR (tgrelid=to_regclass('api.reports') AND tgname='history_report'
+          AND tgfoid=to_regprocedure('api.track_report()'))))=2,
+ NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('api.reports')
+             AND tgname='confirmation_sets'),
+ to_regclass('api.confirmation_days') IS NOT NULL,
+ to_regprocedure('api.published_days(text)') IS NOT NULL,
+ EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('api.observation_runs')
+        AND tgname='confirmation_day' AND tgenabled='O'),
+ EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('api.track_report()')
+         AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='e0afe04dfd6394c3a4583661de9f413737a2ac34c5501ee68b8ae4e4e0b82f87'),
+ to_regprocedure('api.queue_observations(text)') IS NOT NULL;
+COMMIT;"""
+
+def history_schema():
+    def container():
+        return command('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api-db',
+                       '--filter','label=com.docker.compose.service=db-api')
+    cid=container()
+    if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN database container'
+    result=command('docker','exec',cid,'sh','-ec',
+        'export PGPASSWORD=$(cat /pg-admin); exec psql -XAtqw -v ON_ERROR_STOP=1 -U postgres -d dawnbringer_api -c "$1"',
+        'history-check',HISTORY_SQL)
+    if container()!=cid:return 'UNKNOWN database changed'
+    if not re.fullmatch(r'17(?:\|[tf]){9}',result):return 'UNKNOWN PostgreSQL 17 schema'
+    _,runs,publish,triggers,clean,days,projection,stamp,sets,queue=result.split('|')
+    if clean!='t':return 'HOLD legacy DNS capture trigger'
+    if queue=='t':return 'REVIEW queue already installed'
+    if (runs,publish,triggers)!=('t','t','t'):return 'HOLD history missing, incomplete or stopped'
+    if days==projection==stamp==sets=='f':return 'HOLD history active, daily migration missing'
+    if days==projection==stamp==sets=='t':return 'MATCH history and daily capture structure'
+    return 'HOLD inconsistent daily migration'
+
+def history_receipt(base,rev,now):
+    path=base/'history-v1.done'
+    try:
+        if updater_digest(path,0o600) is None:return 'UNKNOWN missing or unsafe receipt'
+        data=json.loads(path.read_text())
+        if not isinstance(data,dict):return 'UNKNOWN receipt format'
+        if data.get('release')!='history-v1' or data.get('sha256')!=HISTORY_HELPER:
+            return 'REVIEW different history release or helper'
+        approved=data['revision']
+        deadline=data['until']
+        if not (isinstance(approved,str) and re.fullmatch('[a-f0-9]{64}',approved)
+                and isinstance(deadline,str) and re.fullmatch('[0-9]{10}',deadline)
+                and deadline==read(base/'until') and int(deadline)<=SPRINT_END
+                and type(data['started']) is int and type(data['verified']) is int
+                and 0<data['started']<=data['verified']<=now and data['started']<int(deadline)):
+            return 'REVIEW receipt timing or revision'
+        for first,last in ((HISTORY_PIN,approved),(approved,rev)):
+            sp.run(['git','--no-replace-objects','-C','/opt/dawn-api/current','merge-base',
+                    '--is-ancestor',first,last],check=True,capture_output=True,timeout=5)
+        return 'MATCH verified activation'
+    except (OSError,ValueError,TypeError,KeyError,RecursionError,sp.SubprocessError):
+        return 'UNKNOWN receipt or ancestry'
+
+def history_report(root=Path('/opt')):
+    base=root/'dawn-dev'
+    def snapshot():
+        return (read(base/'api-active'),updater_digest(base/'dev.py',0o700),
+                read(base/'until'),updater_digest(base/'history-v1.done',0o600))
+    def holds():
+        return any(os.path.lexists(root/name) for name in
+                   ('dawn-dev/history-v1.attempt','dawn-dev/api-failed','dawn-patch/api.pending',
+                    'dawn-dev/mx.request','dawn-dev/policy-v1.attempt'))
+    before=snapshot()
+    rev,digest,end,_=before
+    held=holds()
+    valid=bool(re.fullmatch('[0-9a-f]{64}',rev))
+    now=int(time.time())
+    source=api_source() if valid else ''
+    expected=HISTORY_SOURCE+' matches recorded API code '+rev[:12]+' | public, broker and observer files match'
+    facts={
+        'Server agent':'MATCH' if digest==DEV_SHA else 'UNKNOWN or different agent',
+        'API runtime':'MATCH' if source==expected else 'UNKNOWN or different runtime',
+        'History receipt':history_receipt(base,rev,now) if valid else 'UNKNOWN active revision',
+        'Database':history_schema(),
+        'Deployment holds':'HOLD present' if held or holds() else 'MATCH none detected',
+        'Stable snapshot':'MATCH' if before==snapshot() else 'UNKNOWN changed during check',
+    }
+    for key,value in facts.items():print(key,'|',value)
+    print('Temporary window |','active' if re.fullmatch('[0-9]{10}',end) and now<int(end)<=SPRINT_END else 'closed or unknown')
+    print('Read-only evidence. Verify fresh backups, worker readiness and scheduler coordination separately.')
+    return all(v.startswith('MATCH') for v in facts.values())
+
+
 def options(args):
     watch=False
     expected={}
@@ -769,6 +867,8 @@ if __name__=='__main__':
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root' if os.geteuid()==0 else '/nonexistent',
                       LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
+    if sys.argv[1:]==['--history-status']:
+        sys.exit(0 if history_report() else 2)
     if len(sys.argv)==3 and sys.argv[1]=='--updaters' and sys.argv[2] in ('server','worker'):
         sys.exit(0 if updater_report(sys.argv[2]) else 2)
     watch,expected=options(sys.argv[1:])
