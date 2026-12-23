@@ -512,8 +512,12 @@ The Debian API poll can consume one approved release ID from
 `migrations/agent-request.txt` at the active API revision. The first release
 is `history-v1` followed by a single LF. The request is in API staging commit
 `baab4cc4484b267bfa3a148611df802134b4958cccd5a3d6660035df0388958b`.
-The catalogue pins API staging `dae69d46ecf676cecc55d78966b3d81431debd168504862549939e9c4226f151`.
-The history helper is unchanged from `db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02`.
+The catalogue pins API staging `876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a`.
+The helper expects API source ID `8e6aeef16643da2b738e` and uses the same pinned
+SQL. A verified previous receipt still prevents replay. A prior
+`history-v1.attempt` remains a hold, including a failure of the previous
+source check. Inspect the journal, database and backup state before recovery.
+The automatic upgrade requires the exact agent from installer PR 35.
 The agent verifies its digest and rejects subsequent changes to protected paths.
 Both manual approval and automatic execution must fall before the earlier of
 the host deadline and 26 December 2026 at 01:56:57 UTC.
