@@ -542,3 +542,24 @@ health. A remaining `history-v1.attempt` indicates an in-progress or held
 operation. Inspect the database state, private backup and journal before
 deciding whether recovery is necessary. A new request cannot reset a hold.
 Retain the private dump under the existing backup policy.
+
+## December server agent releases
+
+The explicit --arm-window bootstrap enables the existing API timer to check
+installer releases. It keeps the original server deadline and refuses a
+deadline later than 2026-12-26 01:56:57 UTC. No timer is created.
+Stopping development removes the local opt-in and migration approval.
+An in-flight migration may finish its health checks or disable capture.
+Live collection and retention do not depend on the installer timer.
+
+For a successor, add the current site.py SHA-256 to refresh_predecessors.
+Update site.py, the monitor digest, tests and SHA256SUMS. Set agent-release.json
+to exactly three keys. Use the installed SHA-256 for "from", the new site.py
+SHA-256 for "to", and the integer 1798250217 for "until". Preserve the guard.
+Release through the installer owner's main push. The API timer checks the
+GitHub workflow identity, original workflow bytes, repository, branch, actor,
+run sequence, successful result, release pair and checksums before activation.
+The installer repository and owner account are trusted for root code during
+this opt-in window. Protect both. API staging cannot publish agent releases.
+Do not skip an intermediate release until its activation has been confirmed.
+Only an unchanged window can renew catalog approval. Holds remain in effect.
