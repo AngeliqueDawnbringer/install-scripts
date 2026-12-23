@@ -639,6 +639,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        'ff91464b26aa58ae629d8d629e4d561b39fc29354b60f346a29ad320bbbaef02',
         '3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',
         '009ce2fb944e2c38a0568a638cb80d0a69512f2efdcc1ebb8d0a07a48a500282',
         'aaf7a0a97af9e83ec5df43dfb20d525c1e97a4ffcfcf55a7aaee82c63dda427b',
@@ -792,7 +793,7 @@ def policy_tick():
 # identities and arguments are fixed in the locally installed catalog.
 MIGRATIONS={
     'history-v1': (
-        'db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02',
+        'dae69d46ecf676cecc55d78966b3d81431debd168504862549939e9c4226f151',
         'migrations/history.sh',
         '625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da',
     ),
@@ -925,8 +926,7 @@ def check_window_update():
         print('Agent update held:',type(error).__name__,file=sys.stderr,flush=True)
 
 def migration_approval():
-    deadline=(DEV/'until').read_text().strip()
-    require(re.fullmatch('[0-9]{10}',deadline),'Invalid deadline')
+    deadline=window_deadline()
     return json.dumps(dict(until=deadline,catalog=MIGRATIONS),sort_keys=True)
 
 def enable_migrations(expected=None):
