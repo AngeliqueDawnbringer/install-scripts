@@ -129,3 +129,32 @@ def comparison(envelope, *, source, private_cover):
             '<th scope="col">Proposed</th></tr></thead><tbody>' + ''.join(rows) +
             '</tbody></table><p>Reason — ' + escape(body['rationale']) +
             '</p><p>Source — ' + escape(body['provenance']) + '</p>')
+
+
+def decision(request, *, session, reviewer_identity, pending, current, private_cover, now):
+    """Build a decision for a locked pending row. No persistence or publication.
+
+    The caller owns the protected session and transaction. reviewer_identity
+    must reject all non-human principals and return an opaque reviewer ID.
+    Store the returned metadata exactly once with the state transition.
+    """
+    from datetime import datetime, timezone
+    reviewer = reviewer_identity(session)
+    if type(reviewer) is not str or not re.fullmatch('[a-z0-9_-]{1,64}',reviewer):
+        raise PermissionError('reviewer required')
+    if type(request) is not dict or set(request) != {'draft','version','digest','action'}:
+        raise ValueError('invalid review request')
+    if type(now) is not datetime or now.tzinfo != timezone.utc:
+        raise ValueError('UTC clock required')
+    draft = _hex(request['draft'],32)
+    version = _number(request['version'])
+    if (pending['state'] != 'pending_review' or pending['draft'] != draft
+            or _number(pending['version']) != version or request['action'] not in ('approve','reject')):
+        raise ValueError('review unavailable')
+    checked = validate(pending['envelope'],current=current,private_cover=private_cover)
+    if not hmac.compare_digest(_hex(request['digest'],64),checked['digest']):
+        raise ValueError('reviewed revision changed')
+    body = checked['body']
+    return dict(draft=draft,version=version,digest=checked['digest'],reviewer=reviewer,
+                decided_at=now.isoformat(),state='approved' if request['action']=='approve' else 'rejected',
+                article_id=body['article_id'],edition=body['edition'],media_revision=body['media_revision'])

@@ -204,4 +204,37 @@ class DraftTests(unittest.TestCase):
             comparison(prepare(**dict(self.args,fields={'title':'Unchanged'})),
                        source=row,private_cover=lambda *_:None)
 
+    def test_decision_is_metadata_only(self):
+        from datetime import datetime, timezone
+        from proposal import decision
+        envelope=prepare(**self.args)
+        pending=dict(draft='f'*32,version=4,state='pending_review',envelope=envelope)
+        request=dict(draft='f'*32,version=4,digest=envelope['digest'],action='approve')
+        args=dict(session=object(),reviewer_identity=lambda session:'human_1',pending=pending,
+                  current=lambda _:self.source,private_cover=lambda *_:self.asset,
+                  now=datetime(2026,12,23,tzinfo=timezone.utc))
+        for action,state in [('approve','approved'),('reject','rejected')]:
+            detail=decision(dict(request,action=action),**args)
+            self.assertEqual(detail['state'],state)
+            self.assertEqual(detail['reviewer'],'human_1')
+            self.assertEqual((detail['edition'],detail['media_revision']),(2,3))
+            self.assertNotIn('fields',detail)
+            self.assertNotIn('rationale',detail)
+            self.assertNotIn(self.cover['asset'],str(detail))
+        self.assertEqual(pending['state'],'pending_review')
+        for change in (dict(version=3),dict(draft='0'*32),dict(digest='0'*64),
+                       dict(action='publish'),dict(reviewer='forged'),dict(version=True)):
+            with self.assertRaises(ValueError):
+                decision(dict(request,**change),**args)
+        for state in ('rejected','approved','stale','published','prepared','failed'):
+            with self.assertRaises(ValueError):
+                decision(request,**dict(args,pending=dict(pending,state=state)))
+        with self.assertRaises(PermissionError):
+            decision(request,**dict(args,reviewer_identity=lambda session:None))
+        with self.assertRaises(ValueError):
+            decision(request,**dict(args,private_cover=lambda *_:None))
+        self.source=(2,4)
+        with self.assertRaises(ValueError):
+            decision(request,**args)
+
 if __name__=='__main__':unittest.main()
