@@ -420,3 +420,55 @@ class FpmRuntime(unittest.TestCase):
                 self.assertIn('/usr/local/etc/dawn-fpm.conf',image)
                 self.assertIn('apache2',p.overlay(k))
                 self.assertIn('/srv/start.sh' if k=='publisher' else 'HEALTHCHECK',image)
+
+class RuntimeReadiness(unittest.TestCase):
+    """Exercise the real health function with only its process boundary mocked."""
+    def test_api_needs_public_and_broker(self):
+        for health,fleet,exchange,reason in (
+            ('ok', {'online':1,'available':0},'403',None),
+            ('down', {'online':1},'403','API unavailable'),
+            ('ok', {},'403','Fleet unavailable'),
+            ('ok', {'online':1},'200','Broker authorization failed')):
+            calls=[]
+            def run(*args):
+                self.assertIn('--unix-socket',args)
+                socket=args[args.index('--unix-socket')+1]
+                target=args[-1]
+                calls.append(target)
+                if target=='http://localhost/exchange':
+                    self.assertEqual(socket.parent.name,'broker')
+                    self.assertEqual(args[args.index('-d')+1],'{}')
+                    return exchange
+                self.assertEqual(socket.parent.name,'public')
+                self.assertIn('-f',args)
+                return {'http://localhost/health':json.dumps({'status':health}),
+                        'http://localhost/v1/basic/amp/status':json.dumps({'items':[fleet]})}[target]
+            with self.subTest(reason=reason),patch.object(p,'cmd',side_effect=run):
+                if reason:
+                    with self.assertRaisesRegex(RuntimeError,reason):p.health('api',None)
+                else:
+                    p.health('api',None)
+                    self.assertEqual(len(calls),3)
+
+    def test_web_needs_archive_and_private_publisher(self):
+        for cards,status,reason in (([{'postId':1}],'401',None),([],'401','Empty article feed'),
+                                    ([{'postId':1}],'200','Publisher authorization failed')):
+            def run(*args):
+                self.assertEqual(args[args.index('--noproxy')+1],'*')
+                return {'http://127.0.0.1:18081/':'DNS record inspector',
+                        'http://127.0.0.1:18081/api/articles/latest':json.dumps({'items':[{'cards':cards}]}),
+                        'http://127.0.0.1:18081/blog/?page=1':'Article archive'}[args[-1]]
+            with self.subTest(reason=reason),patch.object(p,'cmd',side_effect=run),patch.object(p,'dc',return_value=status) as dc:
+                if reason:
+                    with self.assertRaisesRegex(RuntimeError,reason):p.health('web',None)
+                else:
+                    p.health('web',None)
+                    self.assertEqual(dc.call_args.args[2:5],('exec','-T','publisher'))
+                    self.assertEqual(dc.call_args.args[-1],'http://127.0.0.1:8080/v1/settings')
+
+    def test_worker_stale_heartbeat_stops_rehearsal(self):
+        with patch.object(p,'dc',side_effect=RuntimeError('stale')) as dc,patch.object(p,'cmd') as host:
+            with self.assertRaisesRegex(RuntimeError,'stale'):p.health('worker',None)
+            self.assertEqual(dc.call_args.args[2:5],('exec','-T','mail'))
+            self.assertIn('/tmp/heartbeat',dc.call_args.args[-1])
+            host.assert_not_called()
