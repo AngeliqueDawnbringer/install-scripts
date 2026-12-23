@@ -629,3 +629,26 @@ listed holds and expected schema structure. It does not confirm recent
 collection, backup quality, release eligibility or readiness to cut over.
 Check the separately reported temporary window and follow API ADR-005
 before switching the observer. Never extend the deadline to clear a hold.
+
+### Coordinated queue release hold
+
+Before releasing this installer, verify the previous server agent from PR 36,
+the active API revision and its history evidence on the host. Use the
+read-only monitor from installer PR 37. The active revision in
+`/opt/dawn-dev/api-active` must equal
+`4e5f606513db4885911be899156da728f678bae722ef85c0e87eb2111299737b`.
+Confirm the original release window
+is still active. Confirm that opted-in workers have the required predecessor.
+Do not reset timers or remove attempt markers to satisfy a prerequisite.
+
+After this installer is active, confirm its exact digest on the API host
+before merging API PR 41. The staging updater recognises only the reviewed
+queue tree with both pinned ancestors and the recorded API from PR 44.
+It leaves the recorded revision, runtime and Compose configuration unchanged
+while downstream history checks continue against the existing API. Other
+infrastructure differences still stop the poll. If the branch changes,
+review the new revision instead of moving a pin automatically.
+
+This hold does not deploy the queue. Follow API ADR-005 for the coordinated
+database, worker, broker and observer rollout, including the pause of the
+code-only updater. Verify the new baseline before resuming automation.

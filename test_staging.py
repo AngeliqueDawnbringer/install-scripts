@@ -308,6 +308,70 @@ class Stage(unittest.TestCase):
             self.assertEqual((marker['api'],marker['source']),(g['SERVICE_MAP_API_REV'],g['SERVICE_MAP_SOURCE']))
             self.assertEqual(marker['image'],image)
 
+    def test_queue_hold_requires_both_real_git_ancestors(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            src=root/'repo'
+            src.mkdir()
+            def git(*args):
+                return subprocess.check_output(['git','-C',str(src),'-c','user.name=Fixture',
+                    '-c','user.email=fixture@example.invalid',*args],text=True).strip()
+            git('init','--quiet','--object-format=sha256')
+            (src/'source').write_text('history')
+            git('add','source')
+            tree=git('write-tree')
+            prior=git('commit-tree',tree,'-m','history')
+            (src/'source').write_text('queue')
+            git('add','source')
+            tree=git('write-tree')
+            head=git('commit-tree',tree,'-p',prior,'-m','queue')
+            merge=git('commit-tree',tree,'-p',prior,'-p',head,'-m','merge')
+            copy=git('commit-tree',tree,'-p',prior,'-m','same bytes without reviewed commit')
+            (root/'api-active').write_text(prior)
+            with patch.dict(g,DEV=root,PRE_QUEUE_API=prior,QUEUE_HEAD=head,QUEUE_TREE=tree):
+                self.assertTrue(g['queue_waiting'](src,prior,merge))
+                with self.assertRaises(subprocess.CalledProcessError):
+                    g['queue_waiting'](src,prior,copy)
+                self.assertEqual((root/'api-active').read_text(),prior)
+
+    def test_exact_queue_tree_defers_without_marking_it_live(self):
+        for case in ('exact','drift','older','failed','ancestry','race','pending'):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
+                root=Path(d)
+                src=root/'releases/v1'
+                src.mkdir(parents=True)
+                (root/'current').symlink_to(src)
+                (root/'.managed').touch()
+                prior='c'*64 if case=='older' else g['PRE_QUEUE_API']
+                marker=root/'api-active'
+                marker.write_text(prior)
+                if case=='failed':(root/'api-failed').touch()
+                if case=='pending':(root/'api.pending').touch()
+                target='a'*64
+                def run(*args,**kw):
+                    if '--no-replace-objects' in args and g['QUEUE_HEAD'] in args:
+                        if case=='ancestry':raise RuntimeError('Not descended from reviewed queue')
+                        if case=='race':marker.write_text('d'*64)
+                def read(*args):
+                    if args[-1]=='refs/dawn/staging^{commit}':return target
+                    if args[-1]==target+'^{tree}':return 'e'*64 if case=='drift' else g['QUEUE_TREE']
+                    if 'diff' in args:return 'debian/compose.yaml'
+                    raise AssertionError(args)
+                original=Path.read_text
+                def read_path(path,*args,**kw):
+                    return '33' if path.name=='web-gid' else original(path,*args,**kw)
+                calls=Mock(side_effect=run)
+                with patch.dict(g,DEV=root,API=root,PATCH_PATH=root/'patch.py',run=calls,read=read),patch.object(Path,'read_text',read_path):
+                    if case=='exact':g['api_release']()
+                    else:
+                        with self.assertRaises(RuntimeError):g['api_release']()
+                self.assertEqual(marker.read_text(),'d'*64 if case=='race' else prior)
+                self.assertFalse(any(c.args[0]=='docker' for c in calls.call_args_list))
+                if case=='exact':
+                    self.assertEqual([c.args[-2] for c in calls.call_args_list if '--no-replace-objects' in c.args],
+                                     [prior,g['QUEUE_HEAD']])
+
     def test_api(self):
         for scenario in ('success','switch-failure','source-failure'):
             failure=scenario!='success'
