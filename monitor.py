@@ -530,6 +530,41 @@ def map_coverage(raw,now=None):
         return result
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):return 'UNKNOWN report format'
 
+def history_coverage(raw):
+    """Distinguish snapshot fallback from stored observations. Never print field values."""
+    if not raw or len(raw)>131072:return 'UNKNOWN history unavailable'
+    try:
+        items=json.loads(raw)['items']
+        if type(items) is not list or len(items)!=1 or type(items[0]) is not dict:raise ValueError()
+        item=items[0]
+        if item=={'empty':True}:return 'No published history'
+        if (item.get('domain')!='dawnbringer.net' or item.get('allDates') is not True
+                or item.get('missingDate') is not False or type(item['extended']) is not bool
+                or type(item['limited']) is not bool or type(item['changes']) is not int
+                or type(item['days']) is not list or type(item['rows']) is not list):
+            raise ValueError()
+        days=[dt.date.fromisoformat(d['date']) for d in item['days']]
+        if days!=sorted(set(days)) or bool(days)!=bool(item['rows']):raise ValueError()
+        changes=0
+        for row in item['rows']:
+            events=row['events']
+            if type(events) is not list or not events or any(type(e) is not dict for e in events):
+                raise ValueError()
+            changes+=len(events)-1
+        if changes!=item['changes']:raise ValueError()
+        mode='extended samples returned' if item['extended'] else 'snapshot fallback'
+        return (f"{mode} | dates {len(days)} | rows {len(item['rows'])} | changes {changes}"
+                + (' | truncated' if item['limited'] else ''))
+    except (ValueError,TypeError,KeyError,OverflowError,RecursionError):return 'UNKNOWN history format'
+
+
+def local_history():
+    raw=command('curl','-qfsS','--max-time','5','--max-filesize','131072',
+                '--unix-socket','/var/lib/dawn-api/sockets/public/http.sock',
+                'http://localhost'+MAP_REPORT+'?history=1')
+    return history_coverage(raw)
+
+
 def map_evidence():
     # Read the saved, fixed-scope report; no broker jobs, owner writes or new probes.
     # Use the normal cached public URL so we measure the same view as visitors.
@@ -798,6 +833,7 @@ def report(full=True):
         if full:
             print('Public API source',api_source())
             map_evidence()
+            print("Local observation history",local_history())
             if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')
     if full:
         handover(detected,end)

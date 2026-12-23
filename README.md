@@ -209,6 +209,10 @@ For a short screenshot of installed updater versions, use the same verified moni
 
 This mode reads local files only. It prints full SHA-256 fingerprints of the application patcher and either the temporary server poller or the worker updater and its original backup. MATCH means the file matches the reviewed pin. ORIGINAL means the worker still has the earlier updater. DIFFERENT needs review. UNKNOWN includes missing files and unexpected ownership or permissions. The command exits with status 2 unless all selected files match. Keep the report private. This check is separate from the running container, daily patch result, pending recovery and timer checks in the full report.
 
+The Temporary agent line reports the release-window opt-in separately from the executable checksum. A match does not prove a poll succeeded or that migrations ran. Hold any upgrade if the deadline exceeds the original cutoff, the marker differs from the deadline or file ownership cannot be verified. Do not rearm the window for diagnosis.
+
+The full server monitor also reads the saved Dawnbringer history over the local API socket. Compare the receipt with the returned data. Snapshot fallback means the API returned no extended samples. A receipt alone cannot establish that the database contains a full month of observations. Unknown or truncated results require review. The monitor prints counts only.
+
 To compare with tested commits, append the following optional arguments to the verified monitor command in the private directory. Use the complete site SHA (40 lowercase hex digits) and API SHA (64). Workers accept a full 40 or 64 digit SHA for compatibility with both repository formats. Choose the approved worker revision separately if it differs from the API.
 
 - Debian server — `sudo /usr/bin/python3 -I monitor.py --expect-site "$SITE_SHA" --expect-api "$API_SHA"`

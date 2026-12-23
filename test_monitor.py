@@ -59,6 +59,26 @@ class Evidence(unittest.TestCase):
             self.assertIn('--max-filesize',call.args)
             self.assertNotIn('-X',call.args)
 
+    def test_history_evidence(self):
+        item=dict(domain='dawnbringer.net',allDates=True,missingDate=False,extended=False,
+                  limited=False,changes=1,days=[dict(date='2026-12-22')],
+                  rows=[dict(events=[dict(value='private'),dict(value='other')])])
+        def result(**change):
+            return m.history_coverage(json.dumps(dict(items=[dict(item,**change)])))
+        self.assertEqual(result(),'snapshot fallback | dates 1 | rows 1 | changes 1')
+        self.assertIn('extended samples returned',result(extended=True))
+        self.assertIn('truncated',result(limited=True))
+        for bad in (dict(domain='foreign.example'),dict(extended=1),dict(days=[]),
+                    dict(days=item['days']*2),dict(changes=0),dict(missingDate=True),
+                    dict(rows=[dict(events=[])]),dict(days=[dict(date='private')])):
+            self.assertEqual(result(**bad),'UNKNOWN history format')
+        self.assertEqual(m.history_coverage('x'*131073),'UNKNOWN history unavailable')
+        with patch.object(m,'command',return_value='{"items":[{"empty":true}]}') as run:
+            self.assertEqual(m.local_history(),'No published history')
+            run.assert_called_once()
+            self.assertIn('--unix-socket',run.call_args.args)
+            self.assertEqual(run.call_args.args[-1],'http://localhost'+m.MAP_REPORT+'?history=1')
+
     def test_exact_recorded_revisions(self):
         site='1'*40
         api='2'*64
