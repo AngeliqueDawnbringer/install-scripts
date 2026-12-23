@@ -1163,3 +1163,77 @@ class WorkerRefresh(unittest.TestCase):
         with patch.object(self.worker,'REVIEWED',self.worker.digest(data)):
             with self.assertRaisesRegex(RuntimeError,'Incompatible'):
                 self.worker.refresh('check',data)
+
+class MigrationAgent(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        for k in ('site','api'):(d/k).touch()
+        (d/'dev.py').write_bytes(Path(g['__file__']).read_bytes())
+        (d/'until').write_text('1900000000')
+        (d/'api-active').write_text('b'*64)
+        self.blob=b'local fixture'
+        self.request=b'history-v1\n'
+        self.changes=''
+        def read(*args):
+            if 'ls-tree' in args:return 'blob'
+            if 'cat-file' in args:return str(len(self.request))
+            if 'diff' in args:return self.changes
+            raise AssertionError(args)
+        def output(args):
+            return self.request if args[-1].endswith('agent-request.txt') else self.blob
+        self.calls=[]
+        def execute(*args):
+            if args[0]=='/bin/bash':
+                self.assertEqual(Path(args[1]).read_bytes(),b'local fixture')
+                self.calls.append(args[2:])
+                if self.fail:raise RuntimeError('restore failed')
+        self.fail=False
+        for ctx in (patch.dict(g,DEV=d,API=d,PATCH_PATH=d/'unused',read=read,run=execute,
+                        MIGRATIONS={'history-v1':('a'*64,'migrations/history.sh',hashlib.sha256(self.blob).hexdigest())}),
+                    patch('time.time',return_value=1800000000),patch('subprocess.check_output',side_effect=output)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+        g['enable_migrations']()
+
+    def test_receipt_prevents_replay(self):
+        g['migration_tick']()
+        g['enable_migrations']()
+        g['migration_tick']()
+        self.assertEqual(self.calls,[('enable','1900000000','b'*64)])
+        self.assertEqual(json.loads((self.d/'history-v1.done').read_text())['verified'],1800000000)
+        self.assertEqual((self.d/'until').read_text(),'1900000000')
+
+    def test_held_on_failure(self):
+        self.fail=True
+        with self.assertRaisesRegex(RuntimeError,'restore failed'):g['migration_tick']()
+        g['migration_tick']()
+        self.assertEqual(len(self.calls),1)
+        self.assertTrue((self.d/'history-v1.attempt').exists())
+        self.assertFalse((self.d/'history-v1.done').exists())
+
+    def test_pins(self):
+        for req in (b'../outside\n',b'history-v1\nenable',b'x'*65,b'history-v2\n'):
+            self.request=req
+            with self.assertRaises(RuntimeError):g['migration_tick']()
+        self.request=b'history-v1\n'
+        self.changes='pgstore.py'
+        with self.assertRaisesRegex(RuntimeError,'runtime'):g['migration_tick']()
+        self.changes=''
+        self.blob=b'changed'
+        with self.assertRaisesRegex(RuntimeError,'checksum'):g['migration_tick']()
+        self.assertFalse(self.calls)
+
+    def test_window_and_holds(self):
+        for key in ('api-failed','api.pending','mx.request','policy-v1.attempt'):
+            (self.d/key).touch()
+            g['migration_tick']()
+            (self.d/key).unlink()
+        with patch('time.time',return_value=1900000001):g['migration_tick']()
+        (self.d/'until').write_text('1900000001')
+        g['migration_tick']()
+        self.assertFalse(self.calls)
