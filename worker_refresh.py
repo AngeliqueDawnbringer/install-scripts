@@ -36,6 +36,13 @@ def trusted(path, directory=False):
     return info
 
 
+def file_identity(info):
+    # Reading update.sh may advance atime. Retain all other stat checks
+    # with nanosecond precision for modification and metadata changes.
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_uid,
+            info.st_gid, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def atomic(path, data, mode):
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.worker-refresh-')
     try:
@@ -108,7 +115,9 @@ def refresh(action, candidate=None):
             validate(current, ORIGINAL)
             atomic(backup, current, 0o600)
         no_pending()
-        require(trusted(live) == info and live.read_bytes() == current, 'Updater changed during refresh')
+        expected = file_identity(info)
+        require(file_identity(trusted(live)) == expected and live.read_bytes() == current
+                and file_identity(trusted(live)) == expected, 'Updater changed during refresh')
         require(trusted(backup) and digest(backup.read_bytes()) == ORIGINAL, 'Backup verification failed')
         atomic(live, candidate, 0o755)
         require(trusted(live) and live.read_bytes() == candidate, 'Verify worker updater before next poll')
