@@ -247,7 +247,23 @@ def apply(group,cfg,images,changed):
             if attempt==14:raise
             time.sleep(2)
 
+def rollback_slot(plan):
+    # Receipts from the single-slot installer always used :previous.
+    require(isinstance(plan,dict),'Invalid patch receipt')
+    slot=plan.get('rollback_slot','previous')
+    require(slot in ('previous','previous-alt'),'Invalid rollback slot')
+    return slot
+
+def next_rollback_slot(group):
+    receipt=ROOT/(group+'.last')
+    require(not receipt.is_symlink(),'Unexpected rollback receipt')
+    if not receipt.exists():return 'previous'
+    require(receipt.is_file() and receipt.stat().st_size<=32768,'Invalid rollback receipt')
+    prior=rollback_slot(json.loads(receipt.read_text()))
+    return 'previous-alt' if prior=='previous' else 'previous'
+
 def validate_plan(group,cfg,plan):
+    rollback_slot(plan)
     # Both automatic recovery and operator rollback must match the same release.
     require(plan['config']==str(cfg) and plan.get('compose_sha256')==hashlib.sha256(cfg.read_bytes()).hexdigest(),
             'Compose changed or patch predates guarded recovery')
@@ -292,7 +308,7 @@ def rollback(group,cfg):
     before,after,targets=validate_plan(group,cfg,plan)
     capacity()
     for service in targets:
-        previous='dawn-patch-'+kind(service)+':previous'
+        previous='dawn-patch-'+kind(service)+':'+rollback_slot(plan)
         require(docker('image','inspect','--format','{{.Id}}',previous)==before[service],
                 'Rollback image missing or superseded')
     require(current(group,cfg)==after,'Refusing rollback across a newer deployment')
@@ -333,8 +349,15 @@ def patch(group,cfg,activate):
     health(group,cfg)
     capacity()
     require(hashlib.sha256(cfg.read_bytes()).hexdigest()==manifest,'Compose changed during build')
-    for service in changed:docker('tag',old[service],'dawn-patch-'+kind(service)+':previous')
-    record=dict(config=str(cfg),compose_sha256=manifest,old=old,new=new,changed=changed,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
+    # Protect the completed receipt until the candidate passes BOTH health probes.
+    # An aborted tag, failed switch or interrupted recovery leaves its slot alone.
+    slot=next_rollback_slot(group)
+    for service in changed:
+        previous='dawn-patch-'+kind(service)+':'+slot
+        docker('tag',old[service],previous)
+        require(docker('image','inspect','--format','{{.Id}}',previous)==old[service],
+                'Rollback tag verification failed')
+    record=dict(config=str(cfg),compose_sha256=manifest,old=old,new=new,changed=changed,rollback_slot=slot,time=datetime.datetime.now(datetime.timezone.utc).isoformat())
     write(journal,json.dumps(record).encode())
     try:
         apply(group,cfg,new,changed)

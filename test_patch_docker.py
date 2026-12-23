@@ -230,6 +230,7 @@ def failed_worker_switch(root,cfg,old):
     assert stalled!=old
     p.smoke(stalled,'mail',cfg)
     assert p.current('worker',cfg)=={'mail':old}
+    receipt=(root/'worker.last').read_bytes()
     # Substitute only the build result. Leave the journal, tag changes, retry
     # budget, health probes, service replacement and recovery unmodified.
     with patch.object(p,'build',return_value=stalled) as build:
@@ -241,9 +242,9 @@ def failed_worker_switch(root,cfg,old):
             raise AssertionError('Worker without a heartbeat was accepted')
         build.assert_called_once_with('mail',old,cfg)
     assert not (root/'worker.pending').exists()
-    assert not (root/'worker.last').exists()
+    assert (root/'worker.last').read_bytes()==receipt
     assert p.current('worker',cfg)=={'mail':old}
-    assert p.docker('image','inspect','--format','{{.Id}}','dawn-patch-mail:previous')==old
+    assert p.docker('image','inspect','--format','{{.Id}}','dawn-patch-mail:previous-alt')==old
     p.health('worker',cfg)
     print('Stalled worker rejected and original heartbeat verified')
 
@@ -333,9 +334,13 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
         plan=dict(config=str(cfg),compose_sha256=hashlib.sha256(cfg.read_bytes()).hexdigest(),
                   old={'mail':old},new={'mail':candidate},changed=['mail'])
         p.write(root/'worker.last',json.dumps(plan).encode())
+        # Failure B -> C must recover B and leave the operator's B -> A rollback usable.
+        assert candidate!=old
+        failed_worker_switch(root,cfg,candidate)
+        assert p.docker('image','inspect','--format','{{.Id}}','dawn-patch-mail:previous')==old
         p.rollback('worker',cfg)
         assert p.current('worker',cfg)=={'mail':old} and (root/'worker.undone').is_file()
-        failed_worker_switch(root,cfg,old)
+        print('Original worker rollback remains usable after a failed subsequent update')
     finally:
         p.dc('worker',cfg,'down')
 
