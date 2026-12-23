@@ -1224,6 +1224,20 @@ class MigrationAgent(unittest.TestCase):
             g['migration_tick']()
         self.assertFalse(self.calls)
 
+    def test_previous_history_receipt_only_suppresses_replay(self):
+        done=self.d/'history-v1.done'
+        receipt=dict(release='history-v1',sha256='625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da')
+        done.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(RuntimeError,'receipt'):g['migration_tick']()
+        receipt['verified']=1798250000
+        done.write_text(json.dumps(receipt))
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+        self.assertEqual(json.loads(done.read_text()),receipt)
+        receipt['sha256']='0'*64
+        done.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(RuntimeError,'receipt'):g['migration_tick']()
+
     def test_changed_catalogue_needs_matching_approval(self):
         _,helper,digest=g['MIGRATIONS']['history-v1']
         with patch.dict(g['MIGRATIONS'],{'history-v1':('c'*64,helper,digest)}):

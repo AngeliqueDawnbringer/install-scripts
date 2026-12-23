@@ -639,6 +639,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        '98af7c70dfb3b43afcae3255a730c7fc0425fd2862d4aa232e677f1e9889c94a',
         'ff91464b26aa58ae629d8d629e4d561b39fc29354b60f346a29ad320bbbaef02',
         '3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',
         '009ce2fb944e2c38a0568a638cb80d0a69512f2efdcc1ebb8d0a07a48a500282',
@@ -793,9 +794,9 @@ def policy_tick():
 # identities and arguments are fixed in the locally installed catalog.
 MIGRATIONS={
     'history-v1': (
-        'dae69d46ecf676cecc55d78966b3d81431debd168504862549939e9c4226f151',
+        '876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a',
         'migrations/history.sh',
-        '625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da',
+        '685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53',
     ),
 }
 MIGRATION_REQUEST='migrations/agent-request.txt'
@@ -965,7 +966,13 @@ def migration_tick():
         done=DEV/(name+'.done')
         attempt=DEV/(name+'.attempt')
         if done.exists():
-            require(json.loads(done.read_text())['sha256']==digest,'Migration receipt mismatch')
+            receipt=json.loads(done.read_text())
+            # The previous helper used the same SQL. Its completed receipt can
+            # suppress replay only. Never accept its bytes for a new migration.
+            previous=(name=='history-v1' and receipt.get('sha256')=='625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da'
+                      and receipt.get('release')==name and type(receipt.get('verified')) is int
+                      and 0<receipt['verified']<=WINDOW_END)
+            require(receipt.get('sha256')==digest or previous,'Migration receipt mismatch')
             return
         if attempt.exists():
             print('Migration held for review',name,flush=True)
