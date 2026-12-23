@@ -182,4 +182,26 @@ class DraftTests(unittest.TestCase):
             prepare_summary(row,media_revision=3,rationale='Summary missing',
                             provenance='Existing introduction',key='c'*32)
 
+    def test_comparison(self):
+        from proposal import comparison
+        row=dict(id=1114,live=True,version=2,data=dict(summary='<old & text>',
+                 cover='hidden-name.webp',cover_version=3))
+        html=comparison(prepare(**self.args),source=row,private_cover=lambda *_:self.asset)
+        self.assertIn('&lt;old &amp; text&gt;',html)
+        for expected in ('Mail policy guide','A mail gateway','Original','Cover revision 3'):
+            self.assertIn(expected,html)
+        for hidden in ('hidden-name','<form','<img',self.cover['asset'],self.args['key']):
+            self.assertNotIn(hidden,html)
+        self.assertEqual(row['data']['summary'],'<old & text>')
+
+    def test_comparison_refuses_invalid_source(self):
+        from proposal import comparison
+        row=dict(id=1114,live=True,version=2,data=dict(cover_version=3,title='Unchanged'))
+        for changes in (dict(id=1115),dict(live=False),dict(version=3),dict(data={}),dict(version=True)):
+            with self.assertRaises(ValueError):
+                comparison(prepare(**self.args),source=dict(row,**changes),private_cover=lambda *_:self.asset)
+        with self.assertRaises(ValueError):
+            comparison(prepare(**dict(self.args,fields={'title':'Unchanged'})),
+                       source=row,private_cover=lambda *_:None)
+
 if __name__=='__main__':unittest.main()

@@ -90,3 +90,42 @@ def prepare_summary(row, *, media_revision, rationale, provenance, key):
         raise ValueError('manual summary required')
     return prepare(suggestion['id'], suggestion['expected'], media_revision,
                    {'summary': suggestion['proposal']['summary']}, rationale, provenance, key)
+
+
+def comparison(envelope, *, source, private_cover):
+    """HTML fragment for an authenticated reviewer. Caller supplies a trusted snapshot."""
+    from html import escape
+    if type(source) is not dict or source.get('live') is not True:
+        raise ValueError('missing current edition')
+    article = _number(source.get('id'))
+    data = source.get('data')
+    if type(data) is not dict:
+        raise ValueError('missing article data')
+    version = _number(source.get('version'))
+    media = _number(data.get('cover_version', 0), 0)
+    checked = validate(envelope, current=lambda i: (version, media) if i == article else None,
+                       private_cover=private_cover)
+    body = checked['body']
+    rows = []
+    for field in ('title', 'summary', 'cover'):
+        if field not in body['fields']:
+            continue
+        before = data.get(field, '')
+        if type(before) is not str:
+            raise ValueError('invalid current field')
+        after = body['fields'][field]
+        if field == 'cover':
+            # Avoid embedding private object names, signed URLs or untrusted image sources.
+            before = 'Cover revision ' + str(media) if media else 'No cover'
+            after = 'Verified WebP · Alternative text — ' + after['alt'] + ' · Licence — ' + after['licence']
+        elif before == after:
+            continue
+        rows.append('<tr><th scope="row">' + field.title() + '</th><td>' +
+                    escape(before or 'None provided') + '</td><td>' + escape(after) + '</td></tr>')
+    if not rows:
+        raise ValueError('no changes')
+    return (f'<table><caption>Draft for article {article} · Edition {version}</caption>'
+            '<thead><tr><th scope="col">Field</th><th scope="col">Current</th>'
+            '<th scope="col">Proposed</th></tr></thead><tbody>' + ''.join(rows) +
+            '</tbody></table><p>Reason — ' + escape(body['rationale']) +
+            '</p><p>Source — ' + escape(body['provenance']) + '</p>')
