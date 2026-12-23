@@ -480,7 +480,10 @@ def api_release():
 
 def active():
     expiry=DEV/'until'
-    return expiry.is_file() and time.time()<int(expiry.read_text())
+    if not expiry.is_file():return False
+    end=int(expiry.read_text())
+    if (DEV/'worker').exists():end=min(end,WINDOW_END)
+    return time.time()<end
 
 def worker_update():
     source=WORKER/'update.sh'
@@ -554,6 +557,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        '009ce2fb944e2c38a0568a638cb80d0a69512f2efdcc1ebb8d0a07a48a500282',
         'aaf7a0a97af9e83ec5df43dfb20d525c1e97a4ffcfcf55a7aaee82c63dda427b',
         '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',
         '00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414',
@@ -718,10 +722,54 @@ WINDOW_END=1798250217
 INSTALLER='AngeliqueDawnbringer/install-scripts'
 WORKFLOW_HASH='62a578d546e4f317c3afc9ea76fa3a99ee209955e22fb077236105e70af3cc24'
 
+WORKER_UPDATERS=(
+    '272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff',
+    '129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1',
+)
+WORKER_PENDING=Path('/var/lib/dawn-manager/pending')
+
+def worker_ready():
+    return not any(p.exists() for p in (PATCH_PATH.parent/'worker.pending',WORKER_PENDING,WORKER/'.refresh-base'))
+
+def arm_worker_window(expected=None):
+    require(DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o077
+            and (DEV/'worker').is_file() and not any((DEV/k).exists() for k in ('site','api','migration-approval.json')),
+            'Existing private worker window required')
+    deadline=window_deadline()
+    require(DROP.is_file() and not DROP.is_symlink() and
+            DROP.read_text().splitlines()==['[Service]','ExecStart=','ExecStart=/usr/bin/python3 -I /opt/dawn-dev/dev.py --worker-update'],
+            'Unexpected worker development override')
+    require(read('systemctl','is-active','dawn-dev@worker.timer')=='active','Worker timer unavailable')
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        live=DEV/'dev.py'
+        source=WORKER/'update.sh'
+        require(all(p.is_file() and not p.is_symlink() and p.stat().st_uid==os.geteuid()
+                    and not p.stat().st_mode&0o022 for p in (live,source)),'Unsafe worker files')
+        require(hashlib.sha256(source.read_bytes()).hexdigest() in WORKER_UPDATERS,
+                'Worker source updater needs review')
+        current=live.read_bytes()
+        candidate=Path(__file__).read_bytes()
+        opt=DEV/'release-window'
+        if expected is not None:
+            require(expected==deadline and opt.read_text()==deadline,'Worker window changed')
+        if current!=candidate:
+            require(hashlib.sha256(current).hexdigest() in refresh_predecessors(),'Unrecognized development agent')
+            write(DEV/'dev.previous',current)
+        require(worker_ready() and window_deadline()==deadline and live.read_bytes()==current,
+                'Worker recovery, deadline or updater changed')
+        if current!=candidate:write(live,candidate,0o700)
+        if expected is None:write(opt,deadline)
+    if expected is None:
+        run('systemctl','start','--no-block','dawn-dev@worker.service')
+    print('Worker agent enabled until',time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(int(deadline))))
+
 def window_deadline():
     until=(DEV/'until').read_text().strip()
+    if (DEV/'worker').exists() and re.fullmatch('[0-9]{10}',until):
+        until=str(min(int(until),WINDOW_END))
     require(re.fullmatch('[0-9]{10}',until) and time.time()<int(until)<=WINDOW_END,
-            'Original server window expired or changed')
+            'Original window expired or changed')
     return until
 
 def arm_window():
@@ -741,7 +789,8 @@ def window_update():
     opt=DEV/'release-window'
     if not opt.is_file() or not active():return
     deadline=window_deadline()
-    if opt.read_text()!=deadline or (DEV/'worker').exists():return
+    if opt.read_text()!=deadline:return
+    if (DEV/'worker').exists() and not worker_ready():return
     if any((PATCH_PATH.parent/(k+'.pending')).exists() for k in ('web','api')):return
     live=DEV/'dev.py'
     require(DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o077
@@ -1092,10 +1141,12 @@ def dispatch(args):
         if not args:
             check()
             return
+    if args==['--arm-worker-window']:return arm_worker_window()
     if args==['--arm-window']:return arm_window()
     if len(args)==2 and args[0]=='--accept-window-release':
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
+        if (DEV/'worker').exists():return arm_worker_window(args[1])
         return enable_migrations(args[1])
     if args==['--enable-migrations']:return enable_migrations()
     if args==['--agent-status']:return agent_status()
@@ -1111,7 +1162,9 @@ def dispatch(args):
         if not active():return stop()
         if args[1]=='site': return poll()
         if args[1]=='api': return api_poll()
-        return run('systemctl','start','dawn-worker-update.service')
+        require((DEV/'worker').is_file(),'Worker host required')
+        run('systemctl','start','dawn-worker-update.service')
+        return check_window_update()
     raise SystemExit('Use --dev server, --dev worker, or --stop')
 
 if __name__=='__main__':dispatch(sys.argv[1:])
