@@ -512,7 +512,17 @@ The Debian API poll can consume one approved release ID from
 `migrations/agent-request.txt` at the active API revision. The first release
 is `history-v1` followed by a single LF. The request is in API staging commit
 `baab4cc4484b267bfa3a148611df802134b4958cccd5a3d6660035df0388958b`.
-The reviewed helper comes from `db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02`. It covers the API database only.
+The catalogue pins API staging `dae69d46ecf676cecc55d78966b3d81431debd168504862549939e9c4226f151`.
+The history helper is unchanged from `db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02`.
+The agent verifies its digest and rejects subsequent changes to protected paths.
+Both manual approval and automatic execution must fall before the earlier of
+the host deadline and 26 December 2026 at 01:56:57 UTC.
+
+This release applies history-v1 only. Daily confirmations require a separate
+reviewed migration. Before enabling days, rehearse the history disable path
+on a restored PostgreSQL 17 database. Confirm that publishing a report after
+disable stores no new answer history. See [API PR 42](https://github.com/AngeliqueDawnbringer/dawnbringer-api/pull/42)
+for fresh and existing installations.
 Requests carry no commands, arguments, URLs, credentials or SQL.
 
 The trusted host installer must first provision the updated poller using
