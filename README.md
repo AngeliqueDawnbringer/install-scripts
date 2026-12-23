@@ -505,3 +505,38 @@ python3 verify_release.py --pooled --feed-retry --details --result-states --save
 API revision `ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b` has public source ID `d779b745e61754142a61`. The transport helper recognises this exact tested pair and the earlier reviewed pairs; it still rejects crossed, shortened or unknown revision/source combinations.
 
 For host evidence, use the verified checkout and the full separately approved site and API revisions with the read-only monitor. Compare the worker to its own release. A successful public check does not confirm the broker, the worker image or a private review gateway. Retain the latest healthy images and their rollback records. At the original cutoff on 26 December 2026 at 02:56:57 Stockholm time, stop promotions. After the next polling cycle confirm temporary timers stopped and both daily image timers remain enabled. Do not restart development mode.
+
+## API migration agent
+
+The Debian API poll can consume one approved release ID from
+`migrations/agent-request.txt` at the active API revision. The first release
+is `history-v1` followed by a single LF. It covers the API database only.
+Requests carry no commands, arguments, URLs, credentials or SQL.
+
+The trusted host installer must first provision the updated poller using
+`sudo /usr/bin/python3 -I site.py --enable-migrations` from the verified
+installer release. This operation preserves the original deadline and timers.
+Only the API host can enable it. The existing poller cannot install itself
+from an application commit. Do not mount the admin socket or database
+credentials in application containers.
+
+Once provisioned, the next successful API poll consumes the request automatically.
+The installed catalog fixes the exact helper commit, path and SHA-256.
+The helper pins the SQL. Unrecognized releases require a reviewed catalog
+update. An agent upgrade does not clear holds or replay completed migrations.
+The agent checks the active revision, runtime diff, helper bytes, deadline,
+patch status and deployment locks. The helper requires a healthy worker and
+enough space for a private dump and a network-isolated restore. It tests
+the forward migration, permissions, history fixture and disable path on
+that restore before applying the transaction on the API database.
+If needed, the transaction installs or upgrades the transport projection.
+The history seed uses only observations that remain in PostgreSQL.
+A failed postflight disables capture and retains cleanup and transport.
+No live restore or destructive database reset is automated.
+
+Check `--agent-status` and the API unit journal. A receipt at
+`/opt/dawn-dev/history-v1.done` records successful activation, not ongoing
+health. A remaining `history-v1.attempt` indicates an in-progress or held
+operation. Inspect the database state, private backup and journal before
+deciding whether recovery is necessary. A new request cannot reset a hold.
+Retain the private dump under the existing backup policy.
