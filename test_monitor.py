@@ -652,6 +652,31 @@ class InstalledUpdaters(unittest.TestCase):
             result=m.updater_report(role,self.base,self.uid)
         return result,capture.getvalue()
 
+    def test_release_opt_in_is_file_evidence_only(self):
+        base=self.dev.parent
+        deadline=base/'until'
+        marker=base/'release-window'
+        end=m.SPRINT_END
+        status=lambda: m.window_marker(base,self.uid,end-100)
+        self.assertEqual(status(),'UNKNOWN deadline')
+        deadline.write_text(str(end))
+        deadline.chmod(0o600)
+        self.assertEqual(status(),'No opt-in marker')
+        marker.write_text(str(end))
+        marker.chmod(0o600)
+        self.assertIn('matches deadline',status())
+        self.assertEqual(m.window_marker(base,self.uid,end),'EXPIRED')
+        marker.write_text('private fixture')
+        self.assertEqual(status(),'HOLD marker and deadline differ')
+        self.assertNotIn('private fixture',self.report('server')[1])
+        marker.unlink()
+        marker.symlink_to(deadline)
+        self.assertEqual(status(),'UNKNOWN marker')
+        deadline.write_text(str(end+1))
+        self.assertIn('exceeds sprint cutoff',status())
+        deadline.write_text(str(end-50))
+        self.assertEqual(m.window_marker(base,self.uid,end-50),'EXPIRED')
+
     def test_server_pins_and_private_bytes(self):
         success,output=self.report('server')
         self.assertTrue(success)

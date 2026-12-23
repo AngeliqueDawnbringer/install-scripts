@@ -217,6 +217,31 @@ def updater_digest(path,mode,owner=0):
         return hashlib.sha256(raw).hexdigest()
     except (OSError,RuntimeError):return None
 
+def window_marker(base=Path('/opt/dawn-dev'),owner=0,now=None):
+    """Compare the temporary agent opt-in with its deadline. Never arm it."""
+    import hashlib
+    deadline=base/'until'
+    opt=base/'release-window'
+    proof=updater_digest(deadline,0o600,owner)
+    if not proof:return 'UNKNOWN deadline'
+    try:
+        with os.fdopen(os.open(deadline,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            value=f.read(11).decode('ascii')
+    except (OSError,UnicodeError):return 'UNKNOWN deadline'
+    if not re.fullmatch('[0-9]{10}',value) or proof!=hashlib.sha256(value.encode()).hexdigest():
+        return 'UNKNOWN deadline'
+    end=int(value)
+    if end>SPRINT_END:return 'HOLD deadline exceeds sprint cutoff'
+    if (time.time() if now is None else now)>=end:return 'EXPIRED'
+    try:opt.lstat()
+    except FileNotFoundError:return 'No opt-in marker'
+    except OSError:return 'UNKNOWN marker'
+    marker=updater_digest(opt,0o600,owner)
+    if not marker or updater_digest(deadline,0o600,owner)!=proof:return 'UNKNOWN marker'
+    if marker!=proof:return 'HOLD marker and deadline differ'
+    return 'Opt-in matches deadline. Poll success unverified.'
+
+
 def updater_report(role,base=Path('/opt'),owner=0):
     """A compact file identity report. It never asserts deployment or service health."""
     if role not in ('server','worker'):raise ValueError('Choose server or worker')
@@ -235,6 +260,7 @@ def updater_report(role,base=Path('/opt'),owner=0):
         print(name,state)
         if value:print(value)
         if state!='MATCH':matched=False
+    print('Temporary agent',window_marker(base/'dawn-dev',owner))
     print('File evidence only. Check timers, rollback and running images separately.')
     return matched
 
@@ -411,7 +437,9 @@ def readiness(server,worker):
     print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
     retention()
-    if server or worker:print("Application patcher",patch_version())
+    if server or worker:
+        print("Application patcher",patch_version())
+        print('Temporary agent',window_marker())
     if server:print("Temporary server source poller",dev_version())
     for role,found in [('server',server),('worker',worker)]:
         if not found:continue
