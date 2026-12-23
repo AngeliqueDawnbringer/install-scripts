@@ -465,6 +465,23 @@ def development_space():
     disk=shutil.disk_usage(read('docker','info','--format','{{.DockerRootDir}}'))
     require(disk.free>=max(4*1024**3,disk.total//10),'Insufficient Docker disk space')
 
+# Only this reviewed integration may wait without stopping history checks.
+# Neither a commit message nor an arbitrary copy of the compose file is enough.
+PRE_QUEUE_API='4e5f606513db4885911be899156da728f678bae722ef85c0e87eb2111299737b'
+QUEUE_HEAD='23ac18695fb4e7e9101ddc2a69c88668c4c95281fd32f748ae2c4f475ab01e0a'
+QUEUE_TREE='275642205401b6dd77ab764244770e66b7170147495cbfb2addb28786712a338'
+
+def queue_waiting(src,prior,target):
+    if (prior!=PRE_QUEUE_API or not re.fullmatch('[a-f0-9]{64}',target)
+        or (DEV/'api-failed').exists() or not (DEV/'api-active').is_file()):
+        return False
+    git=['git','--no-replace-objects','-C',src]
+    if read(*git,'rev-parse',target+'^{tree}')!=QUEUE_TREE:return False
+    for parent in (prior,QUEUE_HEAD):
+        run(*git,'merge-base','--is-ancestor',parent,target)
+    require((DEV/'api-active').read_text().strip()==prior,'Active API changed')
+    return True
+
 def api_release():
     require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
     src=(API/'current').resolve(strict=True)
@@ -483,7 +500,11 @@ def api_release():
     run(*git,'merge-base','--is-ancestor',prior,target)
     run(*git,'merge-base','--is-ancestor',API_BASE,target)
     changed=read(*git,'diff','--name-only','--no-renames',API_BASE,target,'--','debian/','pgstore.py').splitlines()
-    require(not any(x.endswith(('.sql','.yaml','.sh','Dockerfile')) for x in changed),'Manual infrastructure review required')
+    if any(x.endswith(('.sql','.yaml','.sh','Dockerfile')) for x in changed):
+        if not queue_waiting(src,prior,target):
+            raise RuntimeError('Manual infrastructure review required')
+        print('Queue rollout deferred. Keeping verified history API revision',prior,flush=True)
+        return
     if not read(*git,'diff','--name-only',prior,target,'--',*API_FILES):
         write(marker,target)
         return
@@ -639,6 +660,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        'df221c564e9e05ad62c500bcb08b7abc5e095477de597fbd613be7af7263c476',
         '98af7c70dfb3b43afcae3255a730c7fc0425fd2862d4aa232e677f1e9889c94a',
         'ff91464b26aa58ae629d8d629e4d561b39fc29354b60f346a29ad320bbbaef02',
         '3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',
