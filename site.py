@@ -368,6 +368,7 @@ def api_poll():
     mx_tick()
     policy_tick()
     draft_tick()
+    migration_tick()
 
 def next_slot(names):
     require(len(set(names))==1,'Mixed API releases. Review prior deployment.')
@@ -550,6 +551,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',
         '00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414',
         '726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116',
         '4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497',
@@ -695,6 +697,81 @@ def policy_tick():
         os.replace(attempt,done)
         print('Policy release verified',rev,flush=True)
 
+# Only literal release IDs cross from the active staging tree. All executable
+# identities and arguments are fixed in the locally installed catalog.
+MIGRATIONS={
+    'history-v1': (
+        'db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02',
+        'migrations/history.sh',
+        '625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da',
+    ),
+}
+MIGRATION_REQUEST='migrations/agent-request.txt'
+
+def migration_approval():
+    deadline=(DEV/'until').read_text().strip()
+    require(re.fullmatch('[0-9]{10}',deadline),'Invalid deadline')
+    return json.dumps(dict(until=deadline,catalog=MIGRATIONS),sort_keys=True)
+
+def enable_migrations():
+    require(active() and DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid()
+        and not DEV.stat().st_mode&0o077 and not (DEV/'worker').exists(),
+        'Active private API host required')
+    approval=migration_approval()
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        refresh_server()
+        require(active() and migration_approval()==approval,'Development window changed')
+        write(DEV/'migration-approval.json',approval)
+    print('Migration catalog enabled for the existing API timer. Deadline unchanged.')
+
+def migration_tick():
+    approval_file=DEV/'migration-approval.json'
+    if not active() or not approval_file.is_file():return
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        approval=migration_approval()
+        if approval_file.read_text()!=approval or not active():return
+        if any((DEV/k).exists() for k in ('mx.request','policy-v1.attempt','api-failed')):return
+        if (PATCH_PATH.parent/'api.pending').exists():return
+        rev=(DEV/'api-active').read_text().strip()
+        require(re.fullmatch('[a-f0-9]{64}',rev),'Unexpected API revision')
+        git=['git','--no-replace-objects','-C',API/'current']
+        if not read(*git,'ls-tree',rev,'--',MIGRATION_REQUEST):return
+        obj=rev+':'+MIGRATION_REQUEST
+        require(0<int(read(*git,'cat-file','-s',obj))<=64,'Invalid migration request size')
+        data=sp.check_output([*git,'cat-file','blob',obj])
+        name=next((k for k in MIGRATIONS if data==(k+'\n').encode()),None)
+        require(name is not None,'Migration outside installed catalog')
+        base,helper,digest=MIGRATIONS[name]
+        done=DEV/(name+'.done')
+        attempt=DEV/(name+'.attempt')
+        if done.exists():
+            require(json.loads(done.read_text())['sha256']==digest,'Migration receipt mismatch')
+            return
+        if attempt.exists():
+            print('Migration held for review',name,flush=True)
+            return
+        run(*git,'merge-base','--is-ancestor',base,rev)
+        require(not read(*git,'diff','--name-only',base,rev,'--',*API_FILES,helper,'debian/'),
+                'Migration runtime or helper changed')
+        blob=sp.check_output([*git,'cat-file','blob',base+':'+helper])
+        require(hashlib.sha256(blob).hexdigest()==digest,'Migration helper checksum mismatch')
+        deadline=json.loads(approval)['until']
+        require(active() and migration_approval()==approval and approval_file.read_text()==approval
+                and (DEV/'api-active').read_text().strip()==rev,'Deployment changed')
+        receipt=dict(release=name,revision=rev,sha256=digest,until=deadline,started=int(time.time()))
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            path=Path(tmp)/'verified.sh'
+            write(path,blob)
+            write(attempt,json.dumps(receipt,sort_keys=True))
+            print('Starting migration rehearsal',name,rev,flush=True)
+            run('/bin/bash',str(path),'enable',deadline,rev)
+            receipt['verified']=int(time.time())
+            write(attempt,json.dumps(receipt,sort_keys=True))
+            os.replace(attempt,done)
+            print('Migration verified',name,rev,flush=True)
+
 def draft_bytes(git,rev,name,limit):
     obj=rev+':review/'+name
     require(0<int(read(*git,'cat-file','-s',obj))<=limit,'Draft size limit')
@@ -743,6 +820,10 @@ def agent_status():
     if (DEV/'policy-v1.attempt').exists():status='in progress or held, check journal'
     elif (DEV/'policy-v1.done').exists():status='verified at activation'
     print('Policy v1',status)
+    print('Migration approval', (DEV/'migration-approval.json').is_file())
+    for name in MIGRATIONS:
+        print(name,'held or running' if (DEV/(name+'.attempt')).exists() else
+              'activation verified' if (DEV/(name+'.done')).exists() else 'no receipt')
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
     saved=DEV/'service-map-active'
     print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')
@@ -925,6 +1006,7 @@ def dispatch(args):
         if not args:
             check()
             return
+    if args==['--enable-migrations']:return enable_migrations()
     if args==['--agent-status']:return agent_status()
     if args==['--upgrade-agent']:return upgrade_agent()
     if not args: return main()
