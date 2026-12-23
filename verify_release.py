@@ -148,6 +148,68 @@ def verify_experience(fetch=get):
     print('Verified Experience canonical, both bookmarks, parent navigation and sitemap.')
 
 
+STANDARDS_PAGE='/tools/services/?domain=dawnbringer.net&report=standards'
+STANDARDS_API='reports/dawnbringer.net?standards=1'
+STANDARDS_GROUPS={
+    'Website':('ipv6','dnssec','headers','rpki'),
+    'HTTPS and TLS':('certificate','protocols','negotiation','tlsa'),
+    'Email':('mx','spf','dmarc','mta_sts','tls_rpt','dkim','smtp','mail_ipv6')}
+STANDARDS_FIELDS={'ipv6':'Web%20addresses','dnssec':'DNSSEC','tlsa':'TLSA',
+                  'mx':'MX','spf':'SPF','dmarc':'DMARC','mta_sts':'MTA-STS','tls_rpt':'TLS-RPT'}
+
+def verify_standards(fetch=get):
+    """Fixed paths only. Validate links as data, never issue a request to one."""
+    from datetime import datetime
+    def require(ok):
+        if not ok:raise ValueError('Incompatible Internet standards report')
+    page=fetch(STANDARDS_PAGE)
+    parsed=Lists(page)
+    require(parsed.sources==[API+STANDARDS_API] and
+            '/tools/services/?domain=dawnbringer.net&{{link}}' in parsed.links and
+            all(token in page for token in ('tap:standards-report.refresh','{{^standards}}',
+                '{{#standards}}','{{#sections}}','{{#checks}}','{{checked}}','{{#stale}}')))
+    envelope=json.loads(fetch(STANDARDS_API,API))
+    require(isinstance(envelope,dict) and set(envelope)=={'items'})
+    items=envelope['items']
+    require(isinstance(items,list) and len(items)==1 and isinstance(items[0],dict) and set(items[0])=={'standards'})
+    profile=items[0]['standards']
+    counts=dict(total=0,known=0,review=0,historical=0)
+    require(isinstance(profile,dict) and set(profile)=={'version','sections',*counts}
+            and type(profile['version']) is int and profile['version']==1)
+    groups=profile['sections']
+    require(isinstance(groups,list) and len(groups)==len(STANDARDS_GROUPS))
+    for group,(label,keys) in zip(groups,STANDARDS_GROUPS.items()):
+        require(isinstance(group,dict) and set(group)=={'name','checks'} and group['name']==label)
+        rows=group['checks']
+        require(isinstance(rows,list) and len(rows)==len(keys))
+        for key,row in zip(keys,rows):
+            base={'key','label','detail','tone','result'}
+            require(isinstance(row,dict) and set(row) in (base,base|{'checked','link','stale'}))
+            require(row['key']==key and all(isinstance(row[k],str) and row[k].strip() for k in base))
+            tone=row['tone']
+            require(tone in ('observed','absent','review','unknown') and row['result']!='Unavailable')
+            if 'checked' in row:
+                require(key in STANDARDS_FIELDS and type(row['stale']) is bool)
+                saved=key in CHECKS and row['link']=='saved='+key
+                require(saved or row['link']=='field='+STANDARDS_FIELDS[key])
+                stamp=row['checked']
+                require(isinstance(stamp,str))
+                short=saved and key in ('mx','mta_sts','tls_rpt') and not row['stale'] and len(stamp)==12
+                fmt='%H:%M:%S UTC' if short else '%Y-%m-%d %H:%M:%S UTC'
+                try:require(datetime.strptime(stamp,fmt).strftime(fmt)==stamp)
+                except ValueError:raise ValueError('Missing or invalid evidence time') from None
+            else:
+                require(tone=='unknown')
+            if key not in STANDARDS_FIELDS:require(row['result']=='Not tested')
+            counts['total']+=1
+            counts['known']+=tone!='unknown'
+            counts['historical']+=bool(row.get('stale'))
+            counts['review']+=tone=='review'
+    require(all(type(profile[k]) is int and profile[k]==n for k,n in counts.items()))
+    require(counts['known']>0)
+    print('Internet standards ·',counts['known'],'of',counts['total'],'with evidence ·',counts['historical'],'last known')
+    return counts
+
 def verify_tools(fetch):
     # Parse markup only. Never request a worker lookup URL from a document.
     overview=Lists(fetch('/tools/')).sources
@@ -603,6 +665,7 @@ def pooled(args):
     from subprocess import run
     saved='/tools/services/?domain=dawnbringer.net'
     paths=['/blog/', '/tools/', saved, '/api/articles/page/1?size=all']
+    if getattr(args,"standards",False) is True:paths.append(STANDARDS_PAGE)
     if args.experience:
         paths.extend(['/','/about/','/about/angelique/experience/','/experience/','/about/experience/','/sitemap.xml'])
     if args.search:
@@ -619,6 +682,7 @@ def pooled(args):
         paths.extend(path for path,_,_ in RETRY_PATHS if path not in paths)
     targets=[(SITE,p) for p in paths]
     if args.api_source:targets.extend([(API,'status'),(API,MAP)])
+    if getattr(args,"standards",False) is True:targets.append((API,STANDARDS_API))
     store={}
     def collect(requests):
         with TemporaryDirectory() as folder:
@@ -664,7 +728,9 @@ if __name__=='__main__':
     parser.add_argument('--saved-policies',action='store_true',help='check saved policy explanations alongside --api-source')
     parser.add_argument('--amp-access',action='store_true',help='check the staging Origin on a separate saved AMP report request')
     parser.add_argument('--recent-writing',action='store_true',help='check recent About cards against the illustrated archive')
+    parser.add_argument('--standards',action='store_true',help='check the fixed saved standards report with --api-source')
     args=parser.parse_args()
+    if args.standards and not args.api_source:parser.error('--standards requires --api-source')
     if args.recent_writing:args.experience=args.covers=True
     if args.saved_policies:
         if not args.api_source:parser.error('--saved-policies requires --api-source')
@@ -685,6 +751,7 @@ if __name__=='__main__':
     if args.saved_details:verify_saved(fetch)
     if args.comparison:verify_comparison(fetch)
     if args.api_source:verify_api(args.api_source,fetch)
+    if args.standards:verify_standards(fetch)
     if args.article_links:verify_article_links(cards,fetch)
     if args.saved_policies:verify_saved_policies(fetch)
     if args.recent_writing:verify_writing(cards,fetch)

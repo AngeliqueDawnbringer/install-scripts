@@ -59,6 +59,26 @@ class Evidence(unittest.TestCase):
             self.assertIn('--max-filesize',call.args)
             self.assertNotIn('-X',call.args)
 
+    def test_history_evidence(self):
+        item=dict(domain='dawnbringer.net',allDates=True,missingDate=False,extended=False,
+                  limited=False,changes=1,days=[dict(date='2026-12-22')],
+                  rows=[dict(events=[dict(value='private'),dict(value='other')])])
+        def result(**change):
+            return m.history_coverage(json.dumps(dict(items=[dict(item,**change)])))
+        self.assertEqual(result(),'snapshot fallback | dates 1 | rows 1 | changes 1')
+        self.assertIn('extended samples returned',result(extended=True))
+        self.assertIn('truncated',result(limited=True))
+        for bad in (dict(domain='foreign.example'),dict(extended=1),dict(days=[]),
+                    dict(days=item['days']*2),dict(changes=0),dict(missingDate=True),
+                    dict(rows=[dict(events=[])]),dict(days=[dict(date='private')])):
+            self.assertEqual(result(**bad),'UNKNOWN history format')
+        self.assertEqual(m.history_coverage('x'*131073),'UNKNOWN history unavailable')
+        with patch.object(m,'command',return_value='{"items":[{"empty":true}]}') as run:
+            self.assertEqual(m.local_history(),'No published history')
+            run.assert_called_once()
+            self.assertIn('--unix-socket',run.call_args.args)
+            self.assertEqual(run.call_args.args[-1],'http://localhost'+m.MAP_REPORT+'?history=1')
+
     def test_exact_recorded_revisions(self):
         site='1'*40
         api='2'*64
@@ -142,6 +162,7 @@ class Evidence(unittest.TestCase):
     @patch('monitor.command')
     def test_retention(self,run):
         lines=['dawn-api-local:'+str(i)*64+' sha256:'+str(i)*64 for i in range(6)]
+        lines+=['dawn-patch-api:previous-alt sha256:'+'d'*64]
         lines+=['dawn-api-local:dev-green sha256:'+'5'*64,'dawn-mail-worker-previous:latest sha256:'+'1'*64,'unrelated:private sha256:'+'a'*64]
         run.return_value='\n'.join(lines)
         output=io.StringIO()
@@ -149,6 +170,7 @@ class Evidence(unittest.TestCase):
         self.assertIn('dev-green '+'5'*12,output.getvalue())
         self.assertIn('6 REVIEW',output.getvalue())
         self.assertIn('dawn-mail-worker-previous:latest',output.getvalue())
+        self.assertIn('dawn-patch-api:previous-alt',output.getvalue())
         self.assertNotIn('private',output.getvalue())
         self.assertEqual(run.call_count,1)
         self.assertEqual(run.call_args.args[:3],('docker','image','ls'))
@@ -288,6 +310,15 @@ class PatchInventory(unittest.TestCase):
                     return old
                 with patch.object(m,'command',side_effect=fake):
                     self.assertIn('IDs match',m.rollback_images(group,root))
+                last.write_text(json.dumps(dict(plan,rollback_slot='previous-alt')))
+                with patch.object(m,'command',side_effect=fake) as cmd:
+                    self.assertIn('IDs match',m.rollback_images(group,root))
+                    self.assertTrue(cmd.call_args.args[-1].endswith(':previous-alt'))
+                last.write_text(json.dumps(dict(plan,rollback_slot='unknown')))
+                with patch.object(m,'command') as cmd:
+                    self.assertEqual('UNKNOWN rollback slot',m.rollback_images(group,root))
+                    cmd.assert_not_called()
+                last.write_text(json.dumps(plan))
                 with patch.object(m,'command',side_effect=['c'*64,old]):
                     self.assertIn('SUPERSEDED',m.rollback_images(group,root))
                 with patch.object(m,'command',side_effect=['c'*64,new]*len(services)+['']):
@@ -449,13 +480,14 @@ class WebsiteCode(unittest.TestCase):
         rows='\n'.join(hashlib.sha256(path.encode()).hexdigest()+'  '+name for path,name in zip(m.WEB_FILES,names))
         def blob(args,**kw):
             self.assertIn('--no-replace-objects',args)
+            if 'ls-tree' in args:return b''
             self.assertTrue(args[-1].startswith(rev+':'))
             return args[-1].split(':')[1].encode()
         with patch.object(m,'read',return_value=rev),patch.object(m,'command') as run,patch.object(m.sp,'check_output',side_effect=blob) as git:
             run.side_effect=[cid,rows,cid]
             self.assertIn('selected files match',m.website_source())
             self.assertEqual(run.call_args_list[1].args,('docker','exec',cid,'/usr/bin/sha256sum',*names))
-            self.assertEqual(git.call_count,len(names))
+            self.assertEqual(git.call_count,len(names)+1)
             run.side_effect=[cid,'0'*64+rows[64:],cid]
             self.assertEqual(m.website_source(),'MISMATCH '+rev[:12]+' public/index.php')
             for seq in ([cid,rows,'3'*64],[cid+'\n'+cid],[cid,'private'],[cid,rows.replace(names[0],'private')]):
@@ -464,6 +496,31 @@ class WebsiteCode(unittest.TestCase):
             git.side_effect=OSError()
             run.side_effect=[cid,rows]
             self.assertIn('UNKNOWN',m.website_source())
+
+    def test_release_specific_views_and_incomplete_tree(self):
+        import hashlib
+        rev,cid='1'*40,'2'*64
+        def verify(extra,drift=False):
+            def git(args,**kw):
+                if 'ls-tree' in args:
+                    self.assertIn(rev,args)
+                    self.assertEqual(args[-2:],list(m.REPORT_VIEWS))
+                    return extra
+                return args[-1].split(':')[1].encode()
+            def docker(*cmd):
+                if cmd[1]=='ps':return cid
+                names=cmd[4:]
+                self.assertEqual(names,tuple('/srv/web/'+p for p in m.WEB_FILES+m.REPORT_VIEWS))
+                return '\n'.join(hashlib.sha256((('changed' if drift and name.endswith('standards.php') else '')
+                                 +name.removeprefix('/srv/web/')).encode()).hexdigest()+'  '+name for name in names)
+            with patch.object(m,'read',return_value=rev),patch.object(m,'command',side_effect=docker),patch.object(
+                    m.sp,'check_output',side_effect=git):
+                return m.website_source()
+        listing=b'views/published-field.php\0views/standards.php\0'
+        self.assertIn('selected files match',verify(listing))
+        self.assertEqual(verify(listing,True),'MISMATCH '+rev[:12]+' views/standards.php')
+        for bad in (listing[:-1],listing*2,b'private\0',b'\xff\0',b'\0'):
+            self.assertEqual(verify(bad),'UNKNOWN recorded report views')
 
 class ReadinessEvidence(unittest.TestCase):
     def test_source_layer_budget_no_mutations(self):
@@ -614,6 +671,31 @@ class InstalledUpdaters(unittest.TestCase):
         with contextlib.redirect_stdout(capture),patch.object(m,'command',side_effect=AssertionError):
             result=m.updater_report(role,self.base,self.uid)
         return result,capture.getvalue()
+
+    def test_release_opt_in_is_file_evidence_only(self):
+        base=self.dev.parent
+        deadline=base/'until'
+        marker=base/'release-window'
+        end=m.SPRINT_END
+        status=lambda: m.window_marker(base,self.uid,end-100)
+        self.assertEqual(status(),'UNKNOWN deadline')
+        deadline.write_text(str(end))
+        deadline.chmod(0o600)
+        self.assertEqual(status(),'No opt-in marker')
+        marker.write_text(str(end))
+        marker.chmod(0o600)
+        self.assertIn('matches deadline',status())
+        self.assertEqual(m.window_marker(base,self.uid,end),'EXPIRED')
+        marker.write_text('private fixture')
+        self.assertEqual(status(),'HOLD marker and deadline differ')
+        self.assertNotIn('private fixture',self.report('server')[1])
+        marker.unlink()
+        marker.symlink_to(deadline)
+        self.assertEqual(status(),'UNKNOWN marker')
+        deadline.write_text(str(end+1))
+        self.assertIn('exceeds sprint cutoff',status())
+        deadline.write_text(str(end-50))
+        self.assertEqual(m.window_marker(base,self.uid,end-50),'EXPIRED')
 
     def test_server_pins_and_private_bytes(self):
         success,output=self.report('server')

@@ -549,14 +549,62 @@ WantedBy=timers.target
     print('Development mode expires',time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(until)))
 
 ORIGINAL_DEV='3602a814e91964c8b8102a689554bf95f1686ac597e9b1737ae4f563caa0cc20'
-PATCH_REV='58397f6d39da79854ead032adc2c2c4b1f11e0074fa2935db5b9e8f859481d3c'
-PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
+PATCH_REV='3221bf85b1fbe702b850ed9d7f4c5253adc5d5ee00a23b47488c17d3aef0f277'
+SINGLE_SLOT_PATCH='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
+PATCH_SHA='e30b4903bd496acc835ddcacbb4848b437580cedbb14b224ef884fbcec9bb535'
 PATCH_PATH=Path('/opt/dawn-patch/patch.py')
+
+PATCH_LOCK=Path('/run/dawn-patch.lock')
+
+def refresh_patcher(role):
+    """Replace only the reviewed patch executable on an already scheduled host."""
+    import stat
+    require(role in ('server','worker'),'Choose server or worker')
+    root=PATCH_PATH.parent
+    timer='dawn-patch@'+role
+    def preflight():
+        require(root.resolve(strict=True)==root and root.stat().st_uid==os.geteuid()
+                and not root.stat().st_mode&0o077,'Private patch directory required')
+        info=PATCH_PATH.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid==os.geteuid() and info.st_nlink==1
+                and stat.S_IMODE(info.st_mode)==0o700 and info.st_size<=131072,'Unsafe patcher')
+        require(not any(root.glob('*.pending')),'Complete pending recovery first')
+        require(read('systemctl','is-enabled',timer+'.timer')=='enabled' and
+                read('systemctl','is-active',timer+'.timer')=='active' and
+                read('systemctl','show',timer+'.service','--property=ActiveState','--value')=='inactive',
+                'Check existing patch timer and service first')
+        return PATCH_PATH.read_bytes()
+    with PATCH_LOCK.open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        old=preflight()
+        digest=hashlib.sha256(old).hexdigest()
+        if digest==PATCH_SHA:
+            print('Reviewed patcher already installed')
+            return
+        require(digest==SINGLE_SLOT_PATCH,'Unrecognised installed patcher')
+    # The candidate acquires its own patch and application locks for each group.
+    candidate=Path(__file__).with_name('patch.py').read_bytes()
+    require(hashlib.sha256(candidate).hexdigest()==PATCH_SHA,'Unexpected candidate patcher')
+    with tempfile.TemporaryDirectory() as folder:
+        path=Path(folder)/'patch.py'
+        write(path,candidate)
+        sp.run(['/usr/bin/python3','-I',str(path),'check',role],check=True)
+    with PATCH_LOCK.open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(preflight()==old,'Patcher changed during rehearsal')
+        backup=root/'patch.before-slots'
+        require(not backup.is_symlink() and (not backup.exists() or
+                (backup.is_file() and backup.read_bytes()==old)),'Unexpected patcher backup')
+        if not backup.exists():write(backup,old)
+        write(PATCH_PATH,candidate,0o700)
+        require(PATCH_PATH.read_bytes()==candidate,'Check installed patcher')
+    print('Verified patcher installed. Existing timers and application containers unchanged.')
 
 def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        '3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',  # reviewed installer b925fe63
         '009ce2fb944e2c38a0568a638cb80d0a69512f2efdcc1ebb8d0a07a48a500282',
         'aaf7a0a97af9e83ec5df43dfb20d525c1e97a4ffcfcf55a7aaee82c63dda427b',
         '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',
@@ -570,6 +618,7 @@ def refresh_predecessors():
         '1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1',  # FPM #15
         '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff',  # FPM #16
         '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a',  # source-only #23
+        '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',  # server refresh #26
     )
 
 def refresh_server():
@@ -1027,7 +1076,7 @@ OLD_PATCH='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
 APPROVED_DEV=(ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc')
 
 def verify_installed_patcher(digest):
-    require(digest in (EARLY_PATCH,OLD_PATCH,PATCH_SHA),'Review installed patcher')
+    require(digest in (EARLY_PATCH,OLD_PATCH,SINGLE_SLOT_PATCH,PATCH_SHA),'Review installed patcher')
 
 def switch_fpm():
     """Explicit, pinned staging migration. No database or timer changes."""
@@ -1155,6 +1204,7 @@ def dispatch(args):
     if args==['--queue-mx']: return queue_mx()
     if len(args)==2 and args[0]=='--setup':return setup(args[1])
     if args==['--stop']: return stop()
+    if len(args)==2 and args[0]=='--refresh-patcher':return refresh_patcher(args[1])
     if args==['--refresh-server']: return refresh_server()
     if args==['--worker-update']: return worker_update()
     if len(args)==2 and args[0]=='--dev':return install_dev(args[1])

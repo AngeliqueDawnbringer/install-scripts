@@ -81,7 +81,7 @@ def retention():
             slots.add(line.split()[0].split(':')[1]+' '+line.split('sha256:')[1][:12])
         if re.fullmatch(r'dawn-api-local:[0-9a-f]{40}(?:[0-9a-f]{24})? sha256:[0-9a-f]{64}',line):
             releases.add(line.split()[0])
-        if re.fullmatch(r'dawn-(?:(?:patch-[a-z]+|web-website):previous|mail-worker-previous:latest) sha256:[0-9a-f]{64}',line):
+        if re.fullmatch(r'dawn-(?:patch-[a-z]+:previous(?:-alt)?|web-website:previous|mail-worker-previous:latest) sha256:[0-9a-f]{64}',line):
             rollback.add(line.split()[0])
     print('API revision tags',len(releases),'REVIEW retention' if len(releases)>5 else '')
     print('API development tags',', '.join(sorted(slots)) or 'none seen')
@@ -133,6 +133,9 @@ def rollback_images(group,root=Path('/opt/dawn-patch')):
     try:
         if record.is_symlink() or record.stat().st_size>32768:return 'UNKNOWN patch record'
         plan=json.loads(record.read_text())
+        if not isinstance(plan,dict):return 'UNKNOWN patch record'
+        slot=plan.get('rollback_slot','previous')
+        if slot not in ('previous','previous-alt'):return 'UNKNOWN rollback slot'
         old,new=plan['old'],plan['new']
         for images in (old,new):
             if not isinstance(images,dict) or set(images)!=set(services) or not all(
@@ -155,7 +158,7 @@ def rollback_images(group,root=Path('/opt/dawn-patch')):
         if image!=new[service]:return 'SUPERSEDED or changed deployment for '+service
     for service in changed:
         kind='api' if group=='api' else service
-        tag='dawn-patch-'+kind+':previous'
+        tag='dawn-patch-'+kind+':'+slot
         prior=command('docker','image','inspect','--format','{{.Id}}',tag)
         if prior!=old[service]:return 'REVIEW previous image missing, changed or unreadable for '+service
     return 'Current and previous IDs match journal. Compose digest matches. Health checks still required.'
@@ -188,8 +191,8 @@ def timer_state(name,expected):
 
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
-PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
-DEV_SHA='3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6'
+PATCH_SHA='e30b4903bd496acc835ddcacbb4848b437580cedbb14b224ef884fbcec9bb535'
+DEV_SHA='4ab2d39cdbbff0a8679f24fe5425add4ebdb740c15c7b130a179868f1f9031a8'
 
 WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
 ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
@@ -214,6 +217,31 @@ def updater_digest(path,mode,owner=0):
         return hashlib.sha256(raw).hexdigest()
     except (OSError,RuntimeError):return None
 
+def window_marker(base=Path('/opt/dawn-dev'),owner=0,now=None):
+    """Compare the temporary agent opt-in with its deadline. Never arm it."""
+    import hashlib
+    deadline=base/'until'
+    opt=base/'release-window'
+    proof=updater_digest(deadline,0o600,owner)
+    if not proof:return 'UNKNOWN deadline'
+    try:
+        with os.fdopen(os.open(deadline,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            value=f.read(11).decode('ascii')
+    except (OSError,UnicodeError):return 'UNKNOWN deadline'
+    if not re.fullmatch('[0-9]{10}',value) or proof!=hashlib.sha256(value.encode()).hexdigest():
+        return 'UNKNOWN deadline'
+    end=int(value)
+    if end>SPRINT_END:return 'HOLD deadline exceeds sprint cutoff'
+    if (time.time() if now is None else now)>=end:return 'EXPIRED'
+    try:opt.lstat()
+    except FileNotFoundError:return 'No opt-in marker'
+    except OSError:return 'UNKNOWN marker'
+    marker=updater_digest(opt,0o600,owner)
+    if not marker or updater_digest(deadline,0o600,owner)!=proof:return 'UNKNOWN marker'
+    if marker!=proof:return 'HOLD marker and deadline differ'
+    return 'Opt-in matches deadline. Poll success unverified.'
+
+
 def updater_report(role,base=Path('/opt'),owner=0):
     """A compact file identity report. It never asserts deployment or service health."""
     if role not in ('server','worker'):raise ValueError('Choose server or worker')
@@ -232,6 +260,7 @@ def updater_report(role,base=Path('/opt'),owner=0):
         print(name,state)
         if value:print(value)
         if state!='MATCH':matched=False
+    print('Temporary agent',window_marker(base/'dawn-dev',owner))
     print('File evidence only. Check timers, rollback and running images separately.')
     return matched
 
@@ -408,7 +437,9 @@ def readiness(server,worker):
     print('Docker Engine',command('docker','version','--format','{{.Server.Version}}') or 'UNKNOWN',
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
     retention()
-    if server or worker:print("Application patcher",patch_version())
+    if server or worker:
+        print("Application patcher",patch_version())
+        print('Temporary agent',window_marker())
     if server:print("Temporary server source poller",dev_version())
     for role,found in [('server',server),('worker',worker)]:
         if not found:continue
@@ -499,6 +530,41 @@ def map_coverage(raw,now=None):
         return result
     except (ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):return 'UNKNOWN report format'
 
+def history_coverage(raw):
+    """Distinguish snapshot fallback from stored observations. Never print field values."""
+    if not raw or len(raw)>131072:return 'UNKNOWN history unavailable'
+    try:
+        items=json.loads(raw)['items']
+        if type(items) is not list or len(items)!=1 or type(items[0]) is not dict:raise ValueError()
+        item=items[0]
+        if item=={'empty':True}:return 'No published history'
+        if (item.get('domain')!='dawnbringer.net' or item.get('allDates') is not True
+                or item.get('missingDate') is not False or type(item['extended']) is not bool
+                or type(item['limited']) is not bool or type(item['changes']) is not int
+                or type(item['days']) is not list or type(item['rows']) is not list):
+            raise ValueError()
+        days=[dt.date.fromisoformat(d['date']) for d in item['days']]
+        if days!=sorted(set(days)) or bool(days)!=bool(item['rows']):raise ValueError()
+        changes=0
+        for row in item['rows']:
+            events=row['events']
+            if type(events) is not list or not events or any(type(e) is not dict for e in events):
+                raise ValueError()
+            changes+=len(events)-1
+        if changes!=item['changes']:raise ValueError()
+        mode='extended samples returned' if item['extended'] else 'snapshot fallback'
+        return (f"{mode} | dates {len(days)} | rows {len(item['rows'])} | changes {changes}"
+                + (' | truncated' if item['limited'] else ''))
+    except (ValueError,TypeError,KeyError,OverflowError,RecursionError):return 'UNKNOWN history format'
+
+
+def local_history():
+    raw=command('curl','-qfsS','--max-time','5','--max-filesize','131072',
+                '--unix-socket','/var/lib/dawn-api/sockets/public/http.sock',
+                'http://localhost'+MAP_REPORT+'?history=1')
+    return history_coverage(raw)
+
+
 def map_evidence():
     # Read the saved, fixed-scope report; no broker jobs, owner writes or new probes.
     # Use the normal cached public URL so we measure the same view as visitors.
@@ -553,6 +619,8 @@ def worker_source(now=None,root=Path('/opt/dawn-worker')):
     return evidence+' | '+heartbeat+' | container '+cid[:12]
 
 
+REPORT_VIEWS=('views/published-field.php','views/standards.php')
+
 def website_source():
     import hashlib
     base=read('/opt/dawn-web/website-revision')
@@ -565,11 +633,22 @@ def website_source():
            '--filter','label=com.docker.compose.service=website')
     cid=command(*query)
     if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN expected one running website'
-    names=['/srv/web/'+p for p in WEB_FILES]
+    # These views were added at different releases. Trust the recorded tree to
+    # select which are required, never a successful file probe in the container.
+    try:
+        extra=sp.check_output(['git','-C',checkout,'--no-replace-objects','ls-tree','-z',
+                               '--name-only',rev,'--',*REPORT_VIEWS],stderr=sp.DEVNULL,timeout=5)
+        if extra and not extra.endswith(b'\0'):return 'UNKNOWN recorded report views'
+        report_paths=tuple(name.decode('ascii') for name in extra.split(b'\0')[:-1])
+        if len(set(report_paths))!=len(report_paths) or any(path not in REPORT_VIEWS for path in report_paths):
+            return 'UNKNOWN recorded report views'
+    except (OSError,sp.SubprocessError,UnicodeError):return 'UNKNOWN recorded report views'
+    selected=WEB_FILES+report_paths
+    names=['/srv/web/'+p for p in selected]
     rows=command('docker','exec',cid,'/usr/bin/sha256sum',*names).splitlines()
     if len(rows)!=len(names):return 'UNKNOWN website files'
     changed=[]
-    for path,name,row in zip(WEB_FILES,names,rows):
+    for path,name,row in zip(selected,names,rows):
         if not re.fullmatch('[a-f0-9]{64}  '+re.escape(name),row):return 'UNKNOWN website checksum'
         try:
             blob=sp.check_output(['git','-C',checkout,'--no-replace-objects','cat-file','blob',rev+':'+path],
@@ -754,6 +833,7 @@ def report(full=True):
         if full:
             print('Public API source',api_source())
             map_evidence()
+            print("Local observation history",local_history())
             if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')
     if full:
         handover(detected,end)

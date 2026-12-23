@@ -105,14 +105,13 @@ The intended approval portal is publish.dawnbringer.net. The draft assistant is 
 
 Use patch.py from this repository on the managed installation only. The site.py development timer cannot install host services. This separate timer does not fetch application source or extend development mode. It rebuilds from the existing PHP 8.4 Apache Bookworm, nginx 1.28 Alpine, Debian Trixie and Python 3.12 slim image lines. It refreshes container OS packages as well as security fixes. Upstream updates must exist on those lines. A distribution series change, runtime series change or runtime downgrade stops the rollout.
 
-Download into a private directory on each host and verify the checksum against the reviewed commit before invoking sudo.
+Use a private, trusted checkout on each host at the exact reviewed commit with successful CI. Keep `site.py`, `patch.py`, `monitor.py` and `SHA256SUMS` together. From the repository root verify the complete checkout before running anything as root.
 
 ```bash
-curl -qfsSLo patch.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/dfa333726d0344ba003b0adb0e8e95670a0947e311d727457cc47217190baaf2/patch.py
-echo '35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070  patch.py' | sha256sum -c -
+sha256sum --strict -c SHA256SUMS
 ```
 
-Only after a successful checksum use one of the following commands.
+For an existing timer use the **Existing hosts with the release agent** instructions below. Only for a first installation on a managed application host with no existing Dawn patcher, run the matching command after successful verification.
 
 - Debian with staging and API uses `sudo /usr/bin/python3 -I patch.py install server`.
 - Ubuntu with an enrolled worker uses `sudo /usr/bin/python3 -I patch.py install worker`.
@@ -132,9 +131,15 @@ sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py disable "$ROLE"
 
 The commands show status, show logs, request an immediate update and disable future checks respectively. Choose just the operation you need. Status includes available backup save and isolated verification unit results, not proof of off-host retention. Compare timestamps with the six-hour backup and weekly verification schedule. No live database restore is performed.
 
-The installer compares application file hashes, package inventories and runtime versions, checks candidates without credentials or network, then verifies image IDs and health again after switching. The cache uses a dedicated tag to avoid retagging shared nginx images. Fixed source, runtime, tested and previous tags are reused. Build cache and untagged layers still consume disk. No Docker-wide pruning is performed.
+The installer compares application file hashes, package inventories and runtime versions, checks candidates without credentials or network, then verifies image IDs and health again after switching. The cache uses a dedicated tag to avoid retagging shared nginx images. Fixed source, runtime and tested tags are reused. Each managed runtime has at most two rollback tags, `previous` and `previous-alt`. Build cache and untagged layers still consume disk. No Docker-wide pruning is performed.
 
 On failure the updater attempts to restore the prior group. Inspect /opt/dawn-patch/*.pending and service logs if rollback fails. The next run attempts recovery before another switch, holding if another deployment replaced the affected images. Do not remove pending records or previous images during recovery. Investigate lock contention and free space before retrying. Keep all backup, certificate and credential management procedures intact.
+
+### Keeping the last successful rollback through another attempt
+
+A completed patch receipt selects one rollback slot for its group. Existing receipts without the slot field select `previous`. The next changed candidate uses the other slot and checks the recorded image ID before touching the running services. A failed trial recovers the prior running images and leaves the completed receipt and its rollback slot intact. The patcher replaces that receipt only after the new images pass both health probes. These two slots protect a single operator rollback. They do not provide a general image history.
+
+For an existing deployment, check the current monitor output and resolve pending recovery with the matching installed patcher before upgrading. Keep both tags and the journals. Use the reviewed and checksum-verified installer on each host independently as described below. Keep the approved `patch.py`, `monitor.py` and `site.py` from the same release together. The server refresh checks the installed patcher digest first. Installing the new patcher does not change the existing development deadline or install a new source poller. Do not downgrade the patcher while a receipt or pending operation uses an alternate slot. A source change after a patch may supersede that receipt. The image identity and configuration checks still apply.
 
 ### Reverting a completed runtime update
 
@@ -203,6 +208,10 @@ For a short screenshot of installed updater versions, use the same verified moni
 - Mail worker — `sudo /usr/bin/python3 -I monitor.py --updaters worker`
 
 This mode reads local files only. It prints full SHA-256 fingerprints of the application patcher and either the temporary server poller or the worker updater and its original backup. MATCH means the file matches the reviewed pin. ORIGINAL means the worker still has the earlier updater. DIFFERENT needs review. UNKNOWN includes missing files and unexpected ownership or permissions. The command exits with status 2 unless all selected files match. Keep the report private. This check is separate from the running container, daily patch result, pending recovery and timer checks in the full report.
+
+The Temporary agent line reports the release-window opt-in separately from the executable checksum. A match does not prove a poll succeeded or that migrations ran. Hold any upgrade if the deadline exceeds the original cutoff, the marker differs from the deadline or file ownership cannot be verified. Do not rearm the window for diagnosis.
+
+The full server monitor also reads the saved Dawnbringer history over the local API socket. Compare the receipt with the returned data. Snapshot fallback means the API returned no extended samples. A receipt alone cannot establish that the database contains a full month of observations. Unknown or truncated results require review. The monitor prints counts only.
 
 To compare with tested commits, append the following optional arguments to the verified monitor command in the private directory. Use the complete site SHA (40 lowercase hex digits) and API SHA (64). Workers accept a full 40 or 64 digit SHA for compatibility with both repository formats. Choose the approved worker revision separately if it differs from the API.
 
@@ -352,6 +361,16 @@ For publish.dawnbringer.net use --private-origin before --dot only behind an exi
 
 From a workstation with Python 3 and outbound HTTPS, run the checksum-verified `verify_release.py`. Use `python3 verify_release.py --saved-details --api-source 207db55d8c3797ad1df1` for the December 22 transport map build. For later builds substitute the expected source fingerprint derived from the tested basic.py, broker.py, observe.py and pgstore.py files. Never copy the expected value from the running endpoint.
 
+Once the reviewed standards feature is deployed on both sides, add `--standards` to the command using the expected `--api-source`. This checks one fixed staging page and one saved JSON response for dawnbringer.net. It requires the versioned 16-check report, at least one observation, consistent totals and correctly scoped source links and times. An older API, an unavailable projection or a second data source fails verification. The checker never follows evidence links. An untested protocol is a valid outcome. This tests the delivery of evidence and does not measure TLS support or prove a service is reachable.
+
+For offline browser rehearsal, use reviewed website, API and installer checkouts with Playwright, a local Chromium executable and the local AMP runtime files listed in the website’s `tests/amp_browser.py`. Include the rendered candidate HTML for `/tools/services/?domain=dawnbringer.net&report=standards` as `standards.html`. Run from the installer checkout.
+
+```bash
+python3 -I standards_browser.py --website ../dawnbringer.net --api ../dawnbringer-api --fixtures ./fixtures --chromium /path/to/chromium
+```
+
+The test intercepts all page requests, invokes the local API in memory against synthetic storage, and blocks broker and DNS calls. It checks that the verifier rejects incomplete responses, accepts the recovered report, and that keyboard refresh shows the new data at 320, 375 and 1280 pixels. This does not exercise a live PHP server, PostgreSQL, host networking or the deployed browser path.
+
 With `--saved-details`, the checker also visits the five fixed saved-record pages and checks their data sources and live links without following those links.
 
 The check downloads the staging HTML and archive JSON, verifies archive ranges, navigation and numeric IDs, then checks the API source, worker counts and saved map projections. It rejects redirects and never follows lookup links or submits jobs. An expired transport cache is valid. An offline worker, missing projection or revision mismatch needs investigation. Omit --api-source for website-only checks. Use a browser separately to confirm AMP rendering and actual interactions.
@@ -399,12 +418,23 @@ Before replacing the installed patcher, check the latest read-only monitor repor
 
 ### Existing hosts with the release agent
 
-Use the verified standalone patcher from the daily image refresh section on each host. In a trusted checkout first run `sha256sum --strict -c SHA256SUMS`. As root run `/usr/bin/python3 -I monitor.py` and check for pending changes, available disk, the current rollback inventory and any failed services. Stop on pending recovery. Omit the combined setup command here because it would also queue the separate MX task.
+Run these checks independently for each host. Use a private checkout at the reviewed main commit after all CI jobs pass. On Debian set `ROLE=server`. On the enrolled worker set `ROLE=worker`. Check the role, reviewed commit ID and checksums before granting privileges. Never run the combined setup command here because it also queues the separate MX task.
 
-* On Debian use `sudo /usr/bin/python3 -I patch.py install server` and then `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status server`.
-* On the enrolled worker use `sudo /usr/bin/python3 -I patch.py install worker` and then `sudo /usr/bin/python3 -I /opt/dawn-patch/patch.py status worker`.
+```bash
+git rev-parse HEAD
+sha256sum --strict -c SHA256SUMS &&
+  sudo /usr/bin/python3 -I monitor.py --updaters "$ROLE"
+```
 
-Installation builds and probes the candidates. The independent daily job performs the switch when a tested image changes. After the first scheduled check confirm successful execution, the matching patcher digest, application health and previous image IDs on each host. Retain the prior verified installer. An installer update alone does not prove a successful image switch. Leave the existing temporary development poller untouched.
+Confirm available disk and rollback inventory. Resolve failed jobs and pending recovery first. This upgrade accepts only the reviewed single-slot patcher beginning `38953085ac68` or the already installed matching candidate. An old digest will show as different on the first report. The compact monitor also compares the separate development poller or worker script and can exit nonzero for those files. Review each line independently. Use the checksum-verified checkout’s `sudo /usr/bin/python3 -I patch.py status "$ROLE"` and full `sudo /usr/bin/python3 -I monitor.py` for operating evidence. The installer checks the full digest and requires an enabled, active patch timer and an idle patch service. Stop on any other mismatch.
+
+```bash
+sha256sum --strict -c SHA256SUMS &&
+  sudo /usr/bin/python3 -I site.py --refresh-patcher "$ROLE" &&
+  sudo /usr/bin/python3 -I monitor.py --updaters "$ROLE"
+```
+
+The candidate runs a build and health rehearsal before replacement. The installer rechecks the patch lock, pending journals, timer and old file, saves the previous executable at `/opt/dawn-patch/patch.before-slots` and atomically replaces only the patcher. Repeat runs with the matching executable skip the rehearsal. It does not enable timers, queue MX, change the development poller, switch images or restart services. Do not copy the backup into service while alternate-slot journals exist. Use the matching installed patcher for image rollback. After the first scheduled check confirm successful execution, the matching digest, application health and previous image IDs on each host. An installer update alone does not prove a successful image switch.
 
 ### Reuse staging connections
 
