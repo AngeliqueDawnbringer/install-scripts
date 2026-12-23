@@ -1172,7 +1172,7 @@ class MigrationAgent(unittest.TestCase):
         d=self.d=Path(tmp.name)
         for k in ('site','api'):(d/k).touch()
         (d/'dev.py').write_bytes(Path(g['__file__']).read_bytes())
-        (d/'until').write_text('1900000000')
+        (d/'until').write_text('1798250200')
         (d/'api-active').write_text('b'*64)
         self.blob=b'local fixture'
         self.request=b'history-v1\n'
@@ -1193,7 +1193,7 @@ class MigrationAgent(unittest.TestCase):
         self.fail=False
         for ctx in (patch.dict(g,DEV=d,API=d,PATCH_PATH=d/'unused',read=read,run=execute,
                         MIGRATIONS={'history-v1':('a'*64,'migrations/history.sh',hashlib.sha256(self.blob).hexdigest())}),
-                    patch('time.time',return_value=1800000000),patch('subprocess.check_output',side_effect=output)):
+                    patch('time.time',return_value=1798250000),patch('subprocess.check_output',side_effect=output)):
             ctx.start()
             self.addCleanup(ctx.stop)
         g['migration_tick']()
@@ -1204,9 +1204,9 @@ class MigrationAgent(unittest.TestCase):
         g['migration_tick']()
         g['enable_migrations']()
         g['migration_tick']()
-        self.assertEqual(self.calls,[('enable','1900000000','b'*64)])
-        self.assertEqual(json.loads((self.d/'history-v1.done').read_text())['verified'],1800000000)
-        self.assertEqual((self.d/'until').read_text(),'1900000000')
+        self.assertEqual(self.calls,[('enable','1798250200','b'*64)])
+        self.assertEqual(json.loads((self.d/'history-v1.done').read_text())['verified'],1798250000)
+        self.assertEqual((self.d/'until').read_text(),'1798250200')
 
     def test_held_on_failure(self):
         self.fail=True
@@ -1216,13 +1216,30 @@ class MigrationAgent(unittest.TestCase):
         self.assertTrue((self.d/'history-v1.attempt').exists())
         self.assertFalse((self.d/'history-v1.done').exists())
 
+    def test_catalogue_expiry_is_bounded_even_for_manual_approval(self):
+        (self.d/'until').write_text(str(g['WINDOW_END']+1))
+        with self.assertRaisesRegex(RuntimeError,'window'):
+            g['enable_migrations']()
+        with self.assertRaisesRegex(RuntimeError,'window'):
+            g['migration_tick']()
+        self.assertFalse(self.calls)
+
+    def test_changed_catalogue_needs_matching_approval(self):
+        _,helper,digest=g['MIGRATIONS']['history-v1']
+        with patch.dict(g['MIGRATIONS'],{'history-v1':('c'*64,helper,digest)}):
+            g['migration_tick']()
+            self.assertFalse(self.calls)
+            g['enable_migrations']()
+            g['migration_tick']()
+            self.assertEqual(len(self.calls),1)
+
     def test_pins(self):
         for req in (b'../outside\n',b'history-v1\nenable',b'x'*65,b'history-v2\n'):
             self.request=req
             with self.assertRaises(RuntimeError):g['migration_tick']()
         self.request=b'history-v1\n'
-        self.changes='pgstore.py'
-        with self.assertRaisesRegex(RuntimeError,'runtime'):g['migration_tick']()
+        for self.changes in (*g['API_FILES'],'debian/README.md','migrations/history.sh'):
+            with self.assertRaisesRegex(RuntimeError,'runtime'):g['migration_tick']()
         self.changes=''
         self.blob=b'changed'
         with self.assertRaisesRegex(RuntimeError,'checksum'):g['migration_tick']()
@@ -1234,7 +1251,7 @@ class MigrationAgent(unittest.TestCase):
             g['migration_tick']()
             (self.d/key).unlink()
         with patch('time.time',return_value=1900000001):g['migration_tick']()
-        (self.d/'until').write_text('1900000001')
+        (self.d/'until').write_text('1798250201')
         g['migration_tick']()
         self.assertFalse(self.calls)
 
