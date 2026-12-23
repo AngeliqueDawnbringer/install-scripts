@@ -1237,3 +1237,72 @@ class MigrationAgent(unittest.TestCase):
         (self.d/'until').write_text('1900000001')
         g['migration_tick']()
         self.assertFalse(self.calls)
+
+class TemporaryAgent(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        self.end=str(g['WINDOW_END'])
+        for key in ('until','release-window'):(d/key).write_text(self.end)
+        self.old=Path(g['__file__']).read_bytes()
+        (d/'dev.py').write_bytes(self.old)
+        self.new=self.old+b'\n# test update\n'
+        sha=lambda b:g['hashlib'].sha256(b).hexdigest()
+        self.runinfo=dict(status='completed',conclusion='success',event='push',workflow_id=462593177,
+            path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),
+            head_repository=dict(id=1505700211),head_branch='main',head_sha='a'*64,run_number=166)
+        self.files={'agent-release.json':json.dumps({'from':sha(self.old),'to':sha(self.new),'until':int(self.end)}).encode(),
+            'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),
+            'site.py':self.new,'SHA256SUMS':(sha(self.new)+'  site.py\n').encode()}
+        def fetch(url):
+            if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
+            return self.files[url.split('/')[-1]]
+        def activate(*args):
+            self.assertEqual(args[-2:],('--accept-window-release',self.end))
+            (d/'dev.py').write_bytes(Path(args[2]).read_bytes())
+        self.fetch=Mock(side_effect=fetch)
+        self.run=Mock(side_effect=activate)
+        for ctx in (patch.dict(g,DEV=d,PATCH_PATH=d/'unused',release_fetch=self.fetch,run=self.run),
+                    patch('time.time',return_value=int(self.end)-100)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_once(self):
+        g['window_update']()
+        self.assertEqual((self.d/'dev.py').read_bytes(),self.new)
+        self.assertEqual((self.d/'until').read_text(),self.end)
+        self.assertEqual((self.d/'release-number').read_text(),'166')
+        self.run.assert_called_once()
+
+    def test_no_extension(self):
+        with patch('time.time',return_value=int(self.end)):g['window_update']()
+        (self.d/'until').write_text(str(int(self.end)+1))
+        with self.assertRaises(RuntimeError):g['window_update']()
+        (self.d/'until').write_text(str(int(self.end)-1))
+        g['window_update']()
+        self.fetch.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_invalid(self):
+        self.runinfo['conclusion']='failure'
+        g['window_update']()
+        self.runinfo['conclusion']='success'
+        self.runinfo['head_branch']='topic'
+        with self.assertRaises(RuntimeError):g['window_update']()
+        self.runinfo['head_branch']='main'
+        for key in ('dawn.yml','site.py','SHA256SUMS'):
+            old=self.files[key]
+            self.files[key]=b'changed'
+            with self.assertRaises(RuntimeError):g['window_update']()
+            self.files[key]=old
+        self.run.assert_not_called()
+
+    def test_expired_during_fetch(self):
+        fn=self.fetch.side_effect
+        def expire(url):
+            if url.endswith('SHA256SUMS'):(self.d/'until').unlink()
+            return fn(url)
+        self.fetch.side_effect=expire
+        g['check_window_update']()
+        self.run.assert_not_called()
