@@ -563,3 +563,19 @@ The installer repository and owner account are trusted for root code during
 this opt-in window. Protect both. API staging cannot publish agent releases.
 Do not skip an intermediate release until its activation has been confirmed.
 Only an unchanged window can renew catalog approval. Holds remain in effect.
+
+### Temporary mail worker agent updates
+
+The Debian API deployment already includes the broker and observer.
+Workers use mTLS to submit results to the broker. They have no observation
+database, migration credentials or local history to upgrade. Normal application
+updates remain independent of agent updates.
+
+On a previously enrolled worker with an active development timer, the
+verified site.py option `--arm-worker-window` opts the temporary agent into
+the same reviewed installer releases. It backs up dev.py and preserves the
+signed manager, worker source updater, certificates, maintenance and patch
+timers. The existing worker poll checks releases following source updates.
+The earlier of the original worker deadline and 2026-12-26 01:56:57 UTC
+applies. There is no new development window. On expiry the ordinary worker
+update path resumes. Never use the API migration command on a worker.
