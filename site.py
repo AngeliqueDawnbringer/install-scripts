@@ -268,6 +268,81 @@ def source_verify(previous,candidate):
     require(new[:len(old)]==old and len(new) in (len(old),len(old)+1),'Source candidate replaced runtime layers')
     require(oldconfig==newconfig,'Source candidate changed runtime configuration')
 
+# Single reviewed staging baseline. Never execute infrastructure from a moving ref.
+CACHE_REV='e2f1b9ff49aa68e35e02166d7b13ba772eee4f4b'
+CACHE_HASH='5c602477087d7cd3b9c2edc8872f58a0b0b0d6a3b2b59a73d5cc6857f540f7b6'
+
+def cache_switch(candidate,previous):
+    marker=BASE/'website-revision'
+    hold=BASE/'cache-v1.attempt'
+    def compose(root):
+        return ['docker','compose','--env-file','/dev/null','-f',root/'stack/compose.yaml']
+    def image(root):
+        cid=read(*compose(root),'ps','-q','cache')
+        require(cid and read('docker','port',cid,'8080/tcp')=='127.0.0.1:18081','Check cache port')
+        return read('docker','inspect','-f','{{.Image}}',cid)
+    def replace(root):
+        extra=[]
+        if tag=='dawn-patch-cache:active':
+            override=BASE/'cache-v1-image.json'
+            write(override,json.dumps({'services':{'cache':{'image':tag}}}))
+            extra=['-f',override]
+        run(*compose(root),*extra,'up','-d','--no-build','--pull','never','--no-deps','--force-recreate',
+            '--wait','--wait-timeout','90','cache')
+        require(image(root)==current,'Unexpected cache image')
+    conf=candidate/'stack/cache.conf'
+    require(hashlib.sha256(conf.read_bytes()).hexdigest()==CACHE_HASH and not conf.is_symlink(),
+            'Unexpected cache config')
+    current=image(previous)
+    tag=read('docker','inspect','-f','{{.Config.Image}}',read(*compose(previous),'ps','-q','cache'))
+    require(tag in ('nginx:1.28-alpine','dawn-patch-cache:active'),'Unknown cache tag')
+    require(re.fullmatch('sha256:[0-9a-f]{64}',current) and
+        read('docker','image','inspect','-f','{{.Id}}',tag)==current,
+        'Cache tag drift. Keep the existing image.')
+    run('docker','run','--rm','--pull','never','--user','101:101','--read-only','--network','none',
+        '--cap-drop','ALL','--security-opt','no-new-privileges','--tmpfs','/tmp:rw,noexec,nosuid,size=80m',
+        '-v',str(conf)+':/etc/nginx/nginx.conf:ro','--entrypoint','nginx',current,'-t')
+    check()
+    require(window_deadline()==(DEV/'release-window').read_text() and marker.read_text().strip()==FPM_REV
+            and not hold.exists(),'Cache change not authorised')
+    write(hold,CACHE_REV)
+    try:
+        replace(candidate)
+        check()
+        for path in ('/','/blog/','/api/articles/latest'):
+            hdr=read('curl','-qfsS','--noproxy','*','--max-time','10','-D','-','-o','/dev/null',
+                'http://127.0.0.1:18081'+path)
+            require('x-dawn-cache-policy: get-only-v1' in hdr.lower().splitlines(),'Cache policy missing')
+        write(marker,CACHE_REV+'\n')
+    except BaseException:
+        replace(previous)
+        check()
+        raise
+    hold.rename(BASE/'cache-v1.done')
+
+def cache_upgrade(git,remote):
+    if REV!=FPM_REV or not (DEV/'release-window').is_file() or (DEV/'worker').exists():return
+    if (BASE/'cache-v1.attempt').exists() or (BASE/'cache-v1.done').exists():return
+    if (DEV/'release-window').read_text()!=window_deadline():return
+    if not (BASE/'staging-active').is_file():return
+    candidate=BASE/CACHE_REV
+    if not candidate.exists():
+        run(*git,'fetch','--quiet','--no-tags','--no-recurse-submodules',remote,'refs/pull/47/head')
+        require(read(*git,'rev-parse','FETCH_HEAD')==CACHE_REV,'Reviewed cache revision changed')
+        run(*git,'worktree','add','--detach',candidate,CACHE_REV,umask=0o022)
+    require(not candidate.is_symlink() and read('git','-C',candidate,'rev-parse','HEAD')==CACHE_REV
+        and not read('git','-C',candidate,'status','--porcelain'),'Check pinned cache worktree')
+    run(*git,'diff','--exit-code',FPM_REV,CACHE_REV,'--','stack',':(exclude)stack/cache.conf',':(exclude)stack/README.md')
+    cache_switch(candidate,SRC)
+
+def source_allowed(git,target):
+    # During rollout staging may still be on the previous reviewed stack.
+    for baseline in ((CACHE_REV,FPM_REV) if REV==CACHE_REV else (REV,)):
+        if allowed(run(*git,'diff','--no-renames','--name-only','-z',baseline,target,capture=True)):
+            return True
+    return False
+
+
 def deploy_promoted():
     require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
     require(KEY.is_file() and (BASE/".managed").is_file() and (BASE/"ready").is_file()
@@ -277,6 +352,13 @@ def deploy_promoted():
     remote="git@github.com:"+REPO+".git"
     run(*git,"fetch","--quiet","--no-tags","--no-recurse-submodules",remote,"+"+CHANNEL+":refs/dawn/staging")
     target=read(*git,"rev-parse","refs/dawn/staging^{commit}")
+    if REV==FPM_REV and (DEV/'release-window').is_file():
+        try:
+            cache_upgrade(git,remote)
+        except Exception as error:
+            print("Cache upgrade held:",type(error).__name__,file=sys.stderr,flush=True)
+            if (BASE/'cache-v1.attempt').exists():raise
+        if (BASE/'website-revision').read_text().strip()==CACHE_REV:return
     marker=BASE/"staging-active"
     failed=BASE/"staging-failed"
     prior=marker.read_text().strip() if marker.exists() else REV
@@ -285,7 +367,7 @@ def deploy_promoted():
         return
     require(not failed.exists() or failed.read_text().strip()!=target,"Release held after failure")
     run(*git,"merge-base","--is-ancestor",prior,target)
-    require(allowed(run(*git,"diff","--no-renames","--name-only","-z",REV,target,capture=True)),
+    require(source_allowed(git,target),
             "Infrastructure or database changes require a manual upgrade")
     if not run(*git,"diff","--name-only","-z",prior,target,"--","app","views","public",capture=True):
         print("No website runtime changes. Keeping",prior,"for",target)
@@ -557,6 +639,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        '3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',
         '009ce2fb944e2c38a0568a638cb80d0a69512f2efdcc1ebb8d0a07a48a500282',
         'aaf7a0a97af9e83ec5df43dfb20d525c1e97a4ffcfcf55a7aaee82c63dda427b',
         '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',
@@ -949,6 +1032,7 @@ def agent_status():
     for name in ('api-active','api-failed','until'):
         path=DEV/name
         if path.is_file():print(name,path.read_text().strip())
+    print('GET-only cache baseline',REV==CACHE_REV,'release opt-in',(DEV/'release-window').is_file())
     print('Window','active' if active() else 'closed')
     ready=active() and (DEV/'agent.json').exists() and (DEV/'agent.json').read_text()==manifest()
     status='waiting' if ready else 'inactive'
@@ -1135,8 +1219,8 @@ def dispatch(args):
     if args==['--migrate-fpm']:return switch_fpm()
     if args==['--enable-service-map']:return enable_service_map()
     marker=BASE/'website-revision'
-    if marker.is_file() and marker.read_text().strip()==FPM_REV:
-        REV=FPM_REV
+    if marker.is_file() and marker.read_text().strip() in (FPM_REV,CACHE_REV):
+        REV=marker.read_text().strip()
         SRC=BASE/REV
         if not args:
             check()
