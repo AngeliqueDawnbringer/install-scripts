@@ -1,5 +1,33 @@
 # Debian and Ubuntu installers
 
+## Switch managed staging to PHP-FPM
+
+For an existing Debian staging installation, use a verified checkout of this installer release. Keep a second terminal available. The switch briefly recreates the website, private publisher and cache. It leaves the host nginx virtual host, PostgreSQL, API, legacy website and timer deadlines unchanged. Do not start a new development window.
+
+```bash
+sha256sum --strict -c SHA256SUMS &&
+sudo /usr/bin/python3 -I site.py --migrate-fpm &&
+sudo /usr/bin/python3 -I archive_health.py
+```
+
+The pinned web baseline is [f01bcac289](https://github.com/AngeliqueDawnbringer/dawnbringer.net/commit/f01bcac289bb8c4f6815af16aace20814d292aa3). The cache talks to PHP-FPM through a private socket. The publisher keeps its own loopback nginx listener and separate socket. An existing image patcher is upgraded with a checksum-pinned copy. The development updater keeps its existing deadline.
+
+A pending patch, unknown updater, concurrent update, divergent release, insufficient space or failing initial page check stops migration before activation. If the lock is busy, wait for the other update to finish and retry. Never bypass these guards. On failed activation the installer restores previous images and markers and rechecks the old services. The printed root-only backup directory contains image IDs and previous management files. Keep it until the release is accepted. If rollback itself fails, stop and inspect before attempting any further change.
+
+After migration, check that the website, cache and publisher show healthy in `sudo docker ps`, the publisher rejects unauthenticated requests, and archive probes return 200. Review the sanitized diagnostic counters if 503s recur. Existing Apache hosts remain on the old patch path until explicitly migrated.
+
+## Enable the saved Dawnbringer Service Map observations
+
+After the exact API release `ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b` is active, run the fixed-scope helper from the same verified installer checkout:
+
+```bash
+sha256sum --strict -c SHA256SUMS &&
+sudo /usr/bin/python3 -I site.py --enable-service-map
+```
+
+The helper only extends the existing administrator approval for `dawnbringer.net` with passive address, nameserver, TLSA, registrar, expiry and DNSSEC observations. It preserves the approval token and mode, runs the existing observer once, and reads all six saved fields back through the public report API. Before any observation it requires the exact reviewed API commit, matching local and public source IDs, and one identical running image ID and managed tag across public, broker and observer (the revision tag, `dev-blue`, `dev-green` or `patch-current`). It rejects mixed colours, stopped containers and drift between the running image and its tag. It records that proof for `--agent-status`, acquires the API deployment locks and refuses a missing managed installation, pending patch recovery, untested API revision or closed development window. Re-running it is safe and idempotent. It does not change host packages, nginx, Docker, PostgreSQL versions, unrelated domains, timers or the development deadline.
+
+
 Only launchers live here. Review the scripts before running them. Use a trusted private repository with a protected main branch. Its code runs with installation privileges.
 
 ## Debian host inventory
@@ -120,15 +148,20 @@ The installed development poller has no schema deployment step. Do not reinstall
 
 Use only on the Debian server during an active development window. Check the monitoring report first. Resolve any pending patch recovery before continuing. Install the matching patch.py above first if the independent timer is present. The site updater checks the installed patcher for compatibility. Neither command changes the worker updater.
 
-In a new private directory run this block once. It checks the downloaded file and the previous updater version before atomically replacing only the polling executable. The two deadline checks must print the same value.
+In a new private directory run this block once using `REV` set to the complete commit SHA of a reviewed, successful installer main CI run. It checks the downloaded file and the previous updater version before atomically replacing only the polling executable. The two deadline checks must print the same value. The reviewed website supply-chain workflow at `.github/workflows/supply.yml` is permitted as CI metadata, not copied into the runtime build archive. Other workflow files, Compose, SQL and host changes are still outside the automatic website update scope. A metadata-only release does not recreate a container.
 
 ```bash
 (
   set -eu
   umask 077
+  test "${#REV}" = 64
   cd "$(mktemp -d)"
-  curl -qfsSLo site.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/site.py
-  echo '36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc  site.py' | sha256sum -c -
+  base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
+  curl -qfsSLo site.py "$base/site.py"
+  curl -qfsSLo SHA256SUMS "$base/SHA256SUMS"
+  grep -E '^[0-9a-f]{64}  site[.]py$' SHA256SUMS >site.sha256
+  test "$(wc -l <site.sha256)" = 1
+  sha256sum --strict -c site.sha256
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
   sudo /usr/bin/python3 -I site.py --refresh-server
   sudo date -u -d "@$(sudo cat /opt/dawn-dev/until)"
@@ -138,22 +171,38 @@ In a new private directory run this block once. It checks the downloaded file an
 
 Future application deployments alternate dev-blue and dev-green API tags and check image IDs on switch and rollback. This bounds new development tags. Services still restart individually. Existing SHA tags, stopped containers and Docker build cache remain untouched. Low disk space holds the next switch. A pending patch recovery blocks development for that group. Recheck service status and running images after the next change. The public status feed includes source_id, the first 20 hex characters of SHA-256 over the concatenated binary SHA-256 digests of basic.py, broker.py, observe.py and pgstore.py in that order. Compare that with the tested sources. It identifies public API code independently of the recorded Git revision and Docker image ID.
 
+The temporary source poller builds on the verified currently running application image, not a freshly pulled upstream runtime. This retains the already installed PHP, Python and distribution package patches. Website builds replace the same application paths copied by the reviewed stack Dockerfile, including removing obsolete views. API builds update only the four supported source files and leave the other runtime files unchanged. Build network access is disabled. A candidate must preserve the previous image's filesystem layer prefix, user, environment, startup and existing health-check configuration before the normal isolated checks and switch. The daily patch timer independently rebuilds runtimes from the approved base series; source promotions do not replace its maintenance. Each source update adds at most one filesystem layer. The poller holds before building when the running image already has 90 layers; have the operator review a fresh tested runtime rebuild before more source releases. The patch timer may report unchanged when no package or source fingerprint changed, so do not assume it flattened the active image. Never globally prune Docker to resolve a layer-budget hold.
+
 ## Host checks and development handover
 
-Use a private working directory on each host. The following monitor is read-only. It runs once unless you add `--watch`. Validate the checksum before running with sudo.
+Use a private working directory on each host. The following monitor is read-only. It runs once unless you add `--watch`. Select `REV` from a reviewed, successful installer main CI run (the complete commit SHA). Fetch both the monitor and its checksum manifest from that immutable revision, rather than pairing a changing main branch with an older hard-coded hash.
 
 ```bash
 (
   set -eu
   umask 077
+  test "${#REV}" = 64
   cd "$(mktemp -d)"
-  curl -qfsSLo monitor.py https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/monitor.py
-  echo '850a0d025eeca6d1d654836d3be1d7cbf247f9cbd56212bc7d71b503d4f2ab83  monitor.py' | sha256sum -c -
+  base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
+  curl -qfsSLo monitor.py "$base/monitor.py"
+  curl -qfsSLo SHA256SUMS "$base/SHA256SUMS"
+  grep -E '^[0-9a-f]{64}  monitor[.]py$' SHA256SUMS >monitor.sha256
+  test "$(wc -l <monitor.sha256)" = 1
+  sha256sum --strict -c monitor.sha256
   sudo /usr/bin/python3 -I monitor.py
 )
 ```
 
+On Debian, the full monitor check also reads the fixed Dawnbringer Service Map report through the local public API socket and through the normal cached public HTTPS URL. It reports the activation receipt separately from both current report projections, including observation age and the number of six expected fields published. A field marked unknown is inconclusive rather than absent. Missing fields are named; DNS record values are not printed. These are passive saved-report reads, not new worker jobs, container health checks or automated recovery actions. A local/public difference may be the HTTP cache; compare report dates before investigating. The activation receipt alone does not establish that the current report is populated.
+
 The rollback inventory checks the managed Compose path and file digest against the last successful patch before comparing image IDs. It holds a mixed API inventory or pending worker recovery. Missing evidence or a changed deployment needs operator review. Matching IDs and configuration alone cannot establish service health.
+
+For a short screenshot of installed updater versions, use the same verified monitor and select one command on the corresponding machine.
+
+- Debian server — `sudo /usr/bin/python3 -I monitor.py --updaters server`
+- Mail worker — `sudo /usr/bin/python3 -I monitor.py --updaters worker`
+
+This mode reads local files only. It prints full SHA-256 fingerprints of the application patcher and either the temporary server poller or the worker updater and its original backup. MATCH means the file matches the reviewed pin. ORIGINAL means the worker still has the earlier updater. DIFFERENT needs review. UNKNOWN includes missing files and unexpected ownership or permissions. The command exits with status 2 unless all selected files match. Keep the report private. This check is separate from the running container, daily patch result, pending recovery and timer checks in the full report.
 
 To compare with tested commits, append the following optional arguments to the verified monitor command in the private directory. Use the complete site SHA (40 lowercase hex digits) and API SHA (64). Workers accept a full 40 or 64 digit SHA for compatibility with both repository formats. Choose the approved worker revision separately if it differs from the API.
 
@@ -276,6 +325,8 @@ The public release verifier expects one initial request and two conditional read
 
 Run the read-only monitor separately on the Debian server and the worker. Compare the installed patcher fingerprint with the reviewed release. A mismatch merits inspection before any installer change. The monitor reads the most recent systemd service result and reports the time since completion on this boot. A successful check may find no new image. A running timer alone cannot establish that the last build passed. Investigate FAILED immediately and STALE after 30 hours. UNKNOWN includes reboots or missing unit properties. Check the journal for the matching service locally and inspect rollback inventory before attempting recovery.
 
+The full Debian monitor also reports the exact SHA-256 of the installed temporary source poller and the immutable running API and website image layer counts. Review at 80 layers and hold source builds at 90; plan a tested scoped runtime refresh rather than pruning or discarding security patches. Missing or divergent images are UNKNOWN. The monitor never flattens or changes images.
+
 The monitor flags a development deadline later than 26 December 2026 at 02:56:57 Stockholm time and respects earlier recorded cutoffs. It never writes the deadline. At handover confirm stopped development timers, removal of the worker override, and separate active patch timers. Record any unknown backup, isolated restore, certificate, image retention, health or disk evidence as an open item.
 
 ### Private review rehearsal for article 1108
@@ -286,7 +337,7 @@ Use the Debian staging host and a reviewer account. The commands below use the t
 (
   set -eu
   sha256sum -c - <<'SUMS'
-27771050e3cd2e61635918894e29fb188c93628fa79bbe3fa7df7169f9b6304d  editor.py
+cd6735cadf829c600e9e06b7e1933201d028847c364e50fa33af370341e4c58c  editor.py
 d3ca385e6222845ff8b1f480595a4eac78bec0e4ecd73caa444602b63cb9be61  drafts.py
 SUMS
   sudo /usr/bin/python3 -I editor.py 1108 --dot
@@ -309,7 +360,7 @@ The check downloads the staging HTML and archive JSON, verifies archive ranges, 
 
 The Service Map also distinguishes a current null MX verdict from an absent MX record. Both use the existing short-lived queue result. After the optional migration, an expired negative answer appears as last known with its original UTC date. An accepted positive MX answer clears that negative even if it lacks individual mail servers. The map never submits a job. Live checks still use the one-minute cache.
 
-The normal poller deploys the reader. It does not activate this schema. The migration SQL stays pinned to API commit `97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a`, source `207db55d8c3797ad1df1`. It stores the latest confirmed MTA-STS, TLS-RPT and negative MX verdicts with domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
+The default poller deploys the reader. The opt-in history migration agent can install this schema as a prerequisite. The migration SQL stays pinned to API commit `97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a`, source `207db55d8c3797ad1df1`. It stores the latest confirmed MTA-STS, TLS-RPT and negative MX verdicts with domain, feature and time. The existing observer purge removes entries at 29 days and the map excludes entries at 30 days. Blocking removes matching data. Ordinary worker polls continue using the minute cache.
 
 The transport helper accepts the original revision and source pair above or API commit `67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6` with source `f22685aae8bd6b37edb3`. Use the source fingerprint for the actual approved commit in the verification commands below. The helper rejects crossed pairs, unrecognised release markers, unavailable workers and a failed API deployment marker before enabling or upgrading storage. The existing migration checksums, isolated rehearsal and rollback steps apply to both releases.
 
@@ -451,4 +502,145 @@ For the tested API revision `67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810
 python3 verify_release.py --pooled --feed-retry --details --result-states --saved-details --comparison --article-links --recent-writing --amp-access --saved-policies --search --years --reports --api-source f22685aae8bd6b37edb3
 ```
 
+API revision `ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b` has public source ID `d779b745e61754142a61`. The transport helper recognises this exact tested pair and the earlier reviewed pairs; it still rejects crossed, shortened or unknown revision/source combinations.
+
 For host evidence, use the verified checkout and the full separately approved site and API revisions with the read-only monitor. Compare the worker to its own release. A successful public check does not confirm the broker, the worker image or a private review gateway. Retain the latest healthy images and their rollback records. At the original cutoff on 26 December 2026 at 02:56:57 Stockholm time, stop promotions. After the next polling cycle confirm temporary timers stopped and both daily image timers remain enabled. Do not restart development mode.
+
+## API migration agent
+
+The Debian API poll can consume one approved release ID from
+`migrations/agent-request.txt` at the active API revision. The first release
+is `history-v1` followed by a single LF. The request is in API staging commit
+`baab4cc4484b267bfa3a148611df802134b4958cccd5a3d6660035df0388958b`.
+The catalogue pins API staging `876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a`.
+The helper expects API source ID `8e6aeef16643da2b738e` and uses the same pinned
+SQL. A verified previous receipt still prevents replay. A prior
+`history-v1.attempt` remains a hold, including a failure of the previous
+source check. Inspect the journal, database and backup state before recovery.
+The automatic upgrade requires the exact agent from installer PR 35.
+The agent verifies its digest and rejects subsequent changes to protected paths.
+Both manual approval and automatic execution must fall before the earlier of
+the host deadline and 26 December 2026 at 01:56:57 UTC.
+
+This release applies history-v1 only. Daily confirmations require a separate
+reviewed migration. Before enabling days, rehearse the history disable path
+on a restored PostgreSQL 17 database. Confirm that publishing a report after
+disable stores no new answer history. See [API PR 42](https://github.com/AngeliqueDawnbringer/dawnbringer-api/pull/42)
+for fresh and existing installations.
+Requests carry no commands, arguments, URLs, credentials or SQL.
+
+The trusted host installer must first provision the updated poller using
+`sudo /usr/bin/python3 -I site.py --enable-migrations` from the verified
+installer release. This operation preserves the original deadline and timers.
+Only the API host can enable it. The existing poller cannot install itself
+from an application commit. Do not mount the admin socket or database
+credentials in application containers.
+
+Once provisioned, the next successful API poll consumes the request automatically.
+The installed catalog fixes the exact helper commit, path and SHA-256.
+The helper pins the SQL. Unrecognized releases require a reviewed catalog
+update. An agent upgrade does not clear holds or replay completed migrations.
+The agent checks the active revision, runtime diff, helper bytes, deadline,
+patch status and deployment locks. The helper requires a healthy worker and
+enough space for a private dump and a network-isolated restore. It tests
+the forward migration, permissions, history fixture and disable path on
+that restore before applying the transaction on the API database.
+If needed, the transaction installs or upgrades the transport projection.
+The history seed uses only observations that remain in PostgreSQL.
+A failed postflight disables capture and retains cleanup and transport.
+No live restore or destructive database reset is automated.
+
+Check `--agent-status` and the API unit journal. A receipt at
+`/opt/dawn-dev/history-v1.done` records successful activation, not ongoing
+health. A remaining `history-v1.attempt` indicates an in-progress or held
+operation. Inspect the database state, private backup and journal before
+deciding whether recovery is necessary. A new request cannot reset a hold.
+Retain the private dump under the existing backup policy.
+
+## December server agent releases
+
+The explicit --arm-window bootstrap enables the existing API timer to check
+installer releases. It keeps the original server deadline and refuses a
+deadline later than 2026-12-26 01:56:57 UTC. No timer is created.
+Stopping development removes the local opt-in and migration approval.
+An in-flight migration may finish its health checks or disable capture.
+Live collection and retention do not depend on the installer timer.
+
+For a successor, add the current site.py SHA-256 to refresh_predecessors.
+Update site.py, the monitor digest, tests and SHA256SUMS. Set agent-release.json
+to exactly three keys. Use the installed SHA-256 for "from", the new site.py
+SHA-256 for "to", and the integer 1798250217 for "until". Preserve the guard.
+Release through the installer owner's main push. The API timer checks the
+GitHub workflow identity, original workflow bytes, repository, branch, actor,
+run sequence, successful result, release pair and checksums before activation.
+The installer repository and owner account are trusted for root code during
+this opt-in window. Protect both. API staging cannot publish agent releases.
+Do not skip an intermediate release until its activation has been confirmed.
+Only an unchanged window can renew catalog approval. Holds remain in effect.
+
+### Temporary mail worker agent updates
+
+The Debian API deployment already includes the broker and observer.
+Workers use mTLS to submit results to the broker. They have no observation
+database, migration credentials or local history to upgrade. Normal application
+updates remain independent of agent updates.
+
+On a previously enrolled worker with an active development timer, the
+verified site.py option `--arm-worker-window` opts the temporary agent into
+the same reviewed installer releases. It backs up dev.py and preserves the
+signed manager, worker source updater, certificates, maintenance and patch
+timers. The existing worker poll checks releases following source updates.
+The earlier of the original worker deadline and 2026-12-26 01:56:57 UTC
+applies. There is no new development window. On expiry the ordinary worker
+update path resumes. Never use the API migration command on a worker.
+
+### Staging cache release for website PR 47
+
+The existing opted-in Debian site poll can switch from the FPM baseline to
+the pinned PR 47 worktree during the original window. It checks the complete
+stack diff, reviewed config digest, running image and nginx syntax. Only
+the cache container is recreated. The site lock excludes web patching.
+The existing source poll accepts application changes against either reviewed
+stack during the transition. No general infrastructure path is enabled.
+
+Verify X-Dawn-Cache-Policy get-only-v1 on /, /blog/ and /api/articles/latest,
+meaningful content and a subsequent cache HIT. Check --agent-status and
+the next site poll. If the postflight fails the poll restores the previous
+cache using the same image and leaves cache-v1.attempt for investigation.
+If interrupted, compare website-revision and the running config mount with
+the old and new worktrees under /opt/dawn-web before recovery. Preserve the
+worktrees, attempt marker and logs. A successful release leaves cache-v1.done.
+No database restore, new timer, window extension or worker changes are needed.
+
+### History status before the queue rollout
+
+On the managed API host, run the verified installer checkout's
+`sudo /usr/bin/python3 -I monitor.py --history-status`. The command does
+not install the poller, change timers, clear markers, migrate data or start
+containers. It reads a fixed set of PostgreSQL 17 catalogue flags in a
+read-only transaction. Credentials stay in the database container. Output
+does not include customer records or raw command errors.
+
+Exit 2 means missing, conflicting or incomplete evidence. Preserve any
+attempt marker. A previous helper receipt needs review even when it prevents
+replay. A missing daily migration is expected on history-v1 alone.
+Exit 0 covers the reviewed agent, runtime, receipt ancestry, absence of the
+listed holds and expected schema structure. It does not confirm recent
+collection, backup quality, release eligibility or readiness to cut over.
+Check the separately reported temporary window and follow API ADR-005
+before switching the observer. Never extend the deadline to clear a hold.
+
+## Broker build reporting
+
+On the API host, use a verified checkout and run `sudo python3 -I monitor.py --broker-status`.
+Add `--watch` for JSON lines every 15 seconds. The normal full monitor also prints this report.
+The command reads Docker state locally. It installs nothing and sends nothing externally.
+
+Compare `broker.source_id` with `source_id` at https://api.dawnbringer.net/v1/basic/amp/status.
+The monitor hashes the same four files in the broker container independently.
+Each container report gives its immutable image ID, start time, individual file hashes
+and combined source ID. The separate standby ID covers standby.py, dawn_orders.py and
+release.json in that order. A null result means no stable measurement. A receipt records
+an earlier deployment step and cannot establish current health, routing or worker activity.
+The recorded revision may advance without a change to the running image.
+Single checks exit 2 if the core broker cannot be measured.

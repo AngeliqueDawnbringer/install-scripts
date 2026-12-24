@@ -3,7 +3,102 @@ from pathlib import Path
 from unittest.mock import patch
 import monitor as m
 
+from test_drone_recovery import Recovery
+
+class BrokerBuild(unittest.TestCase):
+    def simulate(self,change=None):
+        inspections=0
+        def fake(*args):
+            nonlocal inspections
+            if args[1]=='ps':
+                if 'name=^/dawn-drone-standby$' in args and change!='extension':return ''
+                return 'a'*64 if change!='duplicate' else 'a'*64+'\n'+'b'*64
+            if args[1]=='inspect':
+                inspections+=1
+                stamp=2 if change=='restart' and inspections>1 else 1
+                return 'sha256:'+'1'*64+' true 2026-12-24T00:00:0'+str(stamp)+'Z'
+            if args[1]=='exec':
+                if change=='bad':return 'private error text'
+                return '\n'.join('2'*64+'  '+p for p in args[4:])
+            raise AssertionError(args)
+        with tempfile.TemporaryDirectory() as folder,patch.object(m,'command',fake):
+            d=Path(folder)
+            (d/'api-active').write_text('f'*64)
+            (d/'drone-standby-v1.done').touch()
+            return m.broker_status(d)
+    def test_build(self):
+        import hashlib
+        r=self.simulate()
+        self.assertEqual(r['broker']['source_id'],hashlib.sha256(bytes.fromhex('2'*256)).hexdigest()[:20])
+        self.assertEqual(r['broker']['files']['/app/broker.py'],'2'*64)
+        self.assertEqual(r['standby_receipt'],'recorded')
+        self.assertIsNone(r['standby'])
+    def test_extension(self):
+        r=self.simulate('extension')
+        self.assertEqual(len(r['standby']['files']),3)
+        self.assertNotEqual(r['standby']['source_id'],r['broker']['source_id'])
+    def test_unavailable(self):
+        for case in ('duplicate','restart','bad'):
+            r=self.simulate(case)
+            self.assertIsNone(r['broker'])
+            self.assertNotIn('private error',json.dumps(r))
+
 class Evidence(unittest.TestCase):
+    def test_map_activation_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            marker=root/'service-map-active'
+            self.assertEqual('No activation receipt recorded',m.map_activation(root,200))
+            value=dict(api='1'*64,source='2'*20,image='sha256:'+'3'*64,checked=100)
+            marker.write_text(json.dumps(value))
+            self.assertIn('earlier or unconfirmed',m.map_activation(root,200))
+            (root/'api-active').write_text(value['api'])
+            self.assertIn('recorded API revision matches',m.map_activation(root,200))
+            self.assertNotIn(value['source'],m.map_activation(root,200))
+            for changed in [dict(checked=True),dict(checked=201),dict(api='private'),dict(image='sha256:private'),dict(extra='private')]:
+                marker.write_text(json.dumps(value|changed))
+                self.assertEqual('UNKNOWN activation receipt',m.map_activation(root,200))
+            marker.unlink()
+            marker.symlink_to(root/'api-active')
+            self.assertEqual('UNKNOWN activation receipt',m.map_activation(root,200))
+
+    def test_map_publication_coverage(self):
+        item=dict(domain='dawnbringer.net',latest='2026-12-22T00:00:00+00:00',
+                  fields=[dict(label=name,latest='private-value') for name in m.MAP_FIELDS])
+        encode=lambda row:json.dumps({'items':[row]})
+        now=1797897600 # 22 December 2026 UTC, 00:00
+        full=m.map_coverage(encode(item),now)
+        self.assertIn('6/6 published',full)
+        self.assertNotIn('private-value',full)
+        self.assertIn('REVIEW exceeds',m.map_coverage(encode(item),now+31*86400))
+        item['fields'].pop()
+        item['fields'][0]['latest']='unknown'
+        coverage=m.map_coverage(encode(item),now)
+        self.assertIn('5/6 published',coverage)
+        self.assertIn('missing: DNSSEC',coverage)
+        self.assertIn('inconclusive: Web addresses',coverage)
+        self.assertEqual('No published report',m.map_coverage(encode({'empty':True}),now))
+        for case in [dict(item,domain='private.example'),dict(item,latest='private'),
+                     dict(item,latest='2026-12-22T00:00:00'),dict(item,latest='2026-12-23T00:00:00+00:00'),
+                     dict(item,fields=item['fields']+[item['fields'][0]]),dict(item,fields=[{'label':'TLSA','latest':None}])]:
+            self.assertEqual('UNKNOWN report format',m.map_coverage(encode(case),now))
+        self.assertEqual('UNKNOWN report unavailable',m.map_coverage('x'*131073,now))
+        self.assertEqual('UNKNOWN report format',m.map_coverage('private',now))
+
+    @patch('monitor.command')
+    def test_map_only_reads_fixed_report(self,run):
+        run.side_effect=['{"items":[{"empty":true}]}','']
+        out=io.StringIO()
+        with patch.object(m,'map_activation',return_value='No activation receipt recorded'),contextlib.redirect_stdout(out):
+            m.map_evidence()
+        self.assertIn('Service Map local No published report',out.getvalue())
+        self.assertIn('Service Map public (cached) UNKNOWN report unavailable',out.getvalue())
+        self.assertEqual([call.args[-1] for call in run.call_args_list],
+                         ['http://localhost'+m.MAP_REPORT,'https://api.dawnbringer.net'+m.MAP_REPORT])
+        for call in run.call_args_list:
+            self.assertIn('--max-filesize',call.args)
+            self.assertNotIn('-X',call.args)
+
     def test_exact_recorded_revisions(self):
         site='1'*40
         api='2'*64
@@ -411,6 +506,37 @@ class WebsiteCode(unittest.TestCase):
             self.assertIn('UNKNOWN',m.website_source())
 
 class ReadinessEvidence(unittest.TestCase):
+    def test_source_layer_budget_no_mutations(self):
+        image='sha256:'+'1'*64
+        layers=['sha256:'+'2'*64]
+        for n,state in ((1,'within'),(79,'within'),(80,'REVIEW'),(89,'REVIEW'),(90,'HOLD'),(120,'HOLD')):
+            with self.subTest(n=n),patch.object(m,'command',return_value=json.dumps(layers*n)) as run:
+                self.assertIn(state,m.source_depth({image}))
+                self.assertIn(str(n)+'/90 layers',m.source_depth({image}))
+                self.assertEqual(run.call_args.args,('docker','image','inspect','--format','{{json .RootFS.Layers}}',image))
+        with patch.object(m,'command') as run:
+            self.assertIn('UNKNOWN',m.source_depth(set()))
+            self.assertIn('UNKNOWN',m.source_depth({image,'sha256:'+'3'*64}))
+            self.assertIn('UNKNOWN',m.source_depth({'unmanaged'}))
+            run.assert_not_called()
+        for invalid in ('','[]','{}','[null]','["private"]'):
+            with patch.object(m,'command',return_value=invalid):
+                self.assertIn('UNKNOWN',m.source_depth({image}))
+    def test_dev_version_fingerprint_only(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'dev.py'
+            self.assertEqual(m.dev_version(path),'UNKNOWN installer')
+            data=b'private synthetic updater content'
+            path.write_bytes(data)
+            digest=hashlib.sha256(data).hexdigest()
+            self.assertEqual(m.dev_version(path),digest+' REVIEW different updater')
+            with patch.object(m,'DEV_SHA',digest):
+                self.assertEqual(m.dev_version(path),digest+' matches reviewed server source poller')
+            link=Path(root)/'link'
+            link.symlink_to(path)
+            self.assertEqual(m.dev_version(link),'UNKNOWN installer')
+
     def test_backup_age_never_hides_failure(self):
         for fault in ('ok','absent','stale','verify-failed','save-disabled','running','missing'):
             def show(*args):
@@ -504,3 +630,122 @@ class WorkerEvidence(unittest.TestCase):
                     return hashlib.sha256(b'observation').hexdigest()+'  /app/observe.py\n'+hashlib.sha256(b'worker').hexdigest()+'  /app/client.py'
                 with patch.object(m,'command',side_effect=docker):
                     self.assertIn('both files match '+rev[:12]+' | recent broker heartbeat 3 s ago',m.worker_source(903,base))
+
+
+class InstalledUpdaters(unittest.TestCase):
+    def setUp(self):
+        import os
+        root=tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.base=Path(root.name).resolve()
+        self.uid=os.geteuid()
+        for folder in ('dawn-patch','dawn-dev','dawn-worker'):
+            (self.base/folder).mkdir(mode=0o700)
+        self.patch=self.base/'dawn-patch/patch.py'
+        self.dev=self.base/'dawn-dev/dev.py'
+        self.worker=self.base/'dawn-worker/update.sh'
+        self.backup=self.worker.with_name('update.sh.before-source-refresh')
+        for path,filename in [(self.patch,'patch.py'),(self.dev,'site.py')]:
+            path.write_bytes(Path(__file__).with_name(filename).read_bytes())
+            path.chmod(0o700)
+
+    def report(self,role):
+        capture=io.StringIO()
+        with contextlib.redirect_stdout(capture),patch.object(m,'command',side_effect=AssertionError):
+            result=m.updater_report(role,self.base,self.uid)
+        return result,capture.getvalue()
+
+    def test_server_pins_and_private_bytes(self):
+        success,output=self.report('server')
+        self.assertTrue(success)
+        self.assertIn(m.DEV_SHA,output)
+        self.assertIn(m.PATCH_SHA,output)
+        self.assertNotIn('update.sh',output)
+        self.dev.write_text('private synthetic marker')
+        success,output=self.report('server')
+        self.assertFalse(success)
+        self.assertIn('dev.py DIFFERENT',output)
+        self.assertNotIn('private synthetic marker',output)
+
+    def test_worker_must_keep_original(self):
+        import hashlib,worker_refresh
+        self.assertEqual((m.WORKER_SHA,m.ORIGINAL_WORKER_SHA),(worker_refresh.REVIEWED,worker_refresh.ORIGINAL))
+        digest=lambda data:hashlib.sha256(data).hexdigest()
+        with patch.object(m,'WORKER_SHA',digest(b'candidate')),patch.object(m,'ORIGINAL_WORKER_SHA',digest(b'old')):
+            self.worker.write_bytes(b'old')
+            self.worker.chmod(0o755)
+            success,output=self.report('worker')
+            self.assertFalse(success)
+            self.assertIn('update.sh ORIGINAL',output)
+            self.assertNotIn('dev.py',output)
+            self.worker.write_bytes(b'candidate')
+            self.assertFalse(self.report('worker')[0])
+            self.backup.write_bytes(b'old')
+            self.backup.chmod(0o600)
+            self.assertTrue(self.report('worker')[0])
+            self.backup.write_bytes(b'other')
+            self.assertFalse(self.report('worker')[0])
+
+    def test_unknown_for_unsafe_or_missing_files(self):
+        self.dev.chmod(0o777)
+        self.assertIn('dev.py UNKNOWN',self.report('server')[1])
+        self.dev.unlink()
+        self.dev.symlink_to(self.patch)
+        self.assertIn('dev.py UNKNOWN',self.report('server')[1])
+        self.dev.unlink()
+        self.dev.write_bytes(b'x'*131073)
+        self.dev.chmod(0o700)
+        self.assertIn('dev.py UNKNOWN',self.report('server')[1])
+        self.patch.unlink()
+        self.assertIn('patch.py UNKNOWN',self.report('server')[1])
+        with self.assertRaises(ValueError):self.report('other')
+
+class HistoryStatus(unittest.TestCase):
+    def test_schema_states_and_redaction(self):
+        cid='a'*64
+        for row,expected in [
+            ('17|t|t|t|t|t|t|t|t|f','MATCH'),
+            ('17|t|t|t|t|f|f|f|f|f','HOLD history active'),
+            ('17|t|f|f|t|t|t|t|t|f','HOLD history missing'),
+            ('17|t|t|t|t|t|t|f|t|f','HOLD inconsistent'),
+            ('17|t|t|t|f|t|t|t|f|f','HOLD legacy'),
+            ('17|t|t|t|t|t|t|t|t|t','REVIEW'),
+            ('19|t|t|t|t|t|t|t|t|f','UNKNOWN'),
+            ('private.domain.example','UNKNOWN')]:
+            with self.subTest(row=row),patch.object(m,'command',side_effect=[cid,row,cid]) as run:
+                result=m.history_schema()
+                self.assertTrue(result.startswith(expected),result)
+                self.assertNotIn('private.domain',result)
+                self.assertTrue(run.call_args_list[1].args[-1].startswith('BEGIN READ ONLY;'))
+        with patch.object(m,'command',side_effect=[cid,'17|t|t|t|t|t|t|t|t|f','b'*64]):
+            self.assertIn('changed',m.history_schema())
+
+    def test_receipt_holds_and_ancestry(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.object(m,'updater_digest',return_value=m.DEV_SHA), \
+             patch.object(m,'api_source',return_value=m.HISTORY_SOURCE+' matches recorded API code '+'a'*12+' | public, broker and observer files match'), \
+             patch.object(m,'history_schema',return_value='MATCH'),patch.object(m.sp,'run') as git, \
+             contextlib.redirect_stdout(io.StringIO()) as out,patch.object(m.time,'time',return_value=1798250000):
+            root=Path(tmp)
+            base=root/'dawn-dev'
+            base.mkdir()
+            (base/'until').write_text(str(m.SPRINT_END))
+            (base/'api-active').write_text('a'*64)
+            receipt=dict(release='history-v1',revision='b'*64,sha256=m.HISTORY_HELPER,
+                         started=1798240000,verified=1798240300,until=str(m.SPRINT_END))
+            p=base/'history-v1.done'
+            for bad in (None,dict(receipt,verified=True),dict(receipt,started=1798250100),
+                        dict(receipt,sha256='private'),dict(receipt,until='1999999999'),
+                        dict(receipt,revision='private')):
+                p.write_text(json.dumps(bad))
+                self.assertFalse(m.history_report(root))
+            git.assert_not_called()
+            p.write_text(json.dumps(receipt))
+            self.assertTrue(m.history_report(root))
+            self.assertEqual(git.call_count,2)
+            for name in ('history-v1.attempt','api-failed','policy-v1.attempt','mx.request'):
+                (base/name).touch()
+                self.assertFalse(m.history_report(root))
+                (base/name).unlink()
+            git.side_effect=m.sp.CalledProcessError(1,'private')
+            self.assertFalse(m.history_report(root))
+            self.assertNotIn('private',out.getvalue())

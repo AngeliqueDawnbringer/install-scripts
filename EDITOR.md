@@ -28,7 +28,7 @@ Set REV to the full 64-character commit from a successful Dawn checks run with t
   base="https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/$REV"
   for f in editor.py drafts.py; do curl -qfsSLo "$f" "$base/$f"; done
   sha256sum --strict -c <<'HASH'
-27771050e3cd2e61635918894e29fb188c93628fa79bbe3fa7df7169f9b6304d  editor.py
+cd6735cadf829c600e9e06b7e1933201d028847c364e50fa33af370341e4c58c  editor.py
 d3ca385e6222845ff8b1f480595a4eac78bec0e4ecd73caa444602b63cb9be61  drafts.py
 HASH
   sudo /usr/bin/python3 -I editor.py 1113
@@ -63,3 +63,14 @@ These notes are hints for human review. The assistant makes no requests for imag
 On a development workstation with Playwright for Python and a compatible Chromium executable, run `python3 editor_browser.py --chromium /path/to/chromium`. The test intercepts document loads, uses an in-memory publisher and aborts other browser requests. It covers both allowed origins at three widths. It exercises preview, returning to a draft, previewing again, approving a fixture edition, restoring a fixture and viewing an illustration-only suggestion. It does not test the actual gateway, authentication challenge, TLS or host isolation.
 
 For a real session, verify the expected private access controls first. Preview a summary adjustment and return with **Edit draft**. Stop before approval when checking connectivity. If the editor returns 403, confirm the browser sends the exact session origin on POST and that the gateway preserves it. Keep the editor’s same-origin referrer policy and reject missing, null and unexpected origins. Never substitute a constant Origin at the gateway.
+
+
+## Cover checks during human review
+
+Preview checks the referenced media version before showing the approval button.
+If the cover changes between preview and approval, the editor checks again
+and stops before submitting the article. Review the current media and start a
+fresh preview. A combined Dot suggestion can change only the summary in this
+session. The cover idea and alternative text remain private. Restoring an
+article edition does not replace image files. The checks are separate reads,
+so avoid concurrent media writes during the final approval.

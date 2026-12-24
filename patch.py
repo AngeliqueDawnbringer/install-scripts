@@ -56,28 +56,43 @@ def write(path,data,mode=0o600):
 def kind(service):
     return 'api' if service in GROUPS['api'] else service
 
-def runtime(k):
+def fpm_stack(k,compose):
+    return k in ('website','publisher') and (compose.parent/'fpm.conf').is_file()
+
+def runtime(k,fpm=False):
     src='FROM '+BASE[k]+'\nUSER root\n'
+    if fpm:
+        require(k in ('website','publisher'),'FPM is web-only')
+        src='FROM php:8.4-fpm-bookworm\nUSER root\n'
     if k=='cache':
         return src+'RUN apk upgrade --no-cache\nUSER 101:101\n'
     src+=('RUN apt-get -o APT::Update::Error-Mode=any update && '
           'DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove upgrade && '
-          'DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install '+PACKAGES[k]+
+          'DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install '+PACKAGES[k]+((' libfcgi-bin nginx-light' if k=='publisher' else ' libfcgi-bin') if fpm else '')+
           ' && rm -rf /var/lib/apt/lists/*\n')
     if k in ('website','publisher'):
         src+='RUN docker-php-ext-install pdo_pgsql && cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" && install -d -o www-data -g www-data /var/lib/dawn-cache\n'
         if k=='publisher':
             src+='RUN docker-php-ext-configure gd --with-jpeg --with-webp && docker-php-ext-install -j2 gd\n'
+    if fpm:src+='RUN install -d -o www-data -g www-data -m 0750 /run/dawn\n'
     return src
 
-def overlay(k):
+def paths(k,fpm):
+    if not fpm:return PATHS.get(k,[])
+    return ['/srv/web','/usr/local/etc/dawn-fpm.conf']+(['/etc/dawn.conf','/seed','/srv/start.sh'] if k=='publisher' else [])
+
+def overlay(k,fpm=False):
     require(k in PATHS,'Unknown application')
     src='FROM dawn-patch-'+k+':source AS deployed\nFROM dawn-patch-'+k+':runtime\n'
-    for folder in PATHS[k]: src+='COPY --from=deployed '+folder+' '+folder+'\n'
+    for folder in paths(k,fpm): src+='COPY --from=deployed '+folder+' '+folder+'\n'
     if k=='api':
         return src+'ENV DAWN_QUEUE_DIR=/var/lib/dawn-queue PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp\nWORKDIR /app\nUSER 32001:32001\n'
     if k=='mail':
         return src+'WORKDIR /app\nUSER 65532:65532\nENTRYPOINT ["python","-B","-u","client.py"]\n'
+    if fpm:
+        src+='USER www-data\n'
+        if k=='publisher':return src+'ENTRYPOINT ["/bin/bash","/srv/start.sh"]\n'
+        return src+"HEALTHCHECK --interval=10s --timeout=4s --start-period=10s --retries=3 CMD SCRIPT_FILENAME=/srv/web/public/index.php REQUEST_METHOD=GET REQUEST_URI=/_epoch SCRIPT_NAME=/index.php cgi-fcgi -bind -connect /run/dawn/php.sock | grep -q \"^Status: 204\"\nENTRYPOINT [\"php-fpm\",\"-F\",\"-y\",\"/usr/local/etc/dawn-fpm.conf\"]\n"
     address='127.0.0.1' if k=='publisher' else '0.0.0.0'
     return src+'ENV LISTEN_ADDR='+address+':8080\nUSER www-data\nENTRYPOINT ["apache2","-f","/etc/dawn.conf","-DFOREGROUND"]\n'
 
@@ -86,8 +101,8 @@ def probe(image,script,*mounts):
                   '--security-opt','no-new-privileges','--pids-limit','96','--memory','256m',
                   '--tmpfs','/tmp:rw,noexec,nosuid,size=32m',*mounts,'--entrypoint','/bin/sh',image,'-ec',script)
 
-def fingerprint(image,k):
-    app=' '.join(PATHS.get(k,[]))
+def fingerprint(image,k,fpm=False):
+    app=' '.join(paths(k,fpm))
     script='. /etc/os-release; echo "$ID $VERSION_ID"; '
     if k=='cache':
         script+='nginx -v 2>&1; sha256sum /lib/apk/db/installed'
@@ -125,20 +140,25 @@ def smoke(image,k,compose):
         probe(image,"python -B -c 'import client, observe; assert callable(client.run)'")
     else:
         cond=' && extension_loaded("gd")' if k=='publisher' else ''
-        probe(image,"apache2 -f /etc/dawn.conf -t && php -r 'exit(extension_loaded(\"pdo_pgsql\")"+cond+" ? 0 : 1);' && php -l /srv/web/public/index.php")
+        verify='apache2 -f /etc/dawn.conf -t'
+        if fpm_stack(k,compose):
+            verify='php-fpm -t -y /usr/local/etc/dawn-fpm.conf && ! command -v apache2 && command -v cgi-fcgi'
+            if k=='publisher':verify+=' && bash -n /srv/start.sh && nginx -t -c /etc/dawn.conf'
+        probe(image,verify+" && php -r 'exit(extension_loaded(\"pdo_pgsql\")"+cond+" ? 0 : 1);' && php -l /srv/web/public/index.php")
 
 def build(k,old,compose):
+    fpm=fpm_stack(k,compose)
     prefix='dawn-patch-'+k
     docker('tag',old,prefix+':source')
-    docker('build','--builder','default','--pull','--no-cache','-t',prefix+':runtime','-',body=runtime(k),timeout=1200)
+    docker('build','--builder','default','--pull','--no-cache','-t',prefix+':runtime','-',body=runtime(k,fpm),timeout=1200)
     tag=prefix+':runtime'
     if k!='cache':
         tag=prefix+':tested'
-        docker('build','--builder','default','--pull=false','--network=none','-t',tag,'-',body=overlay(k),timeout=180)
+        docker('build','--builder','default','--pull=false','--network=none','-t',tag,'-',body=overlay(k,fpm),timeout=180)
     new=docker('image','inspect','--format','{{.Id}}',tag)
     require(re.fullmatch(DIGEST,new),'Missing candidate')
     smoke(new,k,compose)
-    before,after=fingerprint(old,k),fingerprint(new,k)
+    before,after=fingerprint(old,k,fpm),fingerprint(new,k,fpm)
     changed=validate(k,before,after)
     print(k,before[:2],'->',after[:2],new,'changed' if changed else 'unchanged',flush=True)
     return new if changed else old

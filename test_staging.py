@@ -1,12 +1,25 @@
 """Simulate deployment without using the host Docker daemon or network."""
 from pathlib import Path
-import tempfile,unittest,os
+import tempfile,unittest,os,tarfile,json
 from unittest.mock import patch,Mock
 import runpy
 poll=runpy.run_path(str(Path(__file__).with_name('site.py')))['poll']
 g=poll.__globals__
 
+from test_permanent_activation import AutoPermanent
+from test_github_prepare_auto import AutoGitHubPrepare
+from test_github_admin_auto import AutoGitHubAdmin
+from test_github_recovery_pilot_auto import AutoRecoveryPilot
+from test_github_form_auto import AutoGitHubForm
+
 class Stage(unittest.TestCase):
+    def test_supply_ci_metadata_is_not_a_runtime_path(self):
+        allowed=g['allowed']
+        self.assertTrue(allowed('.github/workflows/supply.yml\0tests/supply/lock.json\0views/published-field.php\0'))
+        for path in ('.github/workflows/other.yml','.github/workflows/supply.yml.bak','.github/actions/build/action.yml',
+                     'stack/compose.yaml','stack/Dockerfile','stack/feed.sql','install.sh','deploy/host.conf'):
+            self.assertFalse(allowed('.github/workflows/supply.yml\0views/home.php\0'+path+'\0'),path)
+
     def simulate(self,scenario):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
@@ -16,33 +29,81 @@ class Stage(unittest.TestCase):
             (base/'website-revision').write_text(rev)
             (base/rev).mkdir()
             def cmd(*args,**kw):
-                if 'diff' in args and scenario=='docs' and 'public' in args:return ''
-                if 'diff' in args:return ('stack/compose.yaml' if scenario=='blocked' else 'views/home.php')+'\0'
-                if 'archive' in args:(Path(args[5].split('=',1)[1])).touch()
+                if 'diff' in args and scenario in ('docs','metadata') and 'public' in args:return ''
+                if 'diff' in args:return ('stack/compose.yaml' if scenario=='blocked' else '.github/workflows/supply.yml\0tests/supply/lock.json' if scenario=='metadata' else '.github/workflows/supply.yml\0tests/supply/lock.json\0views/home.php')+'\0'
+                if 'archive' in args:
+                    with tarfile.open(Path(args[5].split('=',1)[1]),'w'):pass
             old,new='sha256:'+'1'*64,'sha256:'+'2'*64
-            sequence=[target,'web','cache','127.0.0.1:18081','dawn-web-website',old,new,
+            sequence=[target,'web','cache','127.0.0.1:18081','dawn-web-website',old,old,new,
                       '8.4.10','8.4.9' if scenario=='downgrade' else '8.4.11','',
-                      'other' if scenario=='drift' else 'web',old,'running',
+                      'other' if scenario=='drift' else 'web',old,old,'running',
                       old if scenario=='wrong' else new,'restored',old]
             calls=Mock(side_effect=cmd)
             checks=Mock(side_effect=[RuntimeError('test'),None] if scenario=='failure' else None)
             with patch.dict(os.environ), patch.dict(g,active=lambda:scenario!="expiry",development_space=Mock(),BASE=base,SRC=base/rev,KEY=base/'deploy',checkout=Mock(),
                 read=Mock(side_effect=sequence),
+                source_capacity=Mock(),source_verify=Mock(side_effect=RuntimeError('runtime changed') if scenario=='runtime' else None),
                 run=calls,check=checks),patch('os.geteuid',return_value=0),patch('subprocess.run') as build,patch('builtins.open',side_effect=lambda path,*a:Path(base/'lock' if str(path).startswith('/run/') else path).open(*a)):
-                if scenario in ('blocked','failure','downgrade','drift','wrong','expiry'):
+                if scenario in ('blocked','failure','downgrade','drift','wrong','expiry','runtime'):
                     with self.assertRaises(RuntimeError):poll()
                 else:poll()
-                self.assertEqual(build.call_count,int(scenario not in ('blocked','docs','unchanged')))
+                self.assertEqual(build.call_count,int(scenario not in ('blocked','docs','metadata','unchanged')))
                 self.assertEqual(checks.call_count,dict(success=1,failure=2,wrong=1).get(scenario,0))
                 self.assertEqual((base/'staging-active').exists(),scenario=='success')
-                self.assertEqual((base/'staging-failed').exists(),scenario in ('failure','wrong','downgrade'))
+                self.assertEqual((base/'staging-failed').exists(),scenario in ('failure','wrong','downgrade','runtime'))
                 self.assertTrue(all(c.args[-1]=='website' for c in calls.call_args_list if 'up' in c.args))
+                for c in calls.call_args_list:
+                    if 'archive' in c.args:
+                        self.assertNotIn('.github',c.args)
+                        self.assertNotIn('tests',c.args)
+                        self.assertEqual(c.args[-3:],('app','views','public'))
                 if scenario in ('failure','wrong'):calls.assert_any_call('docker','tag',old,'dawn-web-website')
                 if scenario not in ('success','failure','wrong'):
                     self.assertFalse(any('tag' in c.args or 'up' in c.args for c in calls.call_args_list))
     def test_scenarios(self):
-        for case in ('unchanged','blocked','docs','success','failure','downgrade','drift','wrong','expiry'):
+        for case in ('unchanged','blocked','docs','metadata','success','failure','downgrade','drift','wrong','expiry','runtime'):
             with self.subTest(case=case):self.simulate(case)
+
+    def test_source_only_build(self):
+        create=g['source_dockerfile']
+        web=create('website','dawn-web-website')
+        api=create('api','dawn-api-local:dev-blue')
+        self.assertIn('FROM dawn-web-website\n',web)
+        self.assertIn('rm -rf /srv/web/app /srv/web/views /srv/web/public',web)
+        self.assertIn('FROM dawn-api-local:dev-blue\n',api)
+        for recipe in (web,api):
+            self.assertEqual(recipe.count('\nRUN '),1)
+            self.assertNotIn('apt-get',recipe)
+            self.assertNotIn('curl',recipe)
+            self.assertIn('type=bind,target=/source,readonly',recipe)
+        for kind,base in [('website','php:latest'),('api','debian:latest'),('api','dawn-api-local:latest'),
+                          ('api','dawn-api-local:dev-blue\nRUN anything'),('mail','dawn-api-local:dev-green')]:
+            with self.assertRaises(RuntimeError):create(kind,base)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'context.tar'
+            with tarfile.open(path,'w'):pass
+            packed=Path(g['source_archive'](path,'dawn-web-website'))
+            self.assertEqual(packed.read_bytes()[:2],b'\x1f\x8b')
+            with tarfile.open(packed,'r:gz') as a:
+                self.assertEqual(a.getnames(),['Dockerfile'])
+                self.assertEqual(a.extractfile('Dockerfile').read(),web.encode())
+            with self.assertRaises(RuntimeError):g['source_archive'](path,'dawn-web-website')
+
+    def test_source_layer_and_configuration_proof(self):
+        old,new='sha256:'+'1'*64,'sha256:'+'2'*64
+        layers=['sha256:'+'3'*64]
+        config={'User':'www-data','Healthcheck':{'Test':['CMD','probe']},'Entrypoint':['web']}
+        def image(id,root,cfg):
+            return json.dumps([{'Id':id,'RootFS':{'Layers':root},'Config':cfg}])
+        for root,cfg,ok in [(layers+[new],config,True),(layers,config,True),([new],config,False),
+                            (layers+[new,new],config,False),(layers+[new],dict(config,User='root'),False),
+                            (layers+[new],dict(config,Healthcheck=None),False)]:
+            with self.subTest(root=root,cfg=cfg),patch.dict(g,read=Mock(side_effect=[image(old,layers,config),image(new,root,cfg)])):
+                if ok:g['source_verify'](old,new)
+                else:
+                    with self.assertRaises(RuntimeError):g['source_verify'](old,new)
+        with patch.dict(g,read=Mock(return_value=image(old,layers*90,config))):
+            with self.assertRaisesRegex(RuntimeError,'layer budget'):g['source_capacity'](old)
 
     def test_website_isolation(self):
         old='sha256:'+'1'*64
@@ -155,6 +216,16 @@ class Stage(unittest.TestCase):
         with patch('subprocess.check_output',return_value=b'bad'):
             with self.assertRaisesRegex(RuntimeError,'checksum'):g['pinned']('mx.sh',g['MX_SHA'])
 
+    def test_reviewed_refresh_sources(self):
+        import hashlib,runpy
+        accepted=g['refresh_predecessors']()
+        for pin in ('1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1', '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff', '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a'):
+            self.assertIn(pin,accepted)
+            self.assertNotIn(pin[:-1],accepted)
+        self.assertNotIn('0'*64,accepted)
+        self.assertEqual(runpy.run_path('monitor.py')['DEV_SHA'],
+                         hashlib.sha256(Path('site.py').read_bytes()).hexdigest())
+
     def test_refresh(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
@@ -166,6 +237,8 @@ class Stage(unittest.TestCase):
             run=Mock()
             with patch.dict(g,DEV=base,PATCH_PATH=base/'patch.py',run=run),patch('time.time',return_value=1000):
                 with self.assertRaisesRegex(RuntimeError,'Unrecognised'):g['refresh_server']()
+                self.assertEqual(script.read_bytes(),b'old')
+                self.assertFalse((base/'dev.previous').exists())
                 with patch.dict(g,ORIGINAL_DEV=g['hashlib'].sha256(b'old').hexdigest()):
                     (base/'patch.py').touch()
                     with self.assertRaisesRegex(RuntimeError,'Update patch'):g['refresh_server']()
@@ -185,9 +258,66 @@ class Stage(unittest.TestCase):
                 for name in ('api_release','deploy_promoted'):
                     with self.assertRaisesRegex(RuntimeError,'patch recovery'):g[name]()
 
+    def test_enable_service_map_is_fixed_scoped_and_read_back(self):
+        for scenario in ('revision','dev-blue','dev-green','patch-current','mixed','stopped','tag-drift','wrong-local','wrong-public'):
+            with self.subTest(scenario=scenario):self.service_map_activation(scenario)
+
+    def service_map_activation(self,scenario):
+        with tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
+            root=Path(d)
+            src=root/'api/releases/v1'
+            src.mkdir(parents=True)
+            (root/'api/current').symlink_to(src)
+            (root/'api/.managed').touch()
+            (root/'dev').mkdir()
+            (root/'dev/api-active').write_text(g['SERVICE_MAP_API_REV'])
+            (root/'web-gid').write_text('33')
+            image='sha256:'+'1'*64
+            observed='{"addresses":"192.0.2.1","nameservers":"ns.example","tlsa":"present","registrar":"Example Registrar","expires":"2027-01-01","dnssec":"signed"}'
+            status='{"source_id":"'+g['SERVICE_MAP_SOURCE']+'","items":[{"online":1,"available":1}]}'
+            proof='{"items":[{"fields":[{"label":"Web addresses","latest":"192.0.2.1"},{"label":"Nameservers","latest":"ns.example"},{"label":"TLSA","latest":"present"},{"label":"Registrar","latest":"Example Registrar"},{"label":"Expiry","latest":"2027-01-01"},{"label":"DNSSEC","latest":"signed"}]}]}'
+            tag=scenario if scenario in ('dev-blue','dev-green','patch-current') else g['SERVICE_MAP_API_REV']
+            name='dawn-api-local:'+tag
+            wrong='sha256:'+'2'*64
+            rows=[]
+            for idx in range(3):
+                rows+=['a'*12,name+' '+(wrong if scenario=='mixed' and idx==2 else image)+' '+('false' if scenario=='stopped' and idx==2 else 'true')]
+            wrong_status=status.replace(g['SERVICE_MAP_SOURCE'],'0'*20)
+            rows += [wrong if scenario=='tag-drift' else image,
+                     wrong_status if scenario=='wrong-local' else status,
+                     wrong_status if scenario=='wrong-public' else status,observed,proof]
+            reads=Mock(side_effect=rows)
+            calls=Mock()
+            real=Path.read_text
+            def read_file(path,*args,**kwargs):
+                if str(path)=='/etc/dawn-api/web-gid':return '33'
+                return real(path,*args,**kwargs)
+            def locked(path,*args):
+                if str(path).startswith('/run/dawn-api-'):return (root/Path(path).name).open(*args)
+                return Path(path).open(*args)
+            with patch.dict(g,DEV=root/'dev',API=root/'api',PATCH_PATH=root/'patch/patch.py',
+                            active=Mock(return_value=True),read=reads,run=calls),\
+                 patch.object(Path,'read_text',read_file),patch('builtins.open',side_effect=locked):
+                if scenario in ('mixed','stopped','tag-drift','wrong-local','wrong-public'):
+                    with self.assertRaises(RuntimeError):g['enable_service_map']()
+                    calls.assert_not_called()
+                    self.assertFalse((root/'dev/service-map-active').exists())
+                    return
+                g['enable_service_map']()
+            observer=['docker','compose','--env-file','/dev/null','-p','dawn-api','-f',
+                      src/'debian/compose.yaml','--profile','signed','exec','-T','observer',
+                      'python3','-I','observe.py']
+            calls.assert_any_call(*observer,'extend','dawnbringer.net','addresses,dnssec,nameservers,rdap,tlsa')
+            self.assertTrue(any(c.args[-2:]==('run','dawnbringer.net') for c in reads.call_args_list))
+            self.assertFalse(any('up' in c.args or 'systemctl' in c.args for c in calls.call_args_list))
+            marker=g['json'].loads((root/'dev/service-map-active').read_text())
+            self.assertEqual((marker['api'],marker['source']),(g['SERVICE_MAP_API_REV'],g['SERVICE_MAP_SOURCE']))
+            self.assertEqual(marker['image'],image)
+
     def test_api(self):
-        for failure in (False,True):
-            with self.subTest(failure=failure),tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
+        for scenario in ('success','switch-failure','source-failure'):
+            failure=scenario!='success'
+            with self.subTest(scenario=scenario),tempfile.TemporaryDirectory() as d,patch.dict(os.environ):
                 p=Path(d)
                 src=p/'releases/v1'
                 src.mkdir(parents=True)
@@ -198,20 +328,26 @@ class Stage(unittest.TestCase):
                 calls=Mock()
                 before='sha256:'+old
                 after='sha256:'+target
-                responses=[target,old,'','basic.py']+['id','dawn-api-local:'+old+' '+before]*3+[before,after]
+                responses=[target,old,'','basic.py']+['id','dawn-api-local:'+old+' '+before]*3+[before,after,before]+['id','dawn-api-local:'+old+' '+before]*3
                 ok=['{"status":"ok"}','{"items":[{"online":1}]}','403']
                 responses+=ok+['id',after]*3+(['{"status":"bad"}']+['id',before]*3+ok if failure else ok)
                 real=Path.read_text
                 def read_file(path,*a,**kw):
                     return '33' if path.name=='web-gid' else real(path,*a,**kw)
-                with patch.dict(g,active=Mock(return_value=True),development_space=Mock(),DEV=p,API=p,run=calls,read=Mock(side_effect=responses)),patch('subprocess.check_output',return_value=b''),patch('shutil.copyfile'),patch.object(Path,'read_text',read_file):
+                with patch.dict(g,active=Mock(return_value=True),development_space=Mock(),source_capacity=Mock(),
+                                source_verify=Mock(side_effect=RuntimeError('runtime changed') if scenario=='source-failure' else None),
+                                DEV=p,API=p,run=calls,read=Mock(side_effect=responses)),patch('subprocess.check_output',return_value=b''),patch.object(Path,'read_text',read_file):
                     if failure:
                         with self.assertRaises(RuntimeError):g['api_release']()
                     else:g['api_release']()
                 self.assertEqual((p/'api-active').exists(),not failure)
                 self.assertEqual((p/'api-failed').exists(),failure)
                 self.assertEqual([x.args[-1] for x in calls.call_args_list if 'up' in x.args],
-                    ['public','broker','observer']+(['observer','broker','public'] if failure else []))
+                    [] if scenario=='source-failure' else ['public','broker','observer']+(['observer','broker','public'] if failure else []))
+                build=[x.args for x in calls.call_args_list if x.args[:2]==('docker','build')]
+                self.assertEqual(len(build),1)
+                self.assertIn('--pull=false',build[0])
+                self.assertIn('--network=none',build[0])
 
 class Agent(unittest.TestCase):
     def setUp(self):
@@ -301,7 +437,9 @@ curl(){
 }
 '''
         versions=[('97504bbe60a020722da585a369cb915c22dc331bb08e1ae43cba0ed96b9cc54a','207db55d8c3797ad1df1'),
-                  ('67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6','f22685aae8bd6b37edb3')]
+                  ('67e111401dfc41c0c58bfb3e42f4716dace7e64daabefb06810057b960f5a6e6','f22685aae8bd6b37edb3'),
+                  ('c77abee78bccf6f290c37e019a1d084b64f5ab4b2cc52bb0bc18acb98a92ca84','498fc34e8dd1b2f4b2c6'),
+                  ('ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b','d779b745e61754142a61')]
         for marker,expected in versions:
             for _,fingerprint in versions:
                 for online in ('0','1'):
@@ -394,14 +532,18 @@ class PublicReadiness(unittest.TestCase):
         import verify_release as v
         overview=''.join(f'<amp-list src="{v.API}{k}/dawnbringer.net{suffix}"></amp-list>'
                          for k in v.CHECKS for suffix in ('','?follow=1','?follow=1&amp;round=2'))
-        overview+='<section id="web-dns-profile">Opening this summary starts no new checks</section>'
-        overview+=('<amp-list src="'+v.API+'reports/dawnbringer.net"></amp-list>')*2
+        overview+='<section>Opening this summary starts no new checks</section>'
+        overview+='<amp-list id="web-dns-profile" src="'+v.API+v.MAP.replace('&','&amp;')+'"></amp-list>'
         page='<amp-list src="'+v.API+v.MAP.replace('&','&amp;')+'"></amp-list><span class="comparison-ready"></span>'
         for first,second,valid in [(overview,page,True),
                 (overview.replace('&amp;round=2','',1),page,False),
                 (overview.replace('?follow=1&amp;round=2','?round=2',1),page,False),
                 (overview.replace('id="web-dns-profile"',''),page,False),
                 (overview.replace('starts no new checks','may start checks'),page,False),
+                (overview.replace('id="web-dns-profile"','')+'<span id="web-dns-profile"></span>',page,False),
+                (overview.replace('routes=mx&amp;policies=1&amp;transport=1',''),page,False),
+                (overview.replace('<section>Opening this summary starts no new checks</section>',
+                    '<!--Opening this summary starts no new checks-->'),page,False),
                 (overview+'<amp-list src="unexpected"></amp-list>',page,False),(overview,page+overview,False),
                 (overview.replace('spf/','mx/'),page,False),(overview,page.replace('transport=1','transport=0'),False),
                 (overview+'<amp-list src="'+v.API+'status"></amp-list>',page,False)]:
@@ -581,6 +723,9 @@ class FeedParity(unittest.TestCase):
             v.get(path)
         self.assertEqual(str(error.exception),'HTTP 503 [other response] reading '+v.SITE+path)
         http.open.assert_called_once()
+        req=http.open.call_args.args[0]
+        self.assertEqual(req.full_url,v.SITE+path)
+        self.assertEqual(req.get_header('User-agent'),'Dawnbringer-release-verifier/1')
 
     def test_application_error_format(self):
         import verify_release as v,io
@@ -598,18 +743,23 @@ class ResultGuidance(unittest.TestCase):
         docs={}
         for name,path,sample in v.report_paths():
             details='' if name!='tlsa' else ('{{#assessments}}{{#tlsa}}<div data-result="{{result}}">'
-                'Certificate association and chain validation have not been performed.</div>')
+                'Certificate association and chain validation have not been performed.</div>'
+                '{{/tlsa}}{{^tlsa}}No published TLSA observation is available.{{/tlsa}}{{/assessments}}'
+                '{{^assessments}}No published TLSA observation is available.{{/assessments}}')
             docs[path]=('<h1>dawnbringer.net</h1><h3>'+v.REPORTS[name]+'</h3>'
                 '<amp-list id="scope-report" src="'+v.API+'reports/dawnbringer.net">'
                 '<div fallback></div>{{#empty}}'+details+'</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
-                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>')
-            docs[sample]='Saved example · Fictional data<h1>northlight.example</h1><a href="'+path+'">Return</a>'
+                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>'
+                '<a href="/tools/?domain=northlight.example">Explore Northlight · Fictional domain →</a>')
+            docs[sample]='Fictional domain<h1>northlight.example</h1>Saved reports · No live lookups · UTC · Fictional observations only<a href="'+path+'">Return</a>'
         self.assertEqual(len(docs),6)
         v.verify_reports(docs.__getitem__)
         for name,path,sample in v.report_paths():
             for route,old,new in [(path,'reports/','mx/'),(path,'fallback','placeholder'),
-                    (path,'{{#empty}}',''),(path,'&amp;example=1',''),(path,'<h3>','<!--<h3>'),
-                    (sample,path,'/tools/'),(sample,'Fictional data',''),(sample,'</a>','</a><amp-list src="/job"></amp-list>')]:
+                    (path,'{{#empty}}',''),(path,'&amp;example=1',''),(path,'<h3>','<!--<h3>'),(path,'Explore Northlight · Fictional domain','Explore actual report'),
+                    (path,'Report</a>','Report</a><p>northlight.example fake result</p>'),
+                    (sample,path,'/tools/'),(sample,'Fictional domain',''),(sample,'No live lookups','Live lookup'),
+                    (sample,'Fictional observations only',''),(sample,'</a>','</a><amp-list src="/job"></amp-list>')]:
                 with self.subTest(route=route,old=old),self.assertRaises(ValueError):
                     v.verify_reports({**docs,route:docs[route].replace(old,new)}.__getitem__)
 
@@ -618,21 +768,27 @@ class ResultGuidance(unittest.TestCase):
         docs={}
         for name,path,sample in v.report_paths():
             details=(('{{#assessments}}{{#tlsa}}<div data-result="{{result}}">'
-                'Certificate association and chain validation have not been performed.</div>') if name=='tlsa' else
+                'Certificate association and chain validation have not been performed.</div>'
+                '{{/tlsa}}{{^tlsa}}No published TLSA observation is available.{{/tlsa}}{{/assessments}}'
+                '{{^assessments}}No published TLSA observation is available.{{/assessments}}') if name=='tlsa' else
                 (('{{#mailPolicy}}{{#snapshotUnavailable}}{{#stale}}'+
                 ''.join('<a href="/tools/services/?domain=dawnbringer.net&amp;saved='+key+'">Details</a>' for key in ('spf','dmarc'))) if name=='reputation' else ''))
             source=v.MAP if name=='reputation' else 'reports/dawnbringer.net'
             docs[path]=('<h1>dawnbringer.net</h1><h3>'+v.REPORTS[name]+'</h3>'
                 '<amp-list id="scope-report" src="'+v.API+source.replace('&','&amp;')+'">'
                 '<div fallback></div>{{#empty}}'+details+'</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
-                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>')
-            docs[sample]='Saved example · Fictional data<h1>northlight.example</h1><a href="'+path+'">Return</a>'
+                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>'
+                '<a href="/tools/?domain=northlight.example">Explore Northlight · Fictional domain →</a>')
+            docs[sample]='Fictional domain<h1>northlight.example</h1>Saved reports · No live lookups · UTC · Fictional observations only<a href="'+path+'">Return</a>'
         v.verify_reports(docs.__getitem__)
         route='/tools/tlsa/?domain=dawnbringer.net'
         for token in ('{{#assessments}}','{{#tlsa}}','data-result="{{result}}"',
-                      'Certificate association and chain validation have not been performed.'):
+                      'Certificate association and chain validation have not been performed.','{{^tlsa}}','{{^assessments}}',
+                      'No published TLSA observation is available.'):
             with self.subTest(token=token),self.assertRaises(ValueError):
                 v.verify_reports({**docs,route:docs[route].replace(token,'')}.__getitem__)
+        with self.assertRaisesRegex(ValueError,'conflicts'):
+            v.verify_reports({**docs,route:docs[route]+'<p>The report does not include DNSSEC or TLSA.</p>'}.__getitem__)
         route='/tools/reputation/?domain=dawnbringer.net'
         for token in ('policies=1','saved=spf','saved=dmarc','{{#snapshotUnavailable}}','{{#stale}}','{{#mailPolicy}}'):
             with self.subTest(token=token),self.assertRaises(ValueError):
@@ -883,3 +1039,508 @@ class ImageAudit(unittest.TestCase):
             with self.assertRaises(ValueError):
                 v.verify_images([dict(cover=f'/covers/{i}-v1.webp',thumb=f'/covers/{i}-v1.webp') for i in range(1,202)])
             run.assert_not_called()
+
+class FpmSwitch(unittest.TestCase):
+    def test_switch_and_restore(self):
+        for fail in (True,False):
+            with self.subTest(fail=fail),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                baseline=g['REV']
+                (root/baseline).mkdir()
+                for name in ('.managed','ready','.initialized','deploy'):
+                    (root/name).touch()
+                marker=root/'website-revision'
+                marker.write_text(baseline)
+                deadline=root/'until'
+                deadline.write_text('12345')
+                def read(*args):
+                    if 'port' in args:return '127.0.0.1:18081'
+                    if 'ps' in args:return 'a'*12
+                    if 'curl' in args:return '401'
+                    return 'sha256:'+'1'*64
+                checks=Mock(side_effect=[None,RuntimeError('bad response'),None] if fail else [None,None])
+                calls=Mock()
+                with patch.dict(g,BASE=root,STATE=root,DEV=root,KEY=root/'deploy',SRC=root/baseline,
+                       PATCH_PATH=root/'patch.py',development_space=Mock(),checkout=Mock(),
+                       website_preflight=Mock(),run=calls,read=read,check=checks,
+                       open=lambda name,mode:(root/Path(name).name).open(mode)),patch.dict(os.environ,{}):
+                    if fail:
+                        with self.assertRaisesRegex(RuntimeError,'bad response'):g['switch_fpm']()
+                    else:g['switch_fpm']()
+                    self.assertEqual(marker.read_text().strip(),baseline if fail else g['FPM_REV'])
+                    self.assertEqual(deadline.read_text(),'12345')
+                    self.assertEqual((root/'staging-active').exists(),not fail)
+                    starts=[c for c in calls.call_args_list if 'up' in c.args]
+                    self.assertEqual(len(starts),2 if fail else 1)
+                    for c in starts:
+                        self.assertIn('--no-deps',c.args)
+                        self.assertNotIn('db-web',c.args)
+                        self.assertIn('--wait',c.args)
+
+    def test_patcher_history(self):
+        verify=g['verify_installed_patcher']
+        historical='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
+        for digest in (historical,g['OLD_PATCH'],g['PATCH_SHA']):
+            verify(digest)
+        for digest in ('',historical[:-1],historical[:-1]+'0','0'*64):
+            with self.assertRaisesRegex(RuntimeError,'Review installed patcher'):
+                verify(digest)
+
+
+class WorkerRefresh(unittest.TestCase):
+    def setUp(self):
+        import worker_refresh as worker
+        self.worker = worker
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        app = root/'worker-app'
+        (app/'worker').mkdir(parents=True)
+        (app/'worker'/'compose.yaml').write_text('fixture')
+        self.original = b'# old\necho refs/heads/main refs/heads/main\n'
+        self.candidate = self.original.replace(b'old', b'new')
+        self.live = app/'update.sh'
+        self.backup = app/'update.sh.before-source-refresh'
+        self.live.write_bytes(self.original)
+        self.live.chmod(0o755)
+        self.deadline = root/'until'
+        self.deadline.write_text('1798250217')
+        settings = patch.multiple(worker, APP=app, LOCK=root/'lock',
+                                  PENDING=(root/'manager.pending',root/'worker.pending'),
+                                  ORIGINAL=worker.digest(self.original), REVIEWED=worker.digest(self.candidate))
+        settings.start()
+        self.addCleanup(settings.stop)
+
+    def test_roundtrip(self):
+        refresh = self.worker.refresh
+        self.assertEqual(refresh('check',self.candidate),'Ready to install')
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(refresh('install',self.candidate),'Installed')
+        self.assertEqual(self.backup.read_bytes(),self.original)
+        self.assertEqual(self.backup.stat().st_mode & 0o777,0o600)
+        self.assertEqual(self.live.read_bytes(),self.candidate)
+        self.assertEqual(refresh('install',self.candidate),'Already installed')
+        self.assertEqual(refresh('check',self.candidate),'Installed')
+        self.assertEqual(refresh('rollback'),'Restored original')
+        self.assertEqual(self.live.read_bytes(),self.original)
+        self.assertEqual(self.live.stat().st_mode & 0o777,0o755)
+        self.assertEqual(self.deadline.read_text(),'1798250217')
+        self.assertEqual(refresh('install',self.candidate),'Installed')
+
+    def test_locked_or_pending(self):
+        import fcntl
+        w = self.worker
+        with w.LOCK.open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                w.refresh('install',self.candidate)
+        for marker in (*w.PENDING,w.APP/'.refresh-base'):
+            marker.touch()
+            with self.assertRaisesRegex(RuntimeError,'pending'):
+                w.refresh('install',self.candidate)
+            marker.unlink()
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.live.read_bytes(),self.original)
+
+    def test_fingerprints_and_modes(self):
+        w = self.worker
+        with self.assertRaisesRegex(RuntimeError,'checksum'):
+            w.refresh('install',self.candidate+b' ')
+        self.live.chmod(0o777)
+        with self.assertRaisesRegex(RuntimeError,'Unsafe'):
+            w.refresh('install',self.candidate)
+        self.live.chmod(0o755)
+        self.live.write_bytes(b'local edits')
+        with self.assertRaisesRegex(RuntimeError,'Unrecognized'):
+            w.refresh('install',self.candidate)
+        self.assertEqual(self.live.read_bytes(),b'local edits')
+        self.assertFalse(self.backup.exists())
+
+    def test_symlinks(self):
+        for path in (self.live,self.backup):
+            if path==self.live:
+                path.unlink()
+            path.symlink_to(self.deadline)
+            with self.assertRaisesRegex(RuntimeError,'Unsafe'):
+                self.worker.refresh('install',self.candidate)
+            path.unlink()
+            self.live.write_bytes(self.original)
+            self.live.chmod(0o755)
+        self.assertEqual(self.deadline.read_text(),'1798250217')
+
+    def test_access_time_can_advance_on_read(self):
+        # Force relatime mounts to update atime on the installer's first read.
+        stamp=self.live.stat()
+        os.utime(self.live,ns=(1000000000,stamp.st_mtime_ns))
+        self.assertEqual(self.worker.refresh('install',self.candidate),'Installed')
+        self.assertEqual(self.backup.read_bytes(),self.original)
+
+    def test_same_bytes_replacement_and_permission_drift(self):
+        w=self.worker
+        original=w.atomic
+        for change in ('replace','permissions'):
+            def mutate(path,data,mode):
+                original(path,data,mode)
+                if path==self.backup:
+                    if change=='replace':
+                        original(self.live,self.original,0o755)
+                    else:
+                        self.live.chmod(0o700)
+            with self.subTest(change=change),patch.object(w,'atomic',side_effect=mutate):
+                with self.assertRaisesRegex(RuntimeError,'changed during refresh'):
+                    w.refresh('install',self.candidate)
+                self.assertEqual(self.live.read_bytes(),self.original)
+                self.assertEqual(self.backup.read_bytes(),self.original)
+                self.backup.unlink()
+
+    def test_backup_drift(self):
+        w = self.worker
+        w.refresh('install',self.candidate)
+        self.backup.write_bytes(b'changed')
+        with self.assertRaisesRegex(RuntimeError,'checksum'):
+            w.refresh('rollback')
+        self.backup.unlink()
+        with self.assertRaisesRegex(RuntimeError,'missing'):
+            w.refresh('rollback')
+        self.assertEqual(self.live.read_bytes(),self.candidate)
+
+    def test_failed_replace_and_retry(self):
+        w = self.worker
+        replace = os.replace
+        def fail_live(src,dest):
+            if dest==self.live:
+                raise OSError('simulated replacement failure')
+            replace(src,dest)
+        with patch.object(os,'replace',side_effect=fail_live):
+            with self.assertRaises(OSError):
+                w.refresh('install',self.candidate)
+        self.assertEqual(self.live.read_bytes(),self.original)
+        self.assertEqual(self.backup.read_bytes(),self.original)
+        self.assertFalse(list(w.APP.glob('.worker-refresh-*')))
+        self.assertEqual(w.refresh('install',self.candidate),'Installed')
+
+    def test_incompatible_wrapper(self):
+        data = b'echo refs/heads/main\n'
+        with patch.object(self.worker,'REVIEWED',self.worker.digest(data)):
+            with self.assertRaisesRegex(RuntimeError,'Incompatible'):
+                self.worker.refresh('check',data)
+
+class MigrationAgent(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        for k in ('site','api'):(d/k).touch()
+        (d/'dev.py').write_bytes(Path(g['__file__']).read_bytes())
+        (d/'until').write_text('1798250200')
+        (d/'api-active').write_text('b'*64)
+        self.blob=b'local fixture'
+        self.request=b'history-v1\n'
+        self.changes=''
+        def read(*args):
+            if 'ls-tree' in args:return 'blob'
+            if 'cat-file' in args:return str(len(self.request))
+            if 'diff' in args:return self.changes
+            raise AssertionError(args)
+        def output(args):
+            return self.request if args[-1].endswith(('agent-request.txt','drone-request.txt')) else self.blob
+        self.calls=[]
+        def execute(*args):
+            if args[0]=='/bin/bash':
+                self.assertEqual(Path(args[1]).read_bytes(),b'local fixture')
+                self.calls.append(args[2:])
+                if self.fail:raise RuntimeError('restore failed')
+        self.fail=False
+        for ctx in (patch.dict(g,DEV=d,API=d,PATCH_PATH=d/'unused',read=read,run=execute,
+                        MIGRATIONS={'history-v1':('a'*64,'migrations/history.sh',hashlib.sha256(self.blob).hexdigest())}),
+                    patch('time.time',return_value=1798250000),patch('subprocess.check_output',side_effect=output)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+        g['enable_migrations']()
+
+    def test_standby_catalog_isolation(self):
+        name='drone-standby-v1'
+        request=g['DRONE_REQUEST']
+        g['MIGRATIONS'][name]=g['MIGRATIONS']['history-v1']
+        g['enable_migrations']()
+        self.request=(name+'\n').encode()
+        with self.assertRaisesRegex(RuntimeError,'outside'):g['migration_tick']()
+        g['migration_tick'](request)
+        opt=self.d/'release-window'
+        opt.write_text('1798250201')
+        g['migration_tick'](request)
+        opt.write_text('1798250200')
+        for hold in ('history-v1.attempt','worker','api-failed','api.pending'):
+            (self.d/hold).touch()
+            g['migration_tick'](request)
+            (self.d/hold).unlink()
+        self.assertFalse(self.calls)
+        g['migration_tick'](request)
+        g['migration_tick'](request)
+        self.assertEqual(len(self.calls),1)
+        self.assertTrue((self.d/(name+'.done')).is_file())
+        self.assertFalse((self.d/'history-v1.done').exists())
+
+    def test_standby_requires_recent_receipts(self):
+        check=g['standby_online']
+        (self.d/'active').write_text('b'*64)
+        root=self.d/'orders'/('B'*64)
+        root.mkdir(parents=True)
+        for k in ('last-node','last-site','last-unlock','last-bundle','receipt'):
+            self.assertFalse(check(self.d))
+            (root/k).write_text(json.dumps(dict(status='ok')))
+            os.utime(root/k,(1798250000,1798250000))
+        self.assertTrue(check(self.d))
+        with patch('time.time',return_value=1798250046):self.assertFalse(check(self.d))
+        (root/'hold').touch()
+        self.assertFalse(check(self.d))
+
+    def test_receipt_prevents_replay(self):
+        g['migration_tick']()
+        g['enable_migrations']()
+        g['migration_tick']()
+        self.assertEqual(self.calls,[('enable','1798250200','b'*64)])
+        self.assertEqual(json.loads((self.d/'history-v1.done').read_text())['verified'],1798250000)
+        self.assertEqual((self.d/'until').read_text(),'1798250200')
+
+    def test_held_on_failure(self):
+        self.fail=True
+        with self.assertRaisesRegex(RuntimeError,'restore failed'):g['migration_tick']()
+        g['migration_tick']()
+        self.assertEqual(len(self.calls),1)
+        self.assertTrue((self.d/'history-v1.attempt').exists())
+        self.assertFalse((self.d/'history-v1.done').exists())
+
+    def test_catalogue_expiry_is_bounded_even_for_manual_approval(self):
+        (self.d/'until').write_text(str(g['WINDOW_END']+1))
+        with self.assertRaisesRegex(RuntimeError,'window'):
+            g['enable_migrations']()
+        with self.assertRaisesRegex(RuntimeError,'window'):
+            g['migration_tick']()
+        self.assertFalse(self.calls)
+
+    def test_previous_history_receipt_only_suppresses_replay(self):
+        done=self.d/'history-v1.done'
+        receipt=dict(release='history-v1',sha256='625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da')
+        done.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(RuntimeError,'receipt'):g['migration_tick']()
+        receipt['verified']=1798250000
+        done.write_text(json.dumps(receipt))
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+        self.assertEqual(json.loads(done.read_text()),receipt)
+        receipt['sha256']='0'*64
+        done.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(RuntimeError,'receipt'):g['migration_tick']()
+
+    def test_changed_catalogue_needs_matching_approval(self):
+        _,helper,digest=g['MIGRATIONS']['history-v1']
+        with patch.dict(g['MIGRATIONS'],{'history-v1':('c'*64,helper,digest)}):
+            g['migration_tick']()
+            self.assertFalse(self.calls)
+            g['enable_migrations']()
+            g['migration_tick']()
+            self.assertEqual(len(self.calls),1)
+
+    def test_pins(self):
+        for req in (b'../outside\n',b'history-v1\nenable',b'x'*65,b'history-v2\n'):
+            self.request=req
+            with self.assertRaises(RuntimeError):g['migration_tick']()
+        self.request=b'history-v1\n'
+        for self.changes in (*g['API_FILES'],'debian/README.md','migrations/history.sh'):
+            with self.assertRaisesRegex(RuntimeError,'runtime'):g['migration_tick']()
+        self.changes=''
+        self.blob=b'changed'
+        with self.assertRaisesRegex(RuntimeError,'checksum'):g['migration_tick']()
+        self.assertFalse(self.calls)
+
+    def test_window_and_holds(self):
+        for key in ('api-failed','api.pending','mx.request','policy-v1.attempt'):
+            (self.d/key).touch()
+            g['migration_tick']()
+            (self.d/key).unlink()
+        with patch('time.time',return_value=1900000001):g['migration_tick']()
+        (self.d/'until').write_text('1798250201')
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+
+class TemporaryAgent(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        self.end=str(g['WINDOW_END'])
+        for key in ('until','release-window'):(d/key).write_text(self.end)
+        self.old=Path(g['__file__']).read_bytes()
+        (d/'dev.py').write_bytes(self.old)
+        self.new=self.old+b'\n# test update\n'
+        sha=lambda b:g['hashlib'].sha256(b).hexdigest()
+        self.runinfo=dict(status='completed',conclusion='success',event='push',workflow_id=462593177,
+            path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),
+            head_repository=dict(id=1505700211),head_branch='main',head_sha='a'*64,run_number=166)
+        self.files={'agent-release.json':json.dumps({'from':sha(self.old),'to':sha(self.new),'until':int(self.end)}).encode(),
+            'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),
+            'site.py':self.new,'SHA256SUMS':(sha(self.new)+'  site.py\n').encode()}
+        def fetch(url):
+            if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
+            return self.files[url.split('/')[-1]]
+        def activate(*args):
+            self.assertEqual(args[-2:],('--accept-window-release',self.end))
+            (d/'dev.py').write_bytes(Path(args[2]).read_bytes())
+        self.fetch=Mock(side_effect=fetch)
+        self.run=Mock(side_effect=activate)
+        for ctx in (patch.dict(g,DEV=d,PATCH_PATH=d/'unused',release_fetch=self.fetch,run=self.run),
+                    patch('time.time',return_value=int(self.end)-100)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_once(self):
+        g['window_update']()
+        self.assertEqual((self.d/'dev.py').read_bytes(),self.new)
+        self.assertEqual((self.d/'until').read_text(),self.end)
+        self.assertEqual((self.d/'release-number').read_text(),'166')
+        self.run.assert_called_once()
+
+    def test_no_extension(self):
+        with patch('time.time',return_value=int(self.end)):g['window_update']()
+        (self.d/'until').write_text(str(int(self.end)+1))
+        with self.assertRaises(RuntimeError):g['window_update']()
+        (self.d/'until').write_text(str(int(self.end)-1))
+        g['window_update']()
+        self.fetch.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_invalid(self):
+        self.runinfo['conclusion']='failure'
+        g['window_update']()
+        self.runinfo['conclusion']='success'
+        self.runinfo['head_branch']='topic'
+        with self.assertRaises(RuntimeError):g['window_update']()
+        self.runinfo['head_branch']='main'
+        for key in ('dawn.yml','site.py','SHA256SUMS'):
+            old=self.files[key]
+            self.files[key]=b'changed'
+            with self.assertRaises(RuntimeError):g['window_update']()
+            self.files[key]=old
+        self.run.assert_not_called()
+
+    def test_expired_during_fetch(self):
+        fn=self.fetch.side_effect
+        def expire(url):
+            if url.endswith('SHA256SUMS'):(self.d/'until').unlink()
+            return fn(url)
+        self.fetch.side_effect=expire
+        g['check_window_update']()
+        self.run.assert_not_called()
+
+class WorkerAgentWindow(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=self.d=Path(tmp.name)
+        (d/'worker').touch()
+        (d/'dev.py').write_bytes(b'previous')
+        (d/'update.sh').write_bytes(b'worker')
+        (d/'override').write_text('[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I /opt/dawn-dev/dev.py --worker-update\n')
+        (d/'until').write_text(str(g['WINDOW_END']-60))
+        sha=lambda s:g['hashlib'].sha256(s).hexdigest()
+        self.commands=Mock()
+        for ctx in (patch.dict(g,DEV=d,WORKER=d,DROP=d/'override',PATCH_PATH=d/'patch.py',
+                WORKER_PENDING=d/'manager.pending',WORKER_UPDATERS=(sha(b'worker'),),
+                ORIGINAL_DEV=sha(b'previous'),read=Mock(return_value='active'),run=self.commands),
+                patch('time.time',return_value=g['WINDOW_END']-300)):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+
+    def test_worker_only(self):
+        d=self.d
+        g['arm_worker_window']()
+        self.commands.assert_called_once_with('systemctl','start','--no-block','dawn-dev@worker.service')
+        self.assertEqual((d/'dev.previous').read_bytes(),b'previous')
+        self.assertEqual((d/'update.sh').read_bytes(),b'worker')
+        self.assertEqual((d/'release-window').read_text(),str(g['WINDOW_END']-60))
+        self.assertEqual((d/'until').read_text(),str(g['WINDOW_END']-60))
+        self.assertFalse((d/'migration-approval.json').exists())
+        with self.assertRaises(RuntimeError):g['enable_migrations']()
+        g['arm_worker_window'](str(g['WINDOW_END']-60))
+        self.assertEqual(self.commands.call_count,1)
+        with patch('time.time',return_value=g['WINDOW_END']-60):
+            self.assertFalse(g['active']())
+            with self.assertRaises(RuntimeError):g['arm_worker_window']()
+        g['stop']()
+        for key in ('until','override','release-window'):self.assertFalse((d/key).exists())
+
+    def test_later_worker_clock_is_capped(self):
+        (self.d/'until').write_text(str(g['WINDOW_END']+200))
+        g['arm_worker_window']()
+        self.assertEqual((self.d/'release-window').read_text(),str(g['WINDOW_END']))
+        with patch('time.time',return_value=g['WINDOW_END']):
+            self.assertFalse(g['active']())
+            with patch('os.execv',side_effect=SystemExit) as execute:
+                with self.assertRaises(SystemExit):g['worker_update']()
+                execute.assert_called_once_with('/bin/bash',['bash',str(self.d/'update.sh')])
+
+    def test_holds(self):
+        for name in ('api','site','worker.pending','manager.pending','.refresh-base'):
+            (self.d/name).touch()
+            with self.assertRaises(RuntimeError):g['arm_worker_window']()
+            (self.d/name).unlink()
+        (self.d/'update.sh').write_bytes(b'other')
+        with self.assertRaises(RuntimeError):g['arm_worker_window']()
+        self.assertEqual((self.d/'dev.py').read_bytes(),b'previous')
+        self.commands.assert_not_called()
+
+class CacheBaseline(unittest.TestCase):
+    def test_only_reviewed_stacks(self):
+        for changes,expected in [(['views/home.php','stack/compose.yaml'],True),
+                (['stack/cache.conf','stack/feed.sql'],False),(['stack/cache.conf','docs/test.md'],True)]:
+            with patch.dict(g,REV=g['CACHE_REV'],run=Mock(side_effect=changes)):
+                self.assertEqual(g['source_allowed'](['git'],'candidate'),expected)
+
+    def test_skip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            with patch.dict(g,REV=g['FPM_REV'],BASE=d,DEV=d,run=Mock(),window_deadline=lambda:'123'):
+                g['cache_upgrade']([],None)
+                (d/'release-window').write_text('999')
+                g['cache_upgrade']([],None)
+                (d/'release-window').write_text('123')
+                (d/'staging-active').touch()
+                (d/'cache-v1.attempt').touch()
+                g['cache_upgrade']([],None)
+                g['run'].assert_not_called()
+
+    def test_switch(self):
+        for case in ('ok','patch','expired','hash','rollback','drift','preflight'):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as tmp:
+                d=Path(tmp)
+                marker=d/'website-revision'
+                marker.write_text(g['FPM_REV'])
+                (d/'release-window').write_text('123')
+                candidate=d/'new'
+                (candidate/'stack').mkdir(parents=True)
+                (candidate/'stack/cache.conf').write_bytes(b'test')
+                ident='sha256:'+'1'*64
+                def read(*a):
+                    if 'ps' in a:return 'id'
+                    if 'port' in a:return '127.0.0.1:18081'
+                    if '{{.Config.Image}}' in a:return 'dawn-patch-cache:active' if case=='patch' else 'nginx:1.28-alpine'
+                    if 'inspect' in a:return 'other' if case=='drift' and 'image' in a else ident
+                    return 'missing' if case=='rollback' else 'X-Dawn-Cache-Policy: get-only-v1'
+                run=Mock(side_effect=RuntimeError if case=='preflight' else None)
+                with patch.dict(g,BASE=d,DEV=d,check=Mock(),run=run,read=read,
+                        window_deadline=lambda:'124' if case=='expired' else '123',
+                        CACHE_HASH='' if case=='hash' else g['hashlib'].sha256(b'test').hexdigest()):
+                    ok=case in ('ok','patch')
+                    if ok:g['cache_switch'](candidate,d/'old')
+                    else:
+                        with self.assertRaises(RuntimeError):g['cache_switch'](candidate,d/'old')
+                    self.assertEqual(marker.read_text().strip(),g['CACHE_REV' if ok else 'FPM_REV'])
+                    switches=[c.args for c in run.call_args_list if 'up' in c.args]
+                    self.assertEqual(len(switches),1 if ok else 2 if case=='rollback' else 0)
+                    self.assertTrue(all(a[-1]=='cache' and '--no-deps' in a for a in switches))
+                    if case=='rollback':self.assertIn(d/'old/stack/compose.yaml',switches[-1])
+                    if case=='patch':self.assertIn(d/'cache-v1-image.json',switches[0])
