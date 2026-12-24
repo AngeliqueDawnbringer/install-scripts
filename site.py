@@ -455,6 +455,8 @@ def api_poll():
     permanent_drone_tick()
     github_prepare_tick()
     github_admin_tick()
+    github_admin_recovery_tick()
+    github_pilot_tick()
     check_window_update()
 
 def next_slot(names):
@@ -588,6 +590,69 @@ def github_admin_tick():
         if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists():
             write(DEV/(name+'.auto-held'),json.dumps(dict(release=name,held=int(time.time()))))
         print('Private GitHub admin activation held; inspect receipt',flush=True)
+
+GITHUB_PILOT_REV='143e30cb508d068eddab845b14d418429062deebe97d6072a0379c6e22ecc045'
+GITHUB_PILOT_FILES={'github_reconcile.py': '99c1bd5c3162126eb22adb3b774a94500cc62323d7a46af5f6bc7181280dc21a', 'github_app_issuer.py': '503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739', 'github-pilot-fixture.sql': '651cedf1e114feff510207ad171bc37096c67344ea18ca8af6b206af48106fad', 'github_control_client.py': '4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a', 'github_onboarding.py': 'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130', 'serve_github_control.py': 'f178b5ed723aa8d6d6979259e8c590076409659d3a6f17215993298da3aa4ce5', 'standby_capacity.py': 'a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4', 'fleet-github-pilot.sql': '82e53bb5ad034b13d06f275c5e20bf7ec67cdcb0e6ac67afdafb815d3fef2874', 'github_app_issuer_v2.py': '8b206167144b89fbbc16500a2feaaa6b845007b98b2c438e70b5c90159431083', 'recover-github-admin.sh': '3a5aa45842acba04e2f82644b8d6c61392cb76f0f25ad75ef345db814ced41ed', 'activate-github-pilot.sh': '802396a94c0e38b042328220159cccfbfde5c705579345134ec5c62684ad7b9e', 'github_controller.py': '364accad4bc10f3e1a0d2baa6d85a27d5c7176089134a5718d1696c51f3edd0f'}
+
+def github_reviewed_successor(name,files,helper,action,done):
+    # Exact reviewed private package only. Not a general remote executor.
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held','.failed')):return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
+    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
+    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='permanent_verified':return
+    try:
+        with (DEV/'agent.lock').open('a') as lock:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:return
+    try:
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
+            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+            try:
+                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/github-admin-recovery-pilot-release-dec24','git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
+            except sp.SubprocessError:
+                print(name,'reviewed package temporarily unavailable',flush=True);return
+            git=('git','--no-replace-objects','-C',checkout)
+            require(read(*git,'rev-parse','HEAD')==GITHUB_PILOT_REV,'Reviewed private branch changed')
+            for filename in files:
+                path=('migrations/'+filename if filename=='fleet-github-pilot.sql' else 'tests/fleet/'+filename if filename=='github-pilot-fixture.sql' else 'migrations/drone-permanent-v3/broker/'+filename)
+                data=sp.check_output([*git,'cat-file','blob',GITHUB_PILOT_REV+':'+path],timeout=10)
+                require(hashlib.sha256(data).hexdigest()==GITHUB_PILOT_FILES[filename],'Private candidate hash mismatch')
+                write(payload/filename,data)
+            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            r=sp.run(['bash',payload/helper,action],capture_output=True,text=True,timeout=600 if name=='github-pilot-v1' else 150)
+            if r.returncode!=0 and 'Deployment agent busy; try when idle' in r.stderr:return
+            require(r.returncode==0 and (DEV/done).is_file(),'Reviewed successor failed')
+            print(name,'activation verified',flush=True)
+    except (RuntimeError,ValueError,OSError,sp.SubprocessError):
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/done).exists():write(DEV/(name+'.auto-held'),json.dumps(dict(release=name,held=int(time.time()))))
+        print(name,'held; inspect specific receipt, no automatic replay',flush=True)
+
+
+def github_admin_recovery_tick():
+    if not (DEV/'github-admin-v1.attempt').is_file() or (DEV/'github-admin-v1.done').exists():return
+    if not (DEV/'github-admin-backup.SsjJtP/api.next').is_file():return
+    github_reviewed_successor('github-admin-v1.recovery',('recover-github-admin.sh',),'recover-github-admin.sh','--approve-github-admin-recovery','github-admin-v1.recovery.done')
+
+
+def github_pilot_tick():
+    if not (DEV/'drone1-github-image-prep-v1.done').is_file():return
+    if not ((DEV/'github-admin-v1.done').is_file() or (DEV/'github-admin-v1.recovery.done').is_file()):return
+    # Owner must have actually completed the existing private App installation
+    # verification. No reading key material, no role demand before authorization.
+    try:
+        import stat
+        root=Path('/var/lib/dawn-api/github-issuer/private')
+        info=(root/'installation-status.json').stat(follow_symlinks=False)
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid==32007 and info.st_size<=1024 and not info.st_mode&0o077):return
+        approval=json.loads((root/'installation-status.json').read_text())
+        if approval.get('status')!='verified' or type(approval.get('checked')) is not int or not 0<=time.time()-approval['checked']<=3600:return
+        if not (root/'app.json').is_file() or (root/'app.json').is_symlink():return
+    except (OSError,ValueError,TypeError):return
+    github_reviewed_successor('github-pilot-v1',tuple(f for f in GITHUB_PILOT_FILES if f!='recover-github-admin.sh'),'activate-github-pilot.sh','--approve-github-pilot','github-pilot-v1.done')
 
 def api_release():
     require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
@@ -763,6 +828,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        'b9ade40f5510a1fb2bf47000a974589d7936d7de70f3d9dd506346ad412081d8',  # confirmed admin activation predecessor
         'b24e049312df327cab6fce5aca8140c726d2b8eb244d48ff6b1db739e5b36209',  # reviewed image preparation predecessor
         '9db26730662dd8d54ae75ce608441d5c85d1f6865884bdb0ac705040207733e4',  # verified permanent broker predecessor
         'dbc236a39467863608641f59fe10e9b472ccc163c623a6fb012a0dae19d917cb',  # verified running December predecessor
@@ -1083,7 +1149,7 @@ def enable_migrations(expected=None):
 # development agent is standalone and cannot import the diagnostic module.
 DRONE_RECOVERY_ORIGINAL_INC_SHA='77dfff636032e87ecf2d42eb0b8e26f3c5f54bb9814ad151f05dbb59a9e16d2a'
 
-def drone_recovery_status(dev, state, conf, read_cmd, now=None):
+def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_root=Path('/var/backups')):
     """Match the exact reviewed recovery and current standby runtime, read-only."""
     import hashlib
     import stat
@@ -1118,6 +1184,9 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
         permanent_attempt=dev/'drone-permanent-v3.attempt'
         successor=os.path.lexists(permanent)
         if os.path.lexists(permanent_attempt) and not successor:return 'permanent_held'
+        pilot_attempt=dev/'github-pilot-v1.attempt';pilot_done=dev/'github-pilot-v1.done';pilot=os.path.lexists(pilot_done)
+        if os.path.lexists(pilot_attempt) and not pilot:return 'pilot_held'
+        if pilot and not successor:return 'pilot_unconfirmed'
         if not (dev/(name+'.recovery.done')).exists():
             return 'recovery_held' if os.path.lexists(dev/(name+'.recovery.attempt')) else 'unconfirmed'
         for directory in (dev,state/'drone-standby'):
@@ -1151,6 +1220,18 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
                 or done2!=dict(start2,verified=done2.get('verified')) or type(done2.get('verified')) is not int
                 or not verified<=start2['started']<=done2['verified']<=when or done2['verified']>=int(cutoff)):
                 return 'permanent_unconfirmed'
+        if pilot:
+            pilot_before=(fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))
+            pstart,pdone=map(json.loads,pilot_before)
+            backup_path=pstart.get('backup')
+            if not (type(backup_path) is str and Path(backup_path).parent==pilot_backup_root and re.fullmatch(r'dawn-github-pilot\.[a-zA-Z0-9]{8}',Path(backup_path).name)
+                    and pstart==dict(release='github-pilot-v1',started=pstart.get('started'),deadline=int(cutoff),backup=backup_path,
+                      standby_sha256='a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4',client_sha256='4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a')
+                    and type(pstart.get('started')) is int and pdone==dict(pstart,verified=pdone.get('verified'))
+                    and type(pdone.get('verified')) is int and done2['verified']<=pstart['started']<=pdone['verified']<=when
+                    and pdone['verified']<int(cutoff)):
+                return 'pilot_unconfirmed'
+            if hashlib.sha256(fixed(Path(backup_path)/'standby.py',65536)).hexdigest()!='501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71':return 'pilot_unconfirmed'
         # Match the original host and deadline, never extend the window.
         if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
                 fixed(dev/'release-window').decode().strip()!=cutoff):
@@ -1214,6 +1295,21 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
                       '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
                       '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
         if successor:expected_ext.update({'/dawn-extension/prepare_order.py': 'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c', '/dawn-extension/github-prep.json': 'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14', '/dawn-extension/trigger_prepare.py': 'd75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f', '/dawn-extension/fleet_control.py': '29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646', '/dawn-extension/fleet_admin.py': '24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd', '/dawn-extension/permanent-prep.json': '19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e', '/dawn-extension/fleet-release-v2.json': 'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6', '/dawn-extension/standby.py': '501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71'})
+        if pilot:
+            expected_ext.update({'/dawn-extension/standby.py':'a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4',
+                                 '/dawn-extension/github_control_client.py':'4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a'})
+            ctl=read_cmd('docker','ps','--no-trunc','-q','--filter','name=^/dawn-github-fleet-control$')
+            if not re.fullmatch('[a-f0-9]{64}',ctl) or ctl in (core,extra):return 'pilot_unconfirmed'
+            ctl_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',ctl)
+            ctl_before=read_cmd(*ctl_inspect)
+            if not re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ctl_before):return 'pilot_unconfirmed'
+            ctl_hashes={'/issuer/github_controller.py':'364accad4bc10f3e1a0d2baa6d85a27d5c7176089134a5718d1696c51f3edd0f',
+                        '/issuer/github_app_issuer.py':'503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739',
+                        '/issuer/github_app_issuer_v2.py':'8b206167144b89fbbc16500a2feaaa6b845007b98b2c438e70b5c90159431083',
+                        '/issuer/github_reconcile.py':'99c1bd5c3162126eb22adb3b774a94500cc62323d7a46af5f6bc7181280dc21a',
+                        '/issuer/github_onboarding.py':'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130',
+                        '/issuer/serve_github_control.py':'f178b5ed723aa8d6d6979259e8c590076409659d3a6f17215993298da3aa4ce5'}
+            if read_cmd('docker','exec',ctl,'sha256sum',*ctl_hashes).splitlines()!=[h+'  '+p for p,h in ctl_hashes.items()]:return 'pilot_unconfirmed'
         for cid,expected_hashes in ((core,expected_core),(extra,expected_ext)):
             rows=read_cmd('docker','exec',cid,'sha256sum',*expected_hashes).splitlines()
             if rows!=[h+'  '+p for p,h in expected_hashes.items()]:return 'recovery_unconfirmed'
@@ -1237,6 +1333,7 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
             return 'recovery_unconfirmed'
         if successor:
             if (fixed(permanent_attempt,private=True),fixed(permanent,private=True))!=next_before:return 'permanent_unconfirmed'
+            if pilot and ((fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))!=pilot_before or read_cmd(*ctl_inspect)!=ctl_before):return 'pilot_unconfirmed'
             return 'permanent_verified'
         return 'recovery_verified'
     except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
@@ -1461,7 +1558,13 @@ def agent_status():
         except (OSError,ValueError,TypeError,KeyError):prep_status='unconfirmed'
     print('Drone1 GitHub image preparation',prep_status)
     admin='github-admin-v1'
-    print('Private GitHub authorization page','activation verified' if (DEV/(admin+'.done')).is_file() else 'held or pending' if any((DEV/(admin+s)).is_file() for s in ('.attempt','.auto-held')) else 'not active')
+    admin_state='activation verified' if (DEV/(admin+'.done')).is_file() or (DEV/(admin+'.recovery.done')).is_file() else 'held or pending' if any((DEV/(admin+s)).is_file() for s in ('.attempt','.auto-held','.recovery.attempt','.recovery.auto-held')) else 'not active'
+    if (DEV/(admin+'.recovery.failed')).is_file():
+        stage=(DEV/(admin+'.recovery.failed')).read_text().strip()
+        if stage in ('container','private-denial','private-status','nginx-config','nginx-reload','https-protection'):admin_state='held at '+stage
+    print('Private GitHub authorization page',admin_state)
+    pilot='github-pilot-v1'
+    print('GitHub capacity pilot','activation verified' if (DEV/(pilot+'.done')).is_file() and recovery=='permanent_verified' else 'held or pending' if any((DEV/(pilot+s)).is_file() for s in ('.attempt','.auto-held','.done')) else 'awaiting verified owner App installation')
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
     saved=DEV/'service-map-active'
     print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')
