@@ -109,7 +109,7 @@ candidate build/scan, runtime compatibility, rollback and health receipts
 are prerequisites before any real core redeployment.
 
 The source is tested offline through the existing trusted workflow's
-unchanged test_staging/test_monitor paths. 256 tests passed locally,
+unchanged test_staging/test_monitor paths. 255 tests passed locally against the exact current-main baseline,
 including eleven new cases (real ephemeral Ed25519 signing, wrong role/DB/
 predecessor/expiry/CI, exact website-only atomic swap, same-state baseline
 refresh and drift/clock hold, fixed website-only inbox and inert replay,
