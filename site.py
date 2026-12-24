@@ -391,7 +391,7 @@ def source_review_precondition(prior,expected=None):
     # fixed review ref, and again immediately before activation of a candidate.
     require(SOURCE_REVIEW_AUTHORIZED is True and bool(re.fullmatch(r'[a-f0-9]{40}',prior))
         and REV==CACHE_REV and 'website' in core_local_roles(),'Exact website source authorization absent')
-    root=core_root();core_source_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
+    root=core_root();core_blue_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
     require(core_fixed(DEV/'release-window',32,0o600).decode().strip()==str(core_deadline()),'Website source window changed')
     require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Pending runtime recovery')
     require(core_fixed(BASE/'staging-active',128).decode().strip()==prior,'Website source predecessor changed')
@@ -412,6 +412,8 @@ def source_review_postflight(root,binding,candidate_id):
     # health checks. Independently confirm actual website image and every
     # other role member unchanged; retain pre-state separately and never turn
     # a postflight proof into independent release consent.
+    require(root==core_root(),'Exact fourth website receiver changed')
+    core_blue_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
     raw=core_fixed(root/'website.baseline.json',65536,0o600);before=core_json(raw)['state']
     require(core_hash(raw)==binding[2] and core_hash(core_encode(before))==binding[1],'Original website baseline changed')
     a=core_observe('website');b=core_observe('website')
@@ -581,6 +583,12 @@ def write(path,data,mode=0o600):
     os.replace(f.name,path)
 
 def api_poll():
+    if _blue_API_SOURCE_REVIEW_AUTHORIZED:
+        # Fixed separate one-time source review; never advance the shared
+        # staging marker or trigger unrelated migration/grant paths.
+        status=_blue_review_tick(globals())
+        if status in ('verified','rolled-back'):check_window_update()
+        return
     with open('/run/dawn-api-bootstrap.lock','w') as boot, open('/run/dawn-api-admin.lock','w') as admin:
         for fd in (boot,admin): fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         api_release()
@@ -1303,6 +1311,50 @@ def enable_migrations(expected=None):
 # Keep this implementation identical in site.py and monitor.py: the installed
 # development agent is standalone and cannot import the diagnostic module.
 DRONE_RECOVERY_ORIGINAL_INC_SHA='77dfff636032e87ecf2d42eb0b8e26f3c5f54bb9814ad151f05dbb59a9e16d2a'
+CORE_SOURCE_SUCCESSOR='3faa880421cb2d4cd550b40fe57b1d5e9278741ad580f4b4e04d1a2dee3ffef1'
+CORE_BROKER_SHA='a11bed220fcbf3dbc0aaa217a9c5afb8cd6c46bf0324df919e67423d0c30fa08'
+TRANSITION='api-source-transition-v1'
+PROXY_MOUNT_FORMAT='{{range .Mounts}}{{if eq .Destination "/proxy-token"}}{{.Type}}|{{.Source}}|{{.RW}}{{end}}{{end}}'
+PROXY_ENV_FORMAT='{{range .Config.Env}}{{if eq (index (split . "=") 0) "DAWN_PROXY_TOKEN_FILE"}}{{println .}}{{end}}{{end}}'
+PROXY_CHECK="from pathlib import Path; import os; assert os.environ.get('DAWN_PROXY_TOKEN_FILE')=='/proxy-token'; f=Path('/proxy-token').open('rb'); b=f.read(4097); assert 0<len(b)<=4096 and b.strip() and b.strip().isascii(); print('ok')"
+def proxy_mount_verified(read_cmd,cid):
+    return (re.fullmatch('[a-f0-9]{64}',cid) is not None and
+        read_cmd('docker','inspect','--format',PROXY_MOUNT_FORMAT,cid)=='bind|/var/lib/dawn-api/proxy/broker|false' and
+        read_cmd('docker','inspect','--format',PROXY_ENV_FORMAT,cid)=='DAWN_PROXY_TOKEN_FILE=/proxy-token' and
+        read_cmd('docker','exec',cid,'python3','-I','-c',PROXY_CHECK)=='ok')
+
+def transition_valid(start,done,old_rev,old_image,receipt_sha,permanent_sha,deadline,earliest,now):
+    if type(start) is not dict or type(done) is not dict:return False
+    expected=dict(schema='dawn-api-exact-source-transition-v1',predecessor=old_rev,successor=CORE_SOURCE_SUCCESSOR,
+                  old_image=old_image,new_image=start.get('new_image'),recovery_done_sha256=receipt_sha,
+                  permanent_done_sha256=permanent_sha,deadline=int(deadline),started=start.get('started'))
+    return (start==expected and type(start.get('new_image')) is str and re.fullmatch('sha256:[a-f0-9]{64}',start['new_image']) is not None
+            and start['new_image']!=old_image and type(start.get('started')) is int
+            and type(done.get('verified')) is int and done==dict(start,verified=done['verified'])
+            and earliest<=start['started']<=done['verified']<=now and done['verified']<int(deadline))
+
+def core_transition_canon(v):
+    return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+def core_transition_hash(v):
+    return __import__('hashlib').sha256(core_transition_canon(v)).hexdigest()
+def core_transition_journal_valid(a,j):
+    if type(j) is not dict or set(j)!={'schema','attempt_sha256','old_tag','new_tag','history','old_role_ids'}:return False
+    if type(j['old_tag']) is not str or re.fullmatch('dawn-api-local:(?:[a-f0-9]{40}|[a-f0-9]{64}|patch-current|dev-blue|dev-green)',j['old_tag']) is None:return False
+    expected_tag='dawn-api-local:dev-green' if j['old_tag']=='dawn-api-local:dev-blue' else 'dawn-api-local:dev-blue'
+    h=j['history'];ids=j['old_role_ids']
+    hx=lambda v:type(v) is str and re.fullmatch('[a-f0-9]{64}',v) is not None
+    return (j['schema']=='dawn-api-core-source-journal-v1' and j['attempt_sha256']==core_transition_hash(a)
+        and j['new_tag']==expected_tag and type(h) is dict and set(h)=={'standby','recovery_done_sha256','permanent_done_sha256','workers_config_sha256','authority_sha256'}
+        and all(hx(x) for x in h.values()) and h['recovery_done_sha256']==a.get('recovery_done_sha256') and h['permanent_done_sha256']==a.get('permanent_done_sha256')
+        and type(ids) is dict and set(ids)=={'public','broker','observer'} and all(hx(x) for x in ids.values()) and len(set(ids.values()))==3)
+def core_transition_rollback_valid(a,j,r,rev,img,recovery_sha,permanent_sha,deadline,earliest,now):
+    if type(a) is not dict or type(r) is not dict or type(r.get('verified')) is not int:return False
+    # The attempt itself has the identical typed predecessor/current anchors;
+    # synthesize only a validation-time bound for this shape check, not a receipt.
+    if not transition_valid(a,dict(a,verified=a.get('started')),rev,img,recovery_sha,permanent_sha,deadline,earliest,now):return False
+    return (core_transition_journal_valid(a,j) and r==dict(schema='dawn-api-core-source-rollback-v1',
+        attempt_sha256=core_transition_hash(a),journal_sha256=core_transition_hash(j),verified=r['verified'])
+        and a['started']<=r['verified']<=now)
 
 def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_root=Path('/var/backups')):
     """Match the exact reviewed recovery and current standby runtime, read-only."""
@@ -1388,7 +1440,20 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
                 return 'pilot_unconfirmed'
             if hashlib.sha256(fixed(Path(backup_path)/'standby.py',65536)).hexdigest()!='501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71':return 'pilot_unconfirmed'
         # Match the original host and deadline, never extend the window.
-        if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
+        active_revision=fixed(dev/'api-active').decode().strip()
+        split=active_revision==CORE_SOURCE_SUCCESSOR
+        transition_paths=tuple(dev/(TRANSITION+suffix) for suffix in ('.attempt','.journal','.done','.rolled-back'))
+        load_transition=lambda:tuple(fixed(p,16384,private=True) if not absent(p) else None for p in transition_paths)
+        split_before=load_transition()
+        rolled=active_revision==rev and all(split_before[i] is not None for i in (0,1,3)) and split_before[2] is None
+        if split:
+            # Preserve exact historical evidence. This review does not authorize
+            # any new GitHub scheduler/admin/pilot or migration operation.
+            if not successor or pilot or not all(split_before[i] is not None for i in (0,1,2)) or split_before[3] is not None:return 'recovery_unconfirmed'
+        elif active_revision!=rev or (any(v is not None for v in split_before) and not rolled):
+            return 'recovery_unconfirmed'
+        if rolled and (not successor or pilot):return 'recovery_unconfirmed'
+        if (fixed(dev/'until').decode().strip()!=cutoff or
                 fixed(dev/'release-window').decode().strip()!=cutoff):
             return 'recovery_unconfirmed'
         approval=json.loads(fixed(dev/'migration-approval.json',65536,private=True))
@@ -1427,6 +1492,15 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
         if config!=reviewed_config or config!=fixed(conf/'workers.inc',65536):return 'recovery_unconfirmed'
         image=fixed(base/'image').decode().strip()
         if not re.fullmatch('sha256:[a-f0-9]{64}',image):return 'recovery_unconfirmed'
+        core_image=image
+        if split or rolled:
+            split_start,split_journal=map(json.loads,split_before[:2])
+            if not core_transition_journal_valid(split_start,split_journal):return 'recovery_unconfirmed'
+            chain_args=(rev,image,hashlib.sha256(before[2]).hexdigest(),hashlib.sha256(next_before[1]).hexdigest(),cutoff,done2['verified'],when)
+            if split:
+                if not transition_valid(split_start,json.loads(split_before[2]),*chain_args):return 'recovery_unconfirmed'
+                core_image=split_start['new_image']
+            elif not core_transition_rollback_valid(split_start,split_journal,json.loads(split_before[3]),*chain_args):return 'recovery_unconfirmed'
         core_cmd=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
                   '--filter','label=com.docker.compose.service=broker')
         ext_cmd=('docker','ps','--no-trunc','-q','--filter','name=^/dawn-drone-standby$')
@@ -1436,7 +1510,7 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
         core_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.Health.Status}} {{.State.StartedAt}}',core)
         ext_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',extra)
         core_before,ext_before=read_cmd(*core_inspect),read_cmd(*ext_inspect)
-        if not (re.fullmatch(re.escape(image)+' true healthy [0-9T:Z.+-]+',core_before) and
+        if not (re.fullmatch(re.escape(core_image)+' true healthy [0-9T:Z.+-]+',core_before) and
                 re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ext_before)):
             return 'recovery_unconfirmed'
         identity_cmd=('docker','inspect','--format','{{range .Config.Env}}{{if eq (index (split . "=") 0) "DRONE_FP"}}{{println .}}{{end}}{{end}}',extra)
@@ -1446,6 +1520,20 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
              'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
              'd3b966ed8d4e323657cd320521d64711c6268b0858b3f40880327f9184bb48dc',
              '38c3f495dfb158fb0da85da0f7ff3d2899f311b141796b2f72ad8297c3d4221e')))
+        split_siblings=[]
+        if split:
+            expected_core['/app/broker.py']=CORE_BROKER_SHA
+            if not proxy_mount_verified(read_cmd,core):return 'recovery_unconfirmed'
+            for role in ('public','observer'):
+                cmd=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
+                     '--filter','label=com.docker.compose.service='+role)
+                cid=read_cmd(*cmd)
+                if not re.fullmatch('[a-f0-9]{64}',cid) or cid in (core,extra) or any(row[1]==cid for row in split_siblings):return 'recovery_unconfirmed'
+                inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.Health.Status}} {{.State.StartedAt}}',cid)
+                status=read_cmd(*inspect)
+                if not re.fullmatch(re.escape(core_image)+' true healthy [0-9T:Z.+-]+',status):return 'recovery_unconfirmed'
+                if read_cmd('docker','exec',cid,'sha256sum',*expected_core).splitlines()!=[h+'  '+p for p,h in expected_core.items()]:return 'recovery_unconfirmed'
+                split_siblings.append((cmd,cid,inspect,status))
         expected_ext={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aaca33e1e6af5d153c9a458c1b4ee',
                       '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
                       '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
@@ -1475,7 +1563,7 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
                     '-o','/dev/null','-w','%{http_code}','http://localhost/exchange')!='403':
             return 'recovery_unconfirmed'
         if (snapshot()!=before or fixed(archive,private=True)!=before[0] or
-            fixed(dev/'api-active').decode().strip()!=rev or fixed(dev/'until').decode().strip()!=cutoff or
+            fixed(dev/'api-active').decode().strip()!=active_revision or fixed(dev/'until').decode().strip()!=cutoff or
             fixed(conf/'workers.inc',65536)!=config or
             json.loads(fixed(dev/'migration-approval.json',65536,private=True))!=approval or
             fixed(dev/'release-window').decode().strip()!=cutoff or
@@ -1489,6 +1577,14 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
         if successor:
             if (fixed(permanent_attempt,private=True),fixed(permanent,private=True))!=next_before:return 'permanent_unconfirmed'
             if pilot and ((fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))!=pilot_before or read_cmd(*ctl_inspect)!=ctl_before):return 'pilot_unconfirmed'
+            if split or rolled:
+                if load_transition()!=split_before or not proxy_mount_verified(read_cmd,core):return 'recovery_unconfirmed'
+            if split:
+                for cmd,cid,inspect,status in split_siblings:
+                    if read_cmd(*cmd)!=cid or read_cmd(*inspect)!=status:return 'recovery_unconfirmed'
+                # This distinct result is observational only; legacy protected
+                # grant callers continue to require exact permanent_verified.
+                return 'permanent_source_verified'
             return 'permanent_verified'
         return 'recovery_verified'
     except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
@@ -1703,7 +1799,7 @@ def agent_status():
             print(name,'held or running' if (DEV/(name+'.attempt')).exists() else
                   'activation verified' if (DEV/(name+'.done')).exists() else 'no receipt')
     if (DEV/'drone-standby-v1.done').is_file() or recovery is not None:
-        receipt_valid=(DEV/'drone-standby-v1.done').is_file() if recovery is None else recovery in ('recovery_verified','permanent_verified')
+        receipt_valid=(DEV/'drone-standby-v1.done').is_file() if recovery is None else recovery in ('recovery_verified','permanent_verified','permanent_source_verified')
         print('Drone standby','online' if receipt_valid and standby_online(Path('/var/lib/dawn-api/drone-standby')) else 'unconfirmed')
     prep='drone1-github-image-prep-v1'
     prep_status='not approved'
@@ -1894,6 +1990,7 @@ def switch_fpm():
 CORE_PREVIOUS='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
 CORE_DIAGNOSTIC_PREVIOUS='66c024619c427d050975590d34b554a7295084acfe4d9313a7655b8284343df6'
 CORE_SOURCE_PREVIOUS='4be4370ba5ef0a32dd89cc9d65568d1f2e3635b02122a5318a89416c0f4cc45e'
+CORE_BLUE_PREVIOUS='1b0dddf13647a48bf4aa91490a8c088293c6041c033f0b249d819d4378d666a4'
 CORE_SCHEMA='dawn-core-release-v1'
 CORE_ROLES=('website','api','broker')
 CORE_DEPLOY_ALLOWED=False
@@ -1975,7 +2072,7 @@ def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=1
     """
     fetch=fetch or release_fetch
     predecessor=CORE_PREVIOUS if predecessor is None else predecessor
-    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS),'Unreviewed predecessor')
+    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS,CORE_BLUE_PREVIOUS),'Unreviewed predecessor')
     response=json.loads(fetch('https://api.github.com/repos/'+INSTALLER+
         '/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
     runs=response['workflow_runs'];require(type(runs) is list and len(runs)==1,'No exact trusted installer run')
@@ -2090,6 +2187,8 @@ def core_container(role,service,project,observe=core_read):
     return dict(container=cid,image=row[1],tag=row[2],started=row[4],config_hash=row[7],config_files=row[8],health=row[9])
 
 def core_config_list(role,service,row,base):
+    if role in ('api','broker'):
+        return _capture_checked_api_compose(role,service,row,base,core_fixed,core_hash)
     # Reject arbitrary paths even from the runtime label. The patcher cache
     # override and one prior cache transition file are exact known paths only.
     files=row['config_files'].split(',')
@@ -2103,9 +2202,11 @@ def core_config_list(role,service,row,base):
                 'Unexpected cache override contents')
     return [core_hash(core_fixed(Path(p),1048576)) for p in files]
 def core_version(role,service,cid,observe=core_read):
+    if role in ('api','broker'):
+        return _capture_fixed_api_version(role,service,cid,observe)
     args=('/usr/bin/docker','exec',cid)
     if service=='cache':
-        v=observe(*args,'apk','info','-v','nginx');require(re.fullmatch(r'nginx-[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+',v),'Unknown actual NGINX APK')
+        v=observe(*args,'apk','info','-e','-v','nginx');require(re.fullmatch(r'nginx-[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+',v),'Unknown actual NGINX APK')
     elif service in ('website','publisher'):
         v=observe(*args,'php','-r','echo PHP_VERSION;');require(re.fullmatch(r'8\.[0-9]+\.[0-9]+',v),'Unknown actual PHP')
     elif service in ('db-web','db-api'):
@@ -2307,10 +2408,62 @@ def core_source_bootstrap(expected,fetch=None):
                 'Source review receiver swap verification failed')
         return r
 
+def core_blue_origin(root,deadline):
+    previous=core_fixed(root/'blue-api.previous',262144,0o600)
+    require(core_hash(previous)==CORE_BLUE_PREVIOUS,'Exact Blue source predecessor differs')
+    original=core_source_receipt(root,previous,deadline)
+    return original,core_hash(core_fixed(root/'source-review.json',4096,0o600))
+
+def core_blue_receipt(root,installed,deadline):
+    original,origin=core_blue_origin(root,deadline)
+    r=core_json(core_fixed(root/'blue-api.json',4096,0o600))
+    require(core_exact(r,('revision','run_number','predecessor_sha256','receiver_sha256','deadline','origin_sha256'))
+        and core_hex(r['revision']) and core_num(r['run_number']) and r['run_number']>original['run_number']
+        and r['predecessor_sha256']==CORE_BLUE_PREVIOUS and r['receiver_sha256']==core_hash(installed)
+        and r['deadline']==deadline and r['origin_sha256']==origin,'Blue receiver chain differs')
+    return r
+
+def core_blue_bootstrap(expected,fetch=None):
+    # One exact fourth transition, no general chain or new trust. Prior original, diagnostics
+    # and source-review receipts/bytes remain immutable, independently verified.
+    require(os.geteuid()==0,'Core bootstrap requires root')
+    roles=core_local_roles();deadline=core_deadline()
+    require(expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+            'Existing server automatic window approval required')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
+    live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(core_lock(DEV/'agent.lock'))
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        role_baseline=core_source_installed_roles(roles)
+        installed=core_fixed(live,262144,0o700);root=core_dir(DEV/'core-receiver')
+        if installed==candidate:return core_blue_receipt(root,installed,deadline)
+        require(core_hash(installed)==CORE_BLUE_PREVIOUS,'Exact Blue receiver predecessor not verified')
+        diag=core_source_receipt(root,installed,deadline);origin=core_hash(core_fixed(root/'source-review.json',4096,0o600))
+        marker=DEV/'release-number';number=int(core_fixed(marker,32,0o600)) if marker.exists() else diag['run_number']
+        r=core_bootstrap_feed(candidate,installed,deadline,fetch,max(number,diag['run_number']),CORE_BLUE_PREVIOUS)
+        r['origin_sha256']=origin;pre=root/'blue-api.previous';done=root/'blue-api.json'
+        if os.path.lexists(pre):require(core_fixed(pre,262144,0o600)==installed,'Preserved source predecessor changed')
+        else:core_write(pre,installed)
+        if os.path.lexists(done):require(core_json(core_fixed(done,4096,0o600))==r,'Unknown interrupted source transition')
+        else:core_write(done,core_encode(r)+b'\n')
+        require(core_deadline()==deadline and core_local_roles()==roles and core_source_installed_roles(roles)==role_baseline
+                and core_fixed(live,262144,0o700)==installed and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
+                and core_blue_origin(root,deadline)==(diag,origin) and core_fixed(pre,262144,0o600)==installed
+                and core_json(core_fixed(done,4096,0o600))==r
+                and not any(os.path.lexists(PATCH_PATH.parent/(k+'.pending')) for k in ('web','api')),'Original core host/window changed')
+        core_write(live,candidate,0o700)
+        require(core_fixed(live,262144,0o700)==candidate and core_deadline()==deadline and core_blue_receipt(root,candidate,deadline)==r,
+                'Blue receiver swap verification failed')
+        return r
+
 def core_root():
     root=core_dir(DEV/'core-receiver');installed=core_fixed(DEV/'dev.py',262144,0o700);deadline=core_deadline()
     if core_hash(installed)==CORE_SOURCE_PREVIOUS:core_diagnostic_receipt(root,installed,deadline)
-    else:core_source_receipt(root,installed,deadline)
+    elif core_hash(installed)==CORE_BLUE_PREVIOUS:core_source_receipt(root,installed,deadline)
+    else:core_blue_receipt(root,installed,deadline)
     return root
 def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
     import contextlib
@@ -2506,6 +2659,432 @@ def core_site_tick():
         return poll()
     finally:check_window_update()
 
+"""Exact Blue API-core source transaction, review-only. No CLI/automatic activation.
+The installer must embed this fixed adapter only after its exact signed chain.
+"""
+import hashlib,json,os,re,time,subprocess as sp,stat,tempfile
+from pathlib import Path
+_blue_CUTOFF=1798250217
+_blue_OLD='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431'
+_blue_TARGET='3faa880421cb2d4cd550b40fe57b1d5e9278741ad580f4b4e04d1a2dee3ffef1'
+_blue_TREE='b0195614bdbdac89c96b1ff42bc8b82d4d44c8dbe23090cb55f07ce06c7a08c9'
+_blue_REF='refs/heads/review/api-broker-source-dec24'
+_blue_BROKER_BLOB='2907b6b5eff211a9a881d5150e3523341ff3e591b95d64eea30871a6fc90b67d'
+_blue_PARENT_RECEIVER='1b0dddf13647a48bf4aa91490a8c088293c6041c033f0b249d819d4378d666a4'
+_blue_ROLES=('public','broker','observer')
+_blue_OLD_HASHES={'basic.py':'38ee4303065ea43f385773c3b694892ef6a5e2f8a6c85733586d65ab57fa5d87',
+'broker.py':'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
+'observe.py':'d3b966ed8d4e323657cd320521d64711c6268b0858b3f40880327f9184bb48dc',
+'pgstore.py':'38c3f495dfb158fb0da85da0f7ff3d2899f311b141796b2f72ad8297c3d4221e'}
+_blue_NEW_HASHES=dict(_blue_OLD_HASHES,**{'broker.py':'a11bed220fcbf3dbc0aaa217a9c5afb8cd6c46bf0324df919e67423d0c30fa08'})
+_blue_PREFIX='api-source-transition-v1'
+_blue_PROXY_MOUNT_FORMAT='{{range .Mounts}}{{if eq .Destination "/proxy-token"}}{{.Type}}|{{.Source}}|{{.RW}}{{end}}{{end}}'
+_blue_PROXY_ENV_FORMAT='{{range .Config.Env}}{{if eq (index (split . "=") 0) "DAWN_PROXY_TOKEN_FILE"}}{{println .}}{{end}}{{end}}'
+_blue_PROXY_CHECK="from pathlib import Path; import os; assert os.environ.get('DAWN_PROXY_TOKEN_FILE')=='/proxy-token'; f=Path('/proxy-token').open('rb'); b=f.read(4097); assert 0<len(b)<=4096 and b.strip() and b.strip().isascii(); print('ok')"
+_blue_API_SOURCE_REVIEW_AUTHORIZED=False
+class _blue_Hold(RuntimeError):pass
+def _blue_require(ok,msg):
+    if not ok:raise _blue_Hold(msg)
+def _blue_canon(v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+def _blue_sha(v):return hashlib.sha256(v).hexdigest()
+def _blue_hex64(v):return type(v) is str and re.fullmatch('[a-f0-9]{64}',v) is not None
+def _blue_image(v):return type(v) is str and re.fullmatch('sha256:[a-f0-9]{64}',v) is not None
+def _blue_tag(v):return type(v) is str and re.fullmatch('dawn-api-local:(?:[a-f0-9]{40}|[a-f0-9]{64}|patch-current|dev-blue|dev-green)',v) is not None
+def _blue_next_tag(old):return 'dawn-api-local:dev-green' if old=='dawn-api-local:dev-blue' else 'dawn-api-local:dev-blue'
+def _blue_exact_snapshot(value):
+    keys={'revision','roles','standby','recovery_done_sha256','permanent_done_sha256','workers_config_sha256','authority_sha256','proxy_ok','healthy'}
+    _blue_require(type(value) is dict and set(value)==keys and value['revision'] in (_blue_OLD,_blue_TARGET) and type(value['proxy_ok']) is bool and type(value['healthy']) is bool,
+            'Invalid exact core snapshot')
+    _blue_require(all(_blue_hex64(value[k]) for k in ('standby','recovery_done_sha256','permanent_done_sha256','workers_config_sha256','authority_sha256')),'Invalid historical core evidence')
+    _blue_require(type(value['roles']) is dict and set(value['roles'])==set(_blue_ROLES),'Invalid core role set')
+    for row in value['roles'].values():
+        _blue_require(type(row) is dict and set(row)=={'id','image','tag','source_sha256','running','healthy'} and type(row['running']) is bool and type(row['healthy']) is bool and _blue_hex64(row['id']) and _blue_image(row['image']) and _blue_tag(row['tag']) and _blue_hex64(row['source_sha256']),'Invalid core role evidence')
+    _blue_require(len({x['id'] for x in value['roles'].values()})==3,'Duplicate core role')
+    return value
+def _blue_source_digest(files):return _blue_sha(_blue_canon(files))
+def _blue_history(v):return {k:v[k] for k in ('standby','recovery_done_sha256','permanent_done_sha256','workers_config_sha256','authority_sha256')}
+def _blue_uniform(v,rev,img=None,expected_tag=None):
+    v=_blue_exact_snapshot(v)
+    must=_blue_source_digest(_blue_OLD_HASHES if rev==_blue_OLD else _blue_NEW_HASHES)
+    _blue_require(v['revision']==rev and v['healthy'] is True and v['proxy_ok'] is True and all(x['running'] and x['healthy'] for x in v['roles'].values()) and len({x['image'] for x in v['roles'].values()})==1 and len({x['tag'] for x in v['roles'].values()})==1
+            and all(x['source_sha256']==must for x in v['roles'].values()),'Mixed or unknown core runtime')
+    pair=(v['roles']['broker']['image'],v['roles']['broker']['tag'])
+    _blue_require((img is None or pair[0]==img) and (expected_tag is None or pair[1]==expected_tag),'Unexpected core image or tag')
+    return pair
+def _blue_valid_journal(a,j):
+    _blue_require(type(a) is dict and type(j) is dict and set(j)=={'schema','attempt_sha256','old_tag','new_tag','history','old_role_ids'},
+            'Invalid core source journal')
+    _blue_require(set(a)=={'schema','predecessor','successor','old_image','new_image','recovery_done_sha256','permanent_done_sha256','deadline','started'}
+        and a['schema']=='dawn-api-exact-source-transition-v1' and a['predecessor']==_blue_OLD and a['successor']==_blue_TARGET and _blue_image(a['old_image'])
+        and _blue_image(a['new_image']) and a['old_image']!=a['new_image'] and a['deadline']==_blue_CUTOFF and type(a['started']) is int and 0<a['started']<_blue_CUTOFF,
+        'Invalid core source attempt')
+    _blue_require(j['schema']=='dawn-api-core-source-journal-v1' and j['attempt_sha256']==_blue_sha(_blue_canon(a))
+        and _blue_tag(j['old_tag']) and j['new_tag']==_blue_next_tag(j['old_tag']) and j['new_tag']!=j['old_tag'],'Invalid core rollback anchor')
+    _blue_require(type(j['history']) is dict and set(j['history'])=={'standby','recovery_done_sha256','permanent_done_sha256','workers_config_sha256','authority_sha256'}
+            and all(_blue_hex64(x) for x in j['history'].values()) and j['history']['recovery_done_sha256']==a['recovery_done_sha256']
+            and j['history']['permanent_done_sha256']==a['permanent_done_sha256'],'Invalid historical receipt binding')
+    _blue_require(type(j['old_role_ids']) is dict and set(j['old_role_ids'])==set(_blue_ROLES) and all(_blue_hex64(x) for x in j['old_role_ids'].values())
+            and len(set(j['old_role_ids'].values()))==3,'Invalid old role IDs')
+def _blue_valid_terminal(a,j,d,r):
+    _blue_valid_journal(a,j)
+    if d is not None:
+        _blue_require(r is None and type(d) is dict and type(d.get('verified')) is int and d==dict(a,verified=d['verified'])
+            and a['started']<=d['verified']<_blue_CUTOFF,'Invalid committed source receipt')
+    if r is not None:
+        _blue_require(d is None and type(r) is dict and type(r.get('verified')) is int and r==dict(schema='dawn-api-core-source-rollback-v1',
+             attempt_sha256=_blue_sha(_blue_canon(a)),journal_sha256=_blue_sha(_blue_canon(j)),verified=r['verified'])
+             and a['started']<=r['verified'],'Invalid rollback receipt')
+def _blue_known_mixed(v,a,j):
+    v=_blue_exact_snapshot(v)
+    _blue_require(_blue_history(v)==j['history'] and v['proxy_ok'] is True,'Historical standby, proxy or authority drift')
+    for row in v['roles'].values():
+        old=row['image']==a['old_image'] and row['tag']==j['old_tag'] and row['source_sha256']==_blue_source_digest(_blue_OLD_HASHES)
+        new=row['image']==a['new_image'] and row['tag']==j['new_tag'] and row['source_sha256']==_blue_source_digest(_blue_NEW_HASHES)
+        _blue_require(old or new,'Unknown image/source drift; do not restore blindly')
+    return v
+def _blue_restore_old(host,store,a,j,clock):
+    # No forward activation from a pending receipt, even before expiry.
+    _blue_valid_journal(a,j)
+    _blue_require(host.tag_image(j['old_tag'])==a['old_image'],'Exact old rollback tag missing')
+    v=_blue_known_mixed(host.snapshot(require_healthy=False),a,j)
+    for role in reversed(_blue_ROLES):
+        if v['roles'][role]['image']==a['new_image'] or not v['roles'][role]['running'] or not v['roles'][role]['healthy']:host.switch(role,j['old_tag'],a['old_image'])
+    host.set_marker(_blue_OLD)
+    v=host.snapshot();_blue_require(_blue_history(v)==j['history'],'Historical standby changed during rollback')
+    _blue_uniform(v,_blue_OLD,a['old_image'],j['old_tag'])
+    host.verify_health()
+    when=int(clock());_blue_require(when>=a['started'],'Invalid rollback clock')
+    store.put('rolled-back',dict(schema='dawn-api-core-source-rollback-v1',attempt_sha256=_blue_sha(_blue_canon(a)),journal_sha256=_blue_sha(_blue_canon(j)),verified=when))
+    return 'rolled-back'
+def _blue_transact(host,store,clock=time.time,authorized=False):
+    a,j,d,r=(store.get(k) for k in ('attempt','journal','done','rolled-back'))
+    if any(v is not None for v in (a,j,d,r)):
+        _blue_require(a is not None and j is not None,'Incomplete source journal; hold')
+        _blue_valid_terminal(a,j,d,r)
+        if d is not None or r is not None:
+            _blue_require((d or r)['verified']<=int(clock()),'Future terminal receipt')
+            v=host.snapshot();_blue_require(_blue_history(v)==j['history'],'Historical standby drift')
+            _blue_uniform(v,_blue_TARGET if d is not None else _blue_OLD,a['new_image'] if d is not None else a['old_image'],j['new_tag'] if d is not None else j['old_tag'])
+            host.verify_health()
+            return 'verified' if d is not None else 'rolled-back'
+        return _blue_restore_old(host,store,a,j,clock)
+    if not authorized:return 'disabled'
+    now=int(clock());_blue_require(0<now<_blue_CUTOFF and host.authorized_predecessor() is True,'Original source authorization held')
+    before=host.snapshot();old_img,old_tag=_blue_uniform(before,_blue_OLD)
+    _blue_require(host.tag_image(old_tag)==old_img,'Rollback image not pinned')
+    host.verify_health()
+    new_tag=_blue_next_tag(old_tag);new_img=host.prepare(new_tag,old_img)
+    _blue_require(_blue_image(new_img) and new_img!=old_img and host.tag_image(new_tag)==new_img,'Invalid immutable candidate')
+    _blue_require(host.snapshot()==before and host.tag_image(old_tag)==old_img and host.authorized_predecessor() is True,'Source or authority drift before switch')
+    started=int(clock());_blue_require(now<=started<_blue_CUTOFF,'Original deadline closed')
+    a=dict(schema='dawn-api-exact-source-transition-v1',predecessor=_blue_OLD,successor=_blue_TARGET,old_image=old_img,new_image=new_img,
+           recovery_done_sha256=before['recovery_done_sha256'],permanent_done_sha256=before['permanent_done_sha256'],deadline=_blue_CUTOFF,started=started)
+    j=dict(schema='dawn-api-core-source-journal-v1',attempt_sha256=_blue_sha(_blue_canon(a)),old_tag=old_tag,new_tag=new_tag,history=_blue_history(before),
+           old_role_ids={k:v['id'] for k,v in before['roles'].items()})
+    _blue_valid_journal(a,j)
+    # Journal before attempt: incomplete pre-mutation pair is a hold, never authority.
+    store.put('journal',j);store.put('attempt',a)
+    try:
+        _blue_require(int(clock())<_blue_CUTOFF and host.snapshot()==before and host.tag_image(old_tag)==old_img and host.tag_image(new_tag)==new_img,'Pre-mutation drift')
+        for role in _blue_ROLES:host.switch(role,new_tag,new_img)
+        host.verify_health();host.set_marker(_blue_TARGET)
+        after=host.snapshot();_blue_require(_blue_history(after)==_blue_history(before),'Historical standby changed during switch')
+        _blue_uniform(after,_blue_TARGET,new_img,new_tag)
+        verified=int(clock());_blue_require(started<=verified<_blue_CUTOFF,'Original deadline closed before commit')
+        d=dict(a,verified=verified);store.put('done',d)
+    except BaseException:
+        # If durable completion exists, never guess whether to overwrite it.
+        if store.get('done') is not None:raise _blue_Hold('Completion uncertain; inspect immutable receipt')
+        _blue_restore_old(host,store,a,j,clock)
+        raise
+    return 'verified'
+
+class _blue_FixedStore:
+    """Root-owned exact local receipt files under existing DEV; no arbitrary path."""
+    def __init__(self,g):
+        self.g=g;self.root=g['core_dir'](g['DEV'])
+    def path(self,k):
+        _blue_require(k in ('attempt','journal','done','rolled-back'),'Unknown source receipt')
+        return self.root/(_blue_PREFIX+'.'+k)
+    def get(self,k):
+        p=self.path(k)
+        if not os.path.lexists(p):return None
+        raw=self.g['core_fixed'](p,16384,0o600);v=json.loads(raw)
+        _blue_require(_blue_canon(v)==raw,'Noncanonical source receipt')
+        return v
+    def put(self,k,v):
+        p=self.path(k);raw=_blue_canon(v)
+        fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+        d=os.open(p.parent,os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:os.fsync(d)
+        finally:os.close(d)
+        _blue_require(self.get(k)==v,'Source receipt readback mismatch')
+
+class _blue_FixedInstallerHost:
+    """Only existing reviewed source-overlay methods and fixed service scope.
+
+    This adapter must be embedded with exact post-#52 receiver, verifier, locks
+    and independently reviewed host commissioning. It is not a generic executor.
+    """
+    def __init__(self,g):
+        self.g=g;self.dev=g['DEV'];self.state=Path('/var/lib/dawn-api');self.conf=Path('/etc/dawn-api')
+        api=g['API'];self.src=(api/'current').resolve(strict=True)
+        _blue_require(self.src.parent==api/'releases' and (api/'.managed').is_file() and not (self.dev/'worker').exists(),'Managed API host required')
+        os.environ.update(STATE=str(self.state),WEB_GID=(self.conf/'web-gid').read_text().strip(),
+            GIT_SSH_COMMAND=f'ssh -F /dev/null -i {api}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={api}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+        self.git=('git','--no-replace-objects','-C',str(self.src))
+        self.dc=('docker','compose','--env-file','/dev/null','-p','dawn-api','-f',str(self.src/'debian/compose.yaml'),'--profile','signed')
+    def read(self,*args):return self.g['read'](*args)
+    def run(self,*args):return self.g['run'](*args)
+    def fixed(self,p,limit=65536,mode=None):return self.g['core_fixed'](p,limit,mode)
+    def marker(self):return self.fixed(self.dev/'api-active',128,0o600).decode().strip()
+    def tag_image(self,t):
+        _blue_require(_blue_tag(t),'Unknown image tag')
+        v=self.read('docker','image','inspect','-f','{{.Id}}',t);_blue_require(_blue_image(v),'Unknown image ID')
+        return v
+    def _no_pending(self):
+        names=('api-failed','history-v1.attempt','policy-v1.attempt','mx.request','github-pilot-v1.attempt','github-pilot-v1.done')
+        return not any(os.path.lexists(self.dev/n) for n in names) and not os.path.lexists(self.g['PATCH_PATH'].parent/'api.pending')
+    def authorized_predecessor(self):
+        self.g['core_root']()
+        return (self._no_pending() and 'api' in self.g['core_local_roles']()
+             and self.g['core_deadline']()==_blue_CUTOFF and self.fixed(self.dev/'release-window',32,0o600).strip()==str(_blue_CUTOFF).encode()
+             and self.marker()==_blue_OLD and self.g['drone_recovery_status'](self.dev,self.state,self.conf,self.read)=='permanent_verified')
+    def _role(self,role):
+        _blue_require(role in _blue_ROLES,'Unexpected core role')
+        cid=self.read(*self.dc,'ps','--all','-q',role);_blue_require(_blue_hex64(cid),'Expected one core service')
+        fmt='{{.Id}}|{{.Image}}|{{.Config.Image}}|{{.State.Running}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}'
+        v=self.read('docker','inspect','--format',fmt,cid).split('|')
+        _blue_require(len(v)==7 and v[0]==cid and _blue_image(v[1]) and _blue_tag(v[2]) and v[3] in ('true','false') and v[4] in ('healthy','unhealthy','starting','none') and v[5:]==['dawn-api',role],'Unknown core container')
+        paths=['/app/'+p for p in _blue_OLD_HASHES]
+        if v[3]=='true':lines=self.read('docker','exec',cid,'sha256sum',*paths).splitlines()
+        else:
+            # Stopped exact container: read only its immutable image in a
+            # disposable isolated process; never infer a running service.
+            lines=self.read('docker','run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL',
+                            '--security-opt','no-new-privileges','--entrypoint','/usr/bin/sha256sum',v[1],*paths).splitlines()
+        _blue_require(len(lines)==len(paths),'Missing exact core source files')
+        measured={}
+        for p,line in zip(_blue_OLD_HASHES,lines):
+            h,sep,path=line.partition('  ');_blue_require(_blue_hex64(h) and sep and path=='/app/'+p,'Unknown core source receipt');measured[p]=h
+        return dict(id=cid,image=v[1],tag=v[2],source_sha256=_blue_source_digest(measured),running=v[3]=='true',healthy=v[4]=='healthy')
+    def _proxy(self,broker):
+        cid=broker['id']
+        if (self.read('docker','inspect','--format',_blue_PROXY_MOUNT_FORMAT,cid)!='bind|/var/lib/dawn-api/proxy/broker|false' or
+            self.read('docker','inspect','--format',_blue_PROXY_ENV_FORMAT,cid)!='DAWN_PROXY_TOKEN_FILE=/proxy-token'):return False
+        if broker['running']:return self.read('docker','exec',cid,'python3','-I','-c',_blue_PROXY_CHECK)=='ok'
+        # Old-only recovery if the known core stopped: no secret output or
+        # hash. Inspect the same fixed host proof without following links.
+        p=self.state/'proxy/broker'
+        if p.resolve(strict=True)!=p:return False
+        fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            a=os.fstat(f.fileno())
+            if not (stat.S_ISREG(a.st_mode) and a.st_uid in (0,32001) and a.st_nlink==1 and not a.st_mode&0o027 and 0<a.st_size<=4096):return False
+            raw=f.read(4097);b=os.fstat(f.fileno())
+        attrs=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_ctime_ns,st.st_mtime_ns,st.st_uid,st.st_mode)
+        return bool(attrs(a)==attrs(b)==attrs(p.stat(follow_symlinks=False)) and len(raw)==a.st_size and raw.strip() and raw.strip().isascii())
+    def _history(self):
+        _blue_require(self._no_pending(),'Protected operation or independent patch held')
+        base=self.state/'drone-standby'
+        fp=self.fixed(base/'active',128).decode().strip();_blue_require(_blue_hex64(fp),'Unknown standby identity')
+        order=base/'orders'/fp.upper()
+        _blue_require(not any(os.path.lexists(order/n) for n in ('hold','held','retired')),'Standby veto')
+        # Authority/fixed historical files are checked by the existing verifier
+        # before mutation; compare exact same bytes thereafter. No identity,
+        # policy, secret or raw receipt is emitted.
+        read_owner=lambda p:self._read_authority(p)
+        decision=read_owner(self.state/'decisions'/fp);_blue_require(decision.strip()==b'approve','Standby approval held')
+        policy=read_owner(order/'policy') if os.path.lexists(order/'policy') else b'absent'
+        old=self.fixed(base/'image',128).decode().strip();_blue_require(_blue_image(old),'Unknown standby image')
+        cid=self.read('docker','ps','--no-trunc','-q','--filter','name=^/dawn-drone-standby$');_blue_require(_blue_hex64(cid),'Unknown standby service')
+        status=self.read('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',cid)
+        _blue_require(re.fullmatch(re.escape(old)+' true [0-9T:Z.+-]+',status) is not None,'Standby image or state changed')
+        fmt='{{range .Config.Env}}{{if eq (index (split . "=") 0) "DRONE_FP"}}{{println .}}{{end}}{{end}}'
+        _blue_require(self.read('docker','inspect','--format',fmt,cid)=='DRONE_FP='+fp,'Standby identity changed')
+        paths=tuple('/dawn-extension/'+n for n in ('standby.py','dawn_orders.py','release.json','prepare_order.py','github-prep.json','trigger_prepare.py','fleet_control.py','fleet_admin.py','permanent-prep.json','fleet-release-v2.json'))
+        hashes=self.read('docker','exec',cid,'sha256sum',*paths).splitlines()
+        _blue_require(len(hashes)==len(paths) and all(re.fullmatch('[a-f0-9]{64}  '+re.escape(p),h) for p,h in zip(paths,hashes)),'Unknown standby sources')
+        origin=self.fixed(base/'original.inc');activated=self.fixed(base/'activated.inc');cfg=self.fixed(self.conf/'workers.inc')
+        _blue_require(activated==cfg,'Standby ingress drift')
+        recovery=self.fixed(self.dev/'drone-standby-v1.recovery.done',4096,0o600)
+        permanent=self.fixed(self.dev/'drone-permanent-v3.done',4096,0o600)
+        approval=self.fixed(self.dev/'migration-approval.json',65536,0o600)
+        authority=_blue_sha(_blue_canon([_blue_sha(fp.encode()),_blue_sha(decision),_blue_sha(policy),_blue_sha(origin),_blue_sha(approval)]))
+        return dict(standby=_blue_sha(_blue_canon([cid,status,hashes])),recovery_done_sha256=_blue_sha(recovery),
+                    permanent_done_sha256=_blue_sha(permanent),workers_config_sha256=_blue_sha(cfg),authority_sha256=authority)
+    def _read_authority(self,p):
+        _blue_require(p.resolve(strict=True)==p,'Unsafe authority path')
+        fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            a=os.fstat(f.fileno());_blue_require(stat.S_ISREG(a.st_mode) and a.st_uid in (0,32001,32003) and a.st_nlink==1
+                    and not a.st_mode&0o022 and 0<a.st_size<=16384,'Unsafe authority receipt')
+            raw=f.read(16385);b=os.fstat(f.fileno())
+        attrs=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_ctime_ns,st.st_mtime_ns,st.st_uid,st.st_mode)
+        _blue_require(attrs(a)==attrs(b)==attrs(p.stat(follow_symlinks=False)) and len(raw)==a.st_size,'Authority receipt changed')
+        return raw
+    def snapshot(self,require_healthy=True):
+        rev=self.marker();roles={k:self._role(k) for k in _blue_ROLES};h=self._history();p=self._proxy(roles['broker'])
+        result=dict(revision=rev,roles=roles,proxy_ok=p,healthy=all(v['running'] and v['healthy'] for v in roles.values()),**h)
+        if require_healthy:_blue_require(result['healthy'] and p,'Core/proxy health held')
+        return _blue_exact_snapshot(result)
+    def prepare(self,new_tag,old_img):
+        _blue_require(_blue_tag(new_tag) and _blue_image(old_img),'Unexpected core build scope')
+        remote='git@github.com:AngeliqueDawnbringer/dawnbringer-api.git'
+        self.run(*self.git,'fetch','--quiet','--no-tags','--no-recurse-submodules',remote,'+'+_blue_REF+':refs/dawn/api-source-review')
+        _blue_require(self.read(*self.git,'rev-parse','refs/dawn/api-source-review^{commit}')==_blue_TARGET and self.read(*self.git,'rev-parse',_blue_TARGET+'^{tree}')==_blue_TREE
+             and self.read(*self.git,'rev-list','--parents','-n','1',_blue_TARGET)==_blue_TARGET+' '+_blue_OLD
+             and self.read(*self.git,'diff','--name-status','--no-renames',_blue_OLD,_blue_TARGET)=='M\tbroker.py'
+             and self.read(*self.git,'rev-parse',_blue_TARGET+':broker.py')==_blue_BROKER_BLOB,'Exact Blue source target changed')
+        previous=self.snapshot();prior,base=_blue_uniform(previous,_blue_OLD,old_img)
+        _blue_require(new_tag==_blue_next_tag(base) and self.tag_image(base)==prior,'Old source rollback tag changed')
+        self.g['source_capacity'](prior);self.g['development_space']()
+        with tempfile.TemporaryDirectory(dir=self.dev) as temp:
+            path=Path(temp)
+            for name,h in _blue_NEW_HASHES.items():
+                data=sp.check_output([*self.git,'show',_blue_TARGET+':'+name],timeout=20)
+                _blue_require(_blue_sha(data)==h,'Exact Blue four-file source mismatch');(path/name).write_bytes(data)
+            dockerfile=path/'Dockerfile.dawn-source';dockerfile.write_text(self.g['source_dockerfile']('api',base))
+            self.run('docker','build','--builder','default','--pull=false','--network=none','-t',new_tag,'-f',dockerfile,temp)
+        self.g['development_space']();candidate=self.tag_image(new_tag)
+        self.g['source_verify'](prior,candidate)
+        self.run('docker','run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL',candidate,'python3','-c',
+                 'import basic,broker,observe,pgstore; assert callable(basic.application) and callable(broker.worker_api)')
+        return candidate
+    def switch(self,role,t,img):
+        _blue_require(role in _blue_ROLES and _blue_tag(t) and self.tag_image(t)==img,'Unexpected source switch scope')
+        os.environ['DAWN_REV']=t.partition(':')[2]
+        self.run(*self.dc,'up','-d','--wait','--wait-timeout','100','--no-build','--no-deps','--force-recreate',role)
+        v=self._role(role);_blue_require(v['image']==img and v['tag']==t and v['running'] and v['healthy'],'Wrong core service after switch')
+    def set_marker(self,rev):
+        _blue_require(rev in (_blue_OLD,_blue_TARGET),'Unknown source marker')
+        self.g['core_write'](self.dev/'api-active',(rev+'\n').encode())
+        _blue_require(self.marker()==rev,'Source marker readback')
+    def verify_health(self):
+        p=('curl','-qfsS','--max-time','10','--unix-socket',str(self.state/'sockets/public/http.sock'))
+        _blue_require(json.loads(self.read(*p,'http://localhost/health'))['status']=='ok','API health held')
+        _blue_require('online' in json.loads(self.read(*p,'http://localhost/v1/basic/amp/status'))['items'][0],'Worker status held')
+        for role in ('broker','drone-standby'):
+            code=self.read('curl','-qsS','--max-time','10','--unix-socket',str(self.state/'sockets'/role/'http.sock'),'-o','/dev/null','-w','%{http_code}','-d','{}','http://localhost/exchange')
+            _blue_require(code=='403','Private deny path held')
+
+def _blue_review_tick(g):
+    """Fixed role entry under existing lock order; disabled in this review."""
+    if not _blue_API_SOURCE_REVIEW_AUTHORIZED:return 'disabled'
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(g['core_lock'](g['DEV']/'agent.lock'))
+        for name in ('dawn-patch','dawn-api-bootstrap','dawn-api-admin'):
+            locks.enter_context(g['core_lock'](Path('/run')/(name+'.lock')))
+        # Refuse executing a downloaded/uninstalled copy. The exact fourth
+        # receipt binds the running script bytes to the immutable #52 chain.
+        root=g['core_dir'](g['DEV']/'core-receiver')
+        installed=g['core_fixed'](g['DEV']/'dev.py',262144,0o700)
+        _blue_require(installed==g['core_fixed'](Path(g['__file__']).resolve(),262144) and _blue_sha(installed)!=_blue_PARENT_RECEIVER,
+                'Exact installed Blue receiver required')
+        g['core_blue_receipt'](root,installed,_blue_CUTOFF)
+        _blue_require('api' in g['core_local_roles'](),'Managed API role required')
+        return _blue_transact(_blue_FixedInstallerHost(g),_blue_FixedStore(g),authorized=_blue_API_SOURCE_REVIEW_AUTHORIZED)
+
+
+def _core_capture_compat_factory():
+    """Review-only read compatibility for exact #52 API/broker observations.
+    No CLI, live host reads, secret output, baseline writes or activation.
+    """
+    import re,types
+    from pathlib import Path
+    API=Path('/opt/dawn-api')
+    REVS=('3bb8a9226beb55c52ff53357c90213e8235a287385319982b678ad6af6a5b761',
+          'faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431')
+    PINS={'compose.yaml':'3d7c9ca18caa7df7a68d231ff561ce4bfb3bcd9f304f2d32d5e1606dc6323d28',
+          'postgres.yaml':'2216a38ce2deffa1b91d0d223323cda6ec50c4e3adca37b33dd381028d9f8155'}
+    ROLES={'api':('public','observer','db-api'),'broker':('broker','intake','review','issuer','notify','db-api')}
+    REASON={'none','role-not-present','service-count','service-identity','image-unavailable','image-tag','compose-reference',
+            'compose-override','runtime-version','config-digest','config-drift','storage-identity','staging-loopback','managed-marker',
+            'revision','state-changed','deadline-closed','baseline-drift','clock-changed','unsafe-fixed-file','output-limit','node-identity',
+            'observation-timeout','observation-command','lock-held','required-file-missing','permission-held','invalid-evidence','unknown'}
+    def require(ok,msg):
+        if not ok:raise RuntimeError(msg)
+    def reference(base,files):
+        """Fixed enum and optional managed checkout SHA only; never raw path."""
+        if type(files) is not str:return {'kind':'unknown'}
+        parts=files.split(',')
+        if len(parts)!=1:return {'kind':'multiple' if len(parts)>1 else 'unknown'}
+        path=parts[0]
+        if path==str(base):return {'kind':'current'}
+        m=re.fullmatch(r'/opt/dawn-api/releases/([a-f0-9]{40}|[a-f0-9]{64})/debian/(compose\.yaml|postgres\.yaml)',path)
+        if m and m[2]==base.name:
+            return {'kind':'pinned-history' if m[1] in REVS else 'unknown-managed-release','revision':m[1]}
+        if path==str(API/'current/debian'/base.name):return {'kind':'unverified-current-alias'}
+        return {'kind':'unknown'}
+    def checked_api_compose(role,service,row,base,fixed,hash_bytes):
+        require(role in ROLES and service in ROLES[role],'Unknown fixed service selector')
+        base=Path(base);file='postgres.yaml' if service=='db-api' else 'compose.yaml'
+        require(base.name==file and base.parent.name=='debian' and base.parent.parent.parent==API/'releases'
+             and re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}',base.parent.parent.name),'Unexpected managed Compose source')
+        ref=reference(base,row.get('config_files'))
+        require(ref['kind'] in ('current','pinned-history'),'Unexpected running Compose reference')
+        target=base if ref['kind']=='current' else API/'releases'/ref['revision']/'debian'/file
+        expected=fixed(base,1048576);observed=fixed(target,1048576)
+        require(expected==observed and hash_bytes(expected)==PINS[file],'Unreviewed historical Compose bytes')
+        # Existing core_fixed enforces exact resolved path, root owner, one link,
+        # no writable group/world, bounded read and inode/mtime recheck.
+        return [PINS[file]]
+    def fixed_api_version(role,service,cid,observe):
+        require(role in ROLES and service in ROLES[role] and type(cid) is str and re.fullmatch('[a-f0-9]{64}',cid),'Unknown fixed version selector')
+        args=('/usr/bin/docker','exec',cid)
+        if service=='db-api':
+            value=observe(*args,'/usr/lib/postgresql/17/bin/postgres','--version')
+            require(re.fullmatch(r'postgres \(PostgreSQL\) 17\.[0-9]+(?: \([^\r\n]+\))?',value),'Unknown actual PostgreSQL')
+        else:
+            value=observe(*args,'/usr/bin/python3','--version')
+            require(re.fullmatch(r'Python 3\.[0-9]+\.[0-9]+',value),'Unknown actual Python')
+        return value
+    def diagnostic(g,role):
+        """Read-only exact existing observer, with private fixed service/phase enum.
+        No raw paths except a syntactically valid managed repository revision.
+        Does not create or refresh a baseline or treat failure as success.
+        """
+        require(role in ROLES,'Unknown API/broker diagnostics role')
+        state=dict(role=role,service='none',phase='role',reference={'kind':'unknown'})
+        local=dict(g)
+        def wrap(name,phase,service_index=None,config=False):
+            original=g[name]
+            def call(*args,**kwargs):
+                state['phase']=phase
+                if service_index is not None:
+                    svc=args[service_index]
+                    require(svc in ROLES[role],'Unknown diagnostic service')
+                    state['service']=svc
+                    if phase=='container':state['reference']={'kind':'unknown'}
+                if config:
+                    state['reference']=reference(Path(args[3]),args[2].get('config_files'))
+                return original(*args,**kwargs)
+            local[name]=call
+        wrap('core_container','container',1);wrap('core_config_list','compose',1,True)
+        wrap('core_version','runtime',1);wrap('core_storage','storage')
+        original=g['core_observe']
+        observer=types.FunctionType(original.__code__,local,original.__name__,original.__defaults__,original.__closure__)
+        try:
+            observer(role,observe=g['core_read'])
+        except Exception as error:
+            reason=g['core_capture_reason'](error)
+            return dict(state,status='held',reason=reason if reason in REASON else 'unknown',deployment=False)
+        return dict(state,status='observed',reason='none',deployment=False)
+    return checked_api_compose,fixed_api_version,diagnostic
+_capture_checked_api_compose,_capture_fixed_api_version,_capture_diagnostic=_core_capture_compat_factory()
+
+def core_api_capture_diagnostic():
+    # Fixed local observation only; no baseline or authority receipt writes.
+    import contextlib
+    require('api' in core_local_roles(),'API role not present')
+    with contextlib.ExitStack() as locks:
+        for name in ('dawn-patch','dawn-api-bootstrap','dawn-api-admin'):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        core_root()
+        return [_capture_diagnostic(globals(),r) for r in ('api','broker')]
+
 def dispatch(args):
     global REV,SRC
     require(os.geteuid()==0,'Run with sudo')
@@ -2527,11 +3106,13 @@ def dispatch(args):
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
         require(not (DEV/'worker').exists(),'Core release is server-only; keep worker predecessor')
-        return core_source_bootstrap(args[1])
+        return core_blue_bootstrap(args[1])
     if args==['--bootstrap-core-receiver']:
         require(False,'Diagnostic successor requires the existing opted-in automatic release')
     if args==['--core-capture-status']:
         print(core_encode(core_capture_report()).decode());return
+    if args==['--core-inspect-api-broker']:
+        print(core_encode(core_api_capture_diagnostic()).decode());return
     if len(args)==2 and args[0]=='--core-baseline' and args[1] in CORE_ROLES:
         r=core_record(args[1],replace=True);print('Private core baseline',args[1],r['state_sha256']);return
     if len(args)==2 and args[0]=='--core-stage' and args[1] in CORE_ROLES:
@@ -2549,7 +3130,11 @@ def dispatch(args):
     if args==['--worker-update']: return worker_update()
     if len(args)==2 and args[0]=='--dev':return install_dev(args[1])
     if len(args)==2 and args[0]=='--tick' and args[1] in ('site','api','worker'):
-        if not active():return stop()
+        if not active():
+            # Only known rollback work can survive the original deadline.
+            if args[1]=='api' and _blue_API_SOURCE_REVIEW_AUTHORIZED and any(os.path.lexists(DEV/(_blue_PREFIX+'.'+k)) for k in ('attempt','journal')) and not any(os.path.lexists(DEV/(_blue_PREFIX+'.'+k)) for k in ('done','rolled-back')):
+                _blue_review_tick(globals())
+            return stop()
         if args[1]=='site':return core_site_tick()
         if args[1]=='api':
             core_tick_capture('api')
