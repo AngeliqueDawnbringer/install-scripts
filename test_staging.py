@@ -1737,3 +1737,98 @@ class IndependentWebsiteDiscovery(unittest.TestCase):
             with self.subTest(target=target),self.assertRaises(RuntimeError):f('broker',bad,owner,pk,b,self.now,g['WINDOW_END'])
         self.assertEqual(g['CORE_RELEASE_TARGETS']['broker'],frozenset(('broker',)))
         self.assertFalse(g['CORE_DEPLOY_ALLOWED'])
+
+class CoreCaptureDiagnostics(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+        self.now=g['WINDOW_END']-3600
+        @contextlib.contextmanager
+        def lock(_):yield
+        for ctx in (patch.dict(g,core_root=lambda:self.root,core_lock=lock),patch('time.time',return_value=self.now)):
+            ctx.start();self.addCleanup(ctx.stop)
+    def capture(self,role='website'):
+        g['core_tick_capture'](role)
+        return json.loads((self.root/(role+'.capture-status.json')).read_text())
+    def test_baseline_success_refreshes_only_through_observer(self):
+        seen=[]
+        with patch.dict(g,core_record=lambda role,**kw:seen.append((role,kw))):
+            v=self.capture()
+        self.assertEqual(seen,[('website',{'refresh_same':True})]);self.assertEqual(v,dict(schema='dawn-core-capture-status-v1',role='website',checked=self.now,status='verified',reason='none',deployment=False))
+        self.assertEqual((self.root/'website.capture-status.json').stat().st_mode&0o777,0o600)
+    def test_hold_enum_only_no_secret_or_state_change(self):
+        import subprocess
+        path=self.root/'website.baseline.json';path.write_text('prior immutable baseline')
+        for error,reason in ((RuntimeError('Actual FPM configuration differs'),'config-drift'),(RuntimeError('some secret path'),'unknown'),(subprocess.CalledProcessError(1,['secret'],output=b'secret'),'observation-command'),(FileNotFoundError('secret'),'required-file-missing')):
+            def hold(*a,**kw):raise error
+            with patch.dict(g,core_record=hold):v=self.capture()
+            self.assertEqual((v['status'],v['reason']),('held',reason));self.assertNotIn('secret',json.dumps(v));self.assertEqual(path.read_text(),'prior immutable baseline')
+    def test_untrusted_receiver_or_unknown_role_no_receipt(self):
+        with patch.dict(g,core_root=lambda:(_ for _ in ()).throw(RuntimeError('guard failed')),core_record=lambda *a,**kw:self.fail('unexpected observation')):
+            g['core_tick_capture']('website');g['core_tick_capture']('arbitrary')
+        self.assertEqual(list(self.root.iterdir()),[])
+
+class DiagnosticReceiverTransition(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.d=Path(self.tmp.name)
+        self.root=self.d/'core-receiver';self.root.mkdir();self.old=b'first predecessor';self.previous=b'inert receipt receiver';self.candidate=b'# diagnostic successor fixture\n';self.file=self.d/'candidate.py';self.file.write_bytes(self.candidate)
+        self.deadline=g['WINDOW_END'];self.now=self.deadline-1800;h=g['core_hash'];enc=g['core_encode']
+        self.origin=dict(revision='a'*64,run_number=218,predecessor_sha256=h(self.old),receiver_sha256=h(self.previous),deadline=self.deadline)
+        (self.root/'bootstrap.json').write_bytes(enc(self.origin)+b'\n');(self.root/'bootstrap.previous').write_bytes(self.old)
+        (self.d/'dev.py').write_bytes(self.previous);(self.d/'until').write_text(str(self.deadline));(self.d/'release-window').write_text(str(self.deadline));(self.d/'release-number').write_text('218');(self.d/'api').write_text('enabled')
+        self.files={'agent-release.json':enc({'from':h(self.previous),'to':h(self.candidate),'until':self.deadline}), 'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),'site.py':self.candidate,'SHA256SUMS':(h(self.candidate)+'  site.py\n').encode()}
+        self.runinfo=dict(status='completed',conclusion='success',event='push',workflow_id=462593177,path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),head_repository=dict(id=1505700211),head_branch='main',head_sha='b'*64,run_number=219)
+        self.calls=[]
+        def fetch(url):
+            self.calls.append(url)
+            if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
+            return self.files[url.split('/')[-1]]
+        self.fetch=fetch
+        @contextlib.contextmanager
+        def lock(_):yield
+        for ctx in (patch.dict(g,DEV=self.d,__file__=str(self.file),CORE_PREVIOUS=h(self.old),CORE_DIAGNOSTIC_PREVIOUS=h(self.previous),core_dir=lambda p,*a,**kw:p,core_fixed=lambda p,*_:p.read_bytes(),core_lock=lock,PATCH_PATH=self.d/'patch.py'),patch('time.time',return_value=self.now),patch('os.geteuid',return_value=0)):
+            ctx.start();self.addCleanup(ctx.stop)
+    def accept(self):return g['core_diagnostic_bootstrap'](str(self.deadline),self.fetch)
+    def test_exact_chain_preserves_original_and_no_runtime_or_cutoff_change(self):
+        immutable={p:p.read_bytes() for p in (self.root/'bootstrap.json',self.root/'bootstrap.previous',self.d/'until',self.d/'release-window',self.d/'release-number',self.d/'api')}
+        result=self.accept();self.assertEqual((self.d/'dev.py').read_bytes(),self.candidate)
+        self.assertEqual((self.root/'diagnostics.previous').read_bytes(),self.previous);self.assertEqual(json.loads((self.root/'diagnostics.json').read_text()),result)
+        self.assertEqual({p:p.read_bytes() for p in immutable},immutable);self.assertEqual(g['core_root'](),self.root)
+        n=len(self.calls);self.assertEqual(self.accept(),result);self.assertEqual(len(self.calls),n)
+    def test_interrupted_swap_recovers_without_claiming_old_receiver_is_new(self):
+        write=g['core_write']
+        def fail(path,*args):
+            if path==self.d/'dev.py':raise RuntimeError('simulated crash before swap')
+            return write(path,*args)
+        with patch.dict(g,core_write=fail):
+            with self.assertRaises(RuntimeError):self.accept()
+        self.assertEqual((self.d/'dev.py').read_bytes(),self.previous);self.assertTrue((self.root/'diagnostics.json').exists())
+        with self.assertRaises(RuntimeError):g['core_root']()
+        p=self.accept();self.assertEqual(g['core_diagnostic_receipt'](self.root,self.candidate,self.deadline),p)
+    def test_origin_drift_wrong_run_no_opt_and_worker_denied(self):
+        origin=self.root/'bootstrap.json';raw=origin.read_bytes();origin.write_text('{}')
+        with self.assertRaises(RuntimeError):self.accept()
+        origin.write_bytes(raw);self.runinfo['run_number']=218
+        with self.assertRaises(RuntimeError):self.accept()
+        self.runinfo['run_number']=219;opt=self.d/'release-window';opt.unlink()
+        with self.assertRaises(FileNotFoundError):self.accept()
+        opt.write_text(str(self.deadline));(self.d/'worker').touch()
+        with self.assertRaises(RuntimeError):self.accept()
+        self.assertEqual((self.d/'dev.py').read_bytes(),self.previous);self.assertFalse((self.root/'diagnostics.json').exists())
+    def test_post_swap_original_or_chain_tamper_fails_closed(self):
+        self.accept();p=self.root/'bootstrap.previous';p.write_bytes(b'changed')
+        with self.assertRaises(RuntimeError):g['core_root']()
+        p.write_bytes(self.old);p=self.root/'diagnostics.previous';p.write_bytes(b'changed')
+        with self.assertRaises(RuntimeError):g['core_root']()
+
+class CoreCaptureReadback(unittest.TestCase):
+    def test_only_fixed_scope_enum_and_age(self):
+        with tempfile.TemporaryDirectory() as td:
+            d=Path(td);now=g['WINDOW_END']-3600
+            with patch.dict(g,core_root=lambda:d,core_local_roles=lambda:('website','api','broker'),core_fixed=lambda p,*_:p.read_bytes()),patch('time.time',return_value=now):
+                g['core_capture_status'](d,'website','held','image-tag')
+                g['core_capture_status'](d,'api','verified','none')
+                p=d/'api.capture-status.json';x=json.loads(p.read_bytes());x['checked']=now-301;p.write_bytes(g['core_encode'](x))
+                a,b,c=g['core_capture_report']();self.assertEqual((a['status'],a['reason']),('held','image-tag'));self.assertEqual(b['status'],'overdue');self.assertEqual(c['status'],'unknown')
+                x['reason']='secret';p.write_bytes(g['core_encode'](x));self.assertEqual(g['core_capture_report']()[1]['status'],'unknown');self.assertNotIn('secret',json.dumps(g['core_capture_report']()))
