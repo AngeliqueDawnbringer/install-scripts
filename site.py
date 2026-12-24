@@ -391,7 +391,7 @@ def source_review_precondition(prior,expected=None):
     # fixed review ref, and again immediately before activation of a candidate.
     require(SOURCE_REVIEW_AUTHORIZED is True and bool(re.fullmatch(r'[a-f0-9]{40}',prior))
         and REV==CACHE_REV and 'website' in core_local_roles(),'Exact website source authorization absent')
-    root=core_root();core_blue_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
+    root=core_root();core_fifth_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
     require(core_fixed(DEV/'release-window',32,0o600).decode().strip()==str(core_deadline()),'Website source window changed')
     require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Pending runtime recovery')
     require(core_fixed(BASE/'staging-active',128).decode().strip()==prior,'Website source predecessor changed')
@@ -412,8 +412,8 @@ def source_review_postflight(root,binding,candidate_id):
     # health checks. Independently confirm actual website image and every
     # other role member unchanged; retain pre-state separately and never turn
     # a postflight proof into independent release consent.
-    require(root==core_root(),'Exact fourth website receiver changed')
-    core_blue_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
+    require(root==core_root(),'Exact fifth website receiver changed')
+    core_fifth_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
     raw=core_fixed(root/'website.baseline.json',65536,0o600);before=core_json(raw)['state']
     require(core_hash(raw)==binding[2] and core_hash(core_encode(before))==binding[1],'Original website baseline changed')
     a=core_observe('website');b=core_observe('website')
@@ -1991,6 +1991,7 @@ CORE_PREVIOUS='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
 CORE_DIAGNOSTIC_PREVIOUS='66c024619c427d050975590d34b554a7295084acfe4d9313a7655b8284343df6'
 CORE_SOURCE_PREVIOUS='4be4370ba5ef0a32dd89cc9d65568d1f2e3635b02122a5318a89416c0f4cc45e'
 CORE_BLUE_PREVIOUS='1b0dddf13647a48bf4aa91490a8c088293c6041c033f0b249d819d4378d666a4'
+CORE_FIFTH_PREVIOUS='6eb29211b65436883abb679e84e173988999cf45ccb5e6b3fc4936e9315c8112'
 CORE_SCHEMA='dawn-core-release-v1'
 CORE_ROLES=('website','api','broker')
 CORE_DEPLOY_ALLOWED=False
@@ -2072,7 +2073,7 @@ def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=1
     """
     fetch=fetch or release_fetch
     predecessor=CORE_PREVIOUS if predecessor is None else predecessor
-    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS,CORE_BLUE_PREVIOUS),'Unreviewed predecessor')
+    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS,CORE_BLUE_PREVIOUS,CORE_FIFTH_PREVIOUS),'Unreviewed predecessor')
     response=json.loads(fetch('https://api.github.com/repos/'+INSTALLER+
         '/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
     runs=response['workflow_runs'];require(type(runs) is list and len(runs)==1,'No exact trusted installer run')
@@ -2189,6 +2190,8 @@ def core_container(role,service,project,observe=core_read):
 def core_config_list(role,service,row,base):
     if role in ('api','broker'):
         return _capture_checked_api_compose(role,service,row,base,core_fixed,core_hash)
+    if role=='website' and base==BASE/CACHE_REV/'stack/compose.yaml':
+        return _website_checked_compose(service,row,base,core_fixed,core_hash,core_dir,core_json,BASE,PATCH_PATH.parent)
     # Reject arbitrary paths even from the runtime label. The patcher cache
     # override and one prior cache transition file are exact known paths only.
     files=row['config_files'].split(',')
@@ -2459,11 +2462,63 @@ def core_blue_bootstrap(expected,fetch=None):
                 'Blue receiver swap verification failed')
         return r
 
+def core_fifth_origin(root,deadline):
+    previous=core_fixed(root/'capture-next.previous',262144,0o600)
+    require(core_hash(previous)==CORE_FIFTH_PREVIOUS,'Exact fourth receiver predecessor differs')
+    original=core_blue_receipt(root,previous,deadline)
+    return original,core_hash(core_fixed(root/'blue-api.json',4096,0o600))
+
+def core_fifth_receipt(root,installed,deadline):
+    original,origin=core_fifth_origin(root,deadline)
+    r=core_json(core_fixed(root/'capture-next.json',4096,0o600))
+    require(core_exact(r,('revision','run_number','predecessor_sha256','receiver_sha256','deadline','origin_sha256'))
+        and core_hex(r['revision']) and core_num(r['run_number']) and r['run_number']>original['run_number']
+        and r['predecessor_sha256']==CORE_FIFTH_PREVIOUS and r['receiver_sha256']==core_hash(installed)
+        and r['deadline']==deadline and r['origin_sha256']==origin,'Fifth receiver chain differs')
+    return r
+
+def core_fifth_bootstrap(expected,fetch=None):
+    # One exact fifth transition, no general chain or new trust. Prior original, diagnostics
+    # source-review and fourth receipts/bytes remain immutable, independently verified.
+    require(os.geteuid()==0,'Core bootstrap requires root')
+    roles=core_local_roles();deadline=core_deadline()
+    require(expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+            'Existing server automatic window approval required')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
+    live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(core_lock(DEV/'agent.lock'))
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        role_baseline=core_source_installed_roles(roles)
+        installed=core_fixed(live,262144,0o700);root=core_dir(DEV/'core-receiver')
+        if installed==candidate:return core_fifth_receipt(root,installed,deadline)
+        require(core_hash(installed)==CORE_FIFTH_PREVIOUS,'Exact fifth receiver predecessor not verified')
+        diag=core_blue_receipt(root,installed,deadline);origin=core_hash(core_fixed(root/'blue-api.json',4096,0o600))
+        marker=DEV/'release-number';number=int(core_fixed(marker,32,0o600)) if marker.exists() else diag['run_number']
+        r=core_bootstrap_feed(candidate,installed,deadline,fetch,max(number,diag['run_number']),CORE_FIFTH_PREVIOUS)
+        r['origin_sha256']=origin;pre=root/'capture-next.previous';done=root/'capture-next.json'
+        if os.path.lexists(pre):require(core_fixed(pre,262144,0o600)==installed,'Preserved source predecessor changed')
+        else:core_write(pre,installed)
+        if os.path.lexists(done):require(core_json(core_fixed(done,4096,0o600))==r,'Unknown interrupted source transition')
+        else:core_write(done,core_encode(r)+b'\n')
+        require(core_deadline()==deadline and core_local_roles()==roles and core_source_installed_roles(roles)==role_baseline
+                and core_fixed(live,262144,0o700)==installed and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
+                and core_fifth_origin(root,deadline)==(diag,origin) and core_fixed(pre,262144,0o600)==installed
+                and core_json(core_fixed(done,4096,0o600))==r
+                and not any(os.path.lexists(PATCH_PATH.parent/(k+'.pending')) for k in ('web','api')),'Original core host/window changed')
+        core_write(live,candidate,0o700)
+        require(core_fixed(live,262144,0o700)==candidate and core_deadline()==deadline and core_fifth_receipt(root,candidate,deadline)==r,
+                'Fifth receiver swap verification failed')
+        return r
+
 def core_root():
     root=core_dir(DEV/'core-receiver');installed=core_fixed(DEV/'dev.py',262144,0o700);deadline=core_deadline()
     if core_hash(installed)==CORE_SOURCE_PREVIOUS:core_diagnostic_receipt(root,installed,deadline)
     elif core_hash(installed)==CORE_BLUE_PREVIOUS:core_source_receipt(root,installed,deadline)
-    else:core_blue_receipt(root,installed,deadline)
+    elif core_hash(installed)==CORE_FIFTH_PREVIOUS:core_blue_receipt(root,installed,deadline)
+    else:core_fifth_receipt(root,installed,deadline)
     return root
 def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
     import contextlib
@@ -2670,7 +2725,7 @@ _blue_TARGET='3faa880421cb2d4cd550b40fe57b1d5e9278741ad580f4b4e04d1a2dee3ffef1'
 _blue_TREE='b0195614bdbdac89c96b1ff42bc8b82d4d44c8dbe23090cb55f07ce06c7a08c9'
 _blue_REF='refs/heads/review/api-broker-source-dec24'
 _blue_BROKER_BLOB='2907b6b5eff211a9a881d5150e3523341ff3e591b95d64eea30871a6fc90b67d'
-_blue_PARENT_RECEIVER='1b0dddf13647a48bf4aa91490a8c088293c6041c033f0b249d819d4378d666a4'
+_blue_PARENT_RECEIVER='6eb29211b65436883abb679e84e173988999cf45ccb5e6b3fc4936e9315c8112'
 _blue_ROLES=('public','broker','observer')
 _blue_OLD_HASHES={'basic.py':'38ee4303065ea43f385773c3b694892ef6a5e2f8a6c85733586d65ab57fa5d87',
 'broker.py':'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
@@ -2983,9 +3038,63 @@ def _blue_review_tick(g):
         installed=g['core_fixed'](g['DEV']/'dev.py',262144,0o700)
         _blue_require(installed==g['core_fixed'](Path(g['__file__']).resolve(),262144) and _blue_sha(installed)!=_blue_PARENT_RECEIVER,
                 'Exact installed Blue receiver required')
-        g['core_blue_receipt'](root,installed,_blue_CUTOFF)
+        g['core_fifth_receipt'](root,installed,_blue_CUTOFF)
         _blue_require('api' in g['core_local_roles'](),'Managed API role required')
         return _blue_transact(_blue_FixedInstallerHost(g),_blue_FixedStore(g),authorized=_blue_API_SOURCE_REVIEW_AUTHORIZED)
+
+
+def _website_compose_compat_factory():
+    """Exact observed CACHE_REV website historical Compose read-only compatibility.
+    Source-only helper; no deploy or file write. Actual fixed labels independently
+    observed and exact historical Git bytes checked before preparing this code.
+    """
+    import re
+    from pathlib import Path
+    # new.py's original database installation; later source and FPM/cache changes
+    # intentionally did not recreate db-web.
+    DB_ORIGINAL='922e1067474c0e9a7ca153755293b38cade5f82d'
+    FPM_ORIGINAL='fd453edee6ad92dc6bfdaf00a56f3894842a5a5b'
+    FPM='f01bcac289bb8c4f6815af16aace20814d292aa3'
+    CACHE='e2f1b9ff49aa68e35e02166d7b13ba772eee4f4b'
+    SAVE='before-fpm-1797970915106930475'
+    PINS={DB_ORIGINAL:'a312910f5d83098615af6160765eb835ec5a87b07efed4f2bad1d264d9dfed98',FPM:'054c4acbb29ff4bf73e54d187eaa8bf01c5413a1b185c3dcd71fc5adf9e20e8f',CACHE:'054c4acbb29ff4bf73e54d187eaa8bf01c5413a1b185c3dcd71fc5adf9e20e8f'}
+    DB_BINDS={'schema.sql':'5ff346e4c4ac81c898f163a9546148a79f152e4d9bd66ce435494ae7cbf8f8e9','init.sh':'780378494aa4e493e0d8c289f70847555f7900ffa252453e22da5ad16ea994b0'}
+    OVERRIDE={'services':{'cache':{'image':'dawn-patch-cache:active'}}}
+    IMAGE=re.compile(r'sha256:[a-f0-9]{64}\Z')
+    def require(ok,message):
+        if not ok:raise RuntimeError(message)
+    def checked_website_compose(service,row,base,read_fixed,hashed,secure_dir,parse_json,base_root,patch_root):
+        """Use only after core_container validated actual role/service/image.
+        Caller provides trusted fixed root-only readers and exact CACHE baseline.
+        There is no wildcard, label-derived file path, or alternate fallback.
+        """
+        require(base==base_root/CACHE/'stack/compose.yaml' and service in ('website','cache','publisher','db-web'),'Unexpected running Compose reference')
+        paths={rev:base_root/rev/'stack/compose.yaml' for rev in PINS};save=base_root/SAVE
+        choices={
+            'website':(CACHE,[paths[CACHE]],('dawn-web-website','dawn-web-website:latest')),
+            'cache':(CACHE,[paths[CACHE],patch_root/'cache.json'],('dawn-patch-cache:active',)),
+            'publisher':(FPM,[paths[FPM],save/'cache.json'],('dawn-web-publisher','dawn-web-publisher:latest')),
+            'db-web':(DB_ORIGINAL,[paths[DB_ORIGINAL]],('postgres:17-bookworm',)),
+        }
+        rev,files,tags=choices[service]
+        require(row['config_files']==','.join(str(p) for p in files) and row['tag'] in tags and type(row['image']) is str and bool(IMAGE.fullmatch(row['image'])),'Unexpected running Compose reference')
+        raw=read_fixed(files[0],1048576);require(hashed(raw)==PINS[rev],'Unexpected running Compose reference');result=[hashed(raw)]
+        if service=='db-web':
+            # Same exact DB service definition and initial schema/init bytes as
+            # later reviewed FPM/CACHE revisions; no migration or runtime change.
+            for name,pin in DB_BINDS.items():
+                require(hashed(read_fixed(paths[rev].parent/name,1048576))==pin,'Unexpected running Compose reference')
+        if service=='publisher':
+            require(secure_dir(save)==save,'Unreviewed cache Compose override')
+            require(read_fixed(save/'website-revision',128,0o600).decode().strip()==FPM_ORIGINAL,'Unreviewed cache Compose override')
+            images=parse_json(read_fixed(save/'images.json',4096,0o600))
+            require(type(images) is dict and set(images)=={'website','publisher','cache'} and all(type(v) is str and IMAGE.fullmatch(v) for v in images.values()),'Unreviewed cache Compose override')
+        if len(files)==2:
+            raw=read_fixed(files[1],4096,0o600)
+            require(parse_json(raw)==OVERRIDE,'Unexpected cache override contents');result.append(hashed(raw))
+        return result
+    return checked_website_compose
+_website_checked_compose=_website_compose_compat_factory()
 
 
 def _core_capture_compat_factory():
@@ -2999,7 +3108,8 @@ def _core_capture_compat_factory():
           'faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431')
     PINS={'compose.yaml':'3d7c9ca18caa7df7a68d231ff561ce4bfb3bcd9f304f2d32d5e1606dc6323d28',
           'postgres.yaml':'2216a38ce2deffa1b91d0d223323cda6ec50c4e3adca37b33dd381028d9f8155'}
-    ROLES={'api':('public','observer','db-api'),'broker':('broker','intake','review','issuer','notify','db-api')}
+    ROLES={'website':('website','cache','publisher','db-web'),'api':('public','observer','db-api'),'broker':('broker','intake','review','issuer','notify','db-api')}
+    WEB_REVS=('922e1067474c0e9a7ca153755293b38cade5f82d','fd453edee6ad92dc6bfdaf00a56f3894842a5a5b','f01bcac289bb8c4f6815af16aace20814d292aa3','e2f1b9ff49aa68e35e02166d7b13ba772eee4f4b')
     REASON={'none','role-not-present','service-count','service-identity','image-unavailable','image-tag','compose-reference',
             'compose-override','runtime-version','config-digest','config-drift','storage-identity','staging-loopback','managed-marker',
             'revision','state-changed','deadline-closed','baseline-drift','clock-changed','unsafe-fixed-file','output-limit','node-identity',
@@ -3018,8 +3128,20 @@ def _core_capture_compat_factory():
             return {'kind':'pinned-history' if m[1] in REVS else 'unknown-managed-release','revision':m[1]}
         if path==str(API/'current/debian'/base.name):return {'kind':'unverified-current-alias'}
         return {'kind':'unknown'}
+    def website_reference(base,files):
+        """Classify known label grammar only, never approve bytes or show paths."""
+        if type(files) is not str:return {'kind':'unknown','files':0,'override':'unknown'}
+        parts=files.split(',');path=parts[0];count=len(parts)
+        if path==str(base):kind='current'
+        elif any(path=='/opt/dawn-web/'+rev+'/stack/compose.yaml' for rev in WEB_REVS):kind='known-history'
+        else:kind='unknown'
+        if count==1:override='none'
+        elif count==2 and parts[1] in ('/opt/dawn-patch/cache.json','/opt/dawn-web/cache-v1-image.json'):override='known-cache-class'
+        elif count==2 and re.fullmatch(r'/opt/dawn-web/before-fpm-[0-9]{1,24}/cache\.json',parts[1]):override='historical-fpm-class'
+        else:override='unknown'
+        return dict(kind=kind,files=count,override=override)
     def checked_api_compose(role,service,row,base,fixed,hash_bytes):
-        require(role in ROLES and service in ROLES[role],'Unknown fixed service selector')
+        require(role in ('api','broker') and service in ROLES[role],'Unknown fixed service selector')
         base=Path(base);file='postgres.yaml' if service=='db-api' else 'compose.yaml'
         require(base.name==file and base.parent.name=='debian' and base.parent.parent.parent==API/'releases'
              and re.fullmatch(r'[a-f0-9]{40}|[a-f0-9]{64}',base.parent.parent.name),'Unexpected managed Compose source')
@@ -3032,7 +3154,7 @@ def _core_capture_compat_factory():
         # no writable group/world, bounded read and inode/mtime recheck.
         return [PINS[file]]
     def fixed_api_version(role,service,cid,observe):
-        require(role in ROLES and service in ROLES[role] and type(cid) is str and re.fullmatch('[a-f0-9]{64}',cid),'Unknown fixed version selector')
+        require(role in ('api','broker') and service in ROLES[role] and type(cid) is str and re.fullmatch('[a-f0-9]{64}',cid),'Unknown fixed version selector')
         args=('/usr/bin/docker','exec',cid)
         if service=='db-api':
             value=observe(*args,'/usr/lib/postgresql/17/bin/postgres','--version')
@@ -3046,7 +3168,7 @@ def _core_capture_compat_factory():
         No raw paths except a syntactically valid managed repository revision.
         Does not create or refresh a baseline or treat failure as success.
         """
-        require(role in ROLES,'Unknown API/broker diagnostics role')
+        require(role in ROLES,'Unknown fixed diagnostics role')
         state=dict(role=role,service='none',phase='role',reference={'kind':'unknown'})
         local=dict(g)
         def wrap(name,phase,service_index=None,config=False):
@@ -3059,15 +3181,18 @@ def _core_capture_compat_factory():
                     state['service']=svc
                     if phase=='container':state['reference']={'kind':'unknown'}
                 if config:
-                    state['reference']=reference(Path(args[3]),args[2].get('config_files'))
+                    state['reference']=(website_reference if role=='website' else reference)(Path(args[3]),args[2].get('config_files'))
                 return original(*args,**kwargs)
             local[name]=call
         wrap('core_container','container',1);wrap('core_config_list','compose',1,True)
-        wrap('core_version','runtime',1);wrap('core_storage','storage')
+        wrap('core_version','runtime',1);wrap('core_storage','storage');wrap('core_digest_exec','configuration')
         original=g['core_observe']
         observer=types.FunctionType(original.__code__,local,original.__name__,original.__defaults__,original.__closure__)
+        def read(*args):
+            if len(args)>1 and args[:2]==('/usr/bin/docker','port'):state['phase']='loopback'
+            return g['core_read'](*args)
         try:
-            observer(role,observe=g['core_read'])
+            observer(role,observe=read)
         except Exception as error:
             reason=g['core_capture_reason'](error)
             return dict(state,status='held',reason=reason if reason in REASON else 'unknown',deployment=False)
@@ -3084,6 +3209,17 @@ def core_api_capture_diagnostic():
             locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
         core_root()
         return [_capture_diagnostic(globals(),r) for r in ('api','broker')]
+
+def core_all_capture_diagnostic():
+    # Fixed local observations for existing roles only; never write baseline.
+    import contextlib
+    roles=core_local_roles()
+    with contextlib.ExitStack() as locks:
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        core_root()
+        require(core_local_roles()==roles,'Existing managed role changed')
+        return [_capture_diagnostic(globals(),r) for r in roles]
 
 def dispatch(args):
     global REV,SRC
@@ -3106,13 +3242,15 @@ def dispatch(args):
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
         require(not (DEV/'worker').exists(),'Core release is server-only; keep worker predecessor')
-        return core_blue_bootstrap(args[1])
+        return core_fifth_bootstrap(args[1])
     if args==['--bootstrap-core-receiver']:
         require(False,'Diagnostic successor requires the existing opted-in automatic release')
     if args==['--core-capture-status']:
         print(core_encode(core_capture_report()).decode());return
     if args==['--core-inspect-api-broker']:
         print(core_encode(core_api_capture_diagnostic()).decode());return
+    if args==['--core-inspect-all']:
+        print(core_encode(core_all_capture_diagnostic()).decode());return
     if len(args)==2 and args[0]=='--core-baseline' and args[1] in CORE_ROLES:
         r=core_record(args[1],replace=True);print('Private core baseline',args[1],r['state_sha256']);return
     if len(args)==2 and args[0]=='--core-stage' and args[1] in CORE_ROLES:
