@@ -1514,3 +1514,226 @@ class CacheBaseline(unittest.TestCase):
                     self.assertTrue(all(a[-1]=='cache' and '--no-deps' in a for a in switches))
                     if case=='rollback':self.assertIn(d/'old/stack/compose.yaml',switches[-1])
                     if case=='patch':self.assertIn(d/'cache-v1-image.json',switches[0])
+
+class InertCoreReceiver(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.d=Path(self.tmp.name)
+        self.old=b'known predecessor';self.new=b'# inert verified successor fixture\n'
+        self.now=g['WINDOW_END']-3600;self.deadline=g['WINDOW_END']
+        self.runinfo=dict(status='completed',conclusion='success',event='push',workflow_id=462593177,
+            path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),
+            head_repository=dict(id=1505700211),head_branch='main',head_sha='a'*64,run_number=212)
+        h=g['core_hash'];self.files={'agent-release.json':g['core_encode'](dict(from_dummy=0)),
+              'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),'site.py':self.new,
+              'SHA256SUMS':(h(self.new)+'  site.py\n').encode()}
+        self.files['agent-release.json']=g['core_encode']({'from':h(self.old),'to':h(self.new),'until':self.deadline})
+        self.calls=[]
+        def fetch(url):
+            self.calls.append(url)
+            if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
+            return self.files[url.split('/')[-1]]
+        self.fetch=fetch
+        p=patch.dict(g,DEV=self.d,CORE_PREVIOUS=h(self.old));p.start();self.addCleanup(p.stop)
+        t=patch('time.time',return_value=self.now);t.start();self.addCleanup(t.stop)
+    def test_exact_bootstrap_run_feed_and_reject_wrong_predecessor(self):
+        f=g['core_bootstrap_feed'];r=f(self.new,self.old,self.deadline,self.fetch,211)
+        self.assertEqual(r['receiver_sha256'],g['core_hash'](self.new));self.assertEqual(r['deadline'],self.deadline)
+        for previous,number,deadline in ((b'other',211,self.deadline),(self.old,212,self.deadline),(self.old,211,self.deadline+1)):
+            with self.assertRaises(RuntimeError):f(self.new,previous,deadline,self.fetch,number)
+        for key,bad in (('head_branch','topic'),('conclusion','failure'),('event','pull_request'),('actor',{'id':1}),('head_repository',{'id':2})):
+            prior=self.runinfo[key];self.runinfo[key]=bad
+            with self.assertRaises(RuntimeError):f(self.new,self.old,self.deadline,self.fetch,211)
+            self.runinfo[key]=prior
+        for path in ('dawn.yml','site.py','SHA256SUMS'):
+            old=self.files[path];self.files[path]=b'changed'
+            with self.assertRaises(RuntimeError):f(self.new,self.old,self.deadline,self.fetch,211)
+            self.files[path]=old
+    def test_website_only_bootstrap_no_api_or_timer_or_expiry_write(self):
+        import contextlib
+        d=self.d;candidate=d/'candidate.py';candidate.write_bytes(self.new)
+        (d/'dev.py').write_bytes(self.old);(d/'site').write_text('enabled')
+        (d/'until').write_text(str(self.deadline));(d/'release-window').write_text(str(self.deadline))
+        (d/'release-number').write_text('211')
+        before={x:(d/x).read_bytes() for x in ('site','until','release-window')}
+        @contextlib.contextmanager
+        def lock(_):yield
+        def cdir(path,mode=0o700,create=False):
+            if create:path.mkdir(exist_ok=True)
+            assert path.is_dir()
+            return path
+        with patch.dict(g,__file__=str(candidate),core_fixed=lambda p,*_:p.read_bytes(),
+                        core_dir=cdir,core_lock=lock,PATCH_PATH=d/'patch.py'),patch('os.geteuid',return_value=0):
+            p=g['core_bootstrap'](manual=True,fetch=self.fetch)
+            self.assertEqual((d/'dev.py').read_bytes(),self.new)
+            self.assertEqual((d/'core-receiver'/'bootstrap.previous').read_bytes(),self.old)
+            self.assertEqual(json.loads((d/'core-receiver'/'bootstrap.json').read_text()),p)
+            self.assertEqual((d/'release-number').read_text(),'212')
+            self.assertFalse((d/'core-receiver'/'bootstrap.pending').exists())
+            self.assertEqual({x:(d/x).read_bytes() for x in before},before)
+            self.assertFalse((d/'api').exists());self.assertFalse((d/'migration-approval.json').exists())
+            count=len(self.calls);self.assertEqual(g['core_bootstrap'](manual=True,fetch=self.fetch),p)
+            self.assertEqual(len(self.calls),count)
+    def test_bootstrap_no_auto_without_previous_opt_and_worker_denied(self):
+        import contextlib
+        d=self.d;candidate=d/'candidate.py';candidate.write_bytes(self.new)
+        (d/'dev.py').write_bytes(self.old);(d/'site').write_text('enabled');(d/'until').write_text(str(self.deadline))
+        def cdir(path,mode=0o700,create=False):return path
+        with patch.dict(g,__file__=str(candidate),core_fixed=lambda p,*_:p.read_bytes(),core_dir=cdir),patch('os.geteuid',return_value=0):
+            with self.assertRaises((RuntimeError,FileNotFoundError)):g['core_bootstrap'](str(self.deadline),fetch=self.fetch)
+            self.assertFalse(self.calls);self.assertEqual((d/'dev.py').read_bytes(),self.old)
+            (d/'worker').touch()
+            with self.assertRaises(RuntimeError):g['core_bootstrap'](manual=True,fetch=self.fetch)
+            self.assertFalse(self.calls)
+    def test_exact_separate_signed_manifest_and_database_exclusion(self):
+        import subprocess,base64
+        d=self.d;k=d/'fixture-key.pem';pub=d/'fixture-pub.der';raw=d/'fixture-manifest';sig=d/'fixture-signature'
+        subprocess.run(['/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',str(k)],check=True,capture_output=True)
+        subprocess.run(['/usr/bin/openssl','pkey','-in',str(k),'-pubout','-outform','DER','-out',str(pub)],check=True,capture_output=True)
+        pk=pub.read_bytes();h=g['core_hash'];enc=g['core_encode']
+        state={'role':'website','services':{'cache':{'image':'sha256:'+'1'*64}}}
+        b=dict(schema='dawn-core-baseline-v1',role='website',node_sha256='a'*64,checked=self.now-10,
+               state=state,state_sha256=h(enc(state)),deployment=False)
+        m=dict(schema=g['CORE_SCHEMA'],role='website',purpose='container-release-review',repository=g['REPO'],
+               source_revision='b'*40,sequence=1,node_sha256=b['node_sha256'],baseline_sha256=b['state_sha256'],
+               images={'cache':'sha256:'+'2'*64},contract_sha256='c'*64,created=self.now-5,expires=self.now+500)
+        def package(manifest):
+            raw.write_bytes(enc(manifest))
+            subprocess.run(['/usr/bin/openssl','pkeyutl','-sign','-inkey',str(k),'-rawin','-in',str(raw),'-out',str(sig)],check=True,capture_output=True)
+            o=dict(manifest=base64.b64encode(raw.read_bytes()).decode(),signature=base64.b64encode(sig.read_bytes()).decode())
+            c=dict(schema='dawn-core-owner-consent-v1',role='website',node_sha256=b['node_sha256'],
+                 manifest_sha256=h(raw.read_bytes()),baseline_sha256=b['state_sha256'],key_sha256=h(pk),
+                 sequence=1,expires=self.now+600,stage_only=True,deploy=False)
+            return o,c
+        f=g['core_verify_offer'];o,c=package(m)
+        self.assertEqual(f('website',o,c,pk,b,self.now,self.deadline)[0],m)
+        for key,value in (('role','broker'),('purpose','remote-shell'),('images',{'db-web':'sha256:'+'2'*64}),
+             ('images',{'broker':'sha256:'+'2'*64}),('expires',self.deadline+1),('source_revision','main')):
+            invalid=dict(m,**{key:value});bad,owner=package(invalid)
+            with self.subTest(key=key),self.assertRaises(RuntimeError):f('website',bad,owner,pk,b,self.now,self.deadline)
+        for k2,v in (('deploy',True),('key_sha256','e'*64),('manifest_sha256','e'*64),('role','api'),('expires',self.now)):
+            with self.assertRaises(RuntimeError):f('website',o,dict(c,**{k2:v}),pk,b,self.now,self.deadline)
+        with self.assertRaises(RuntimeError):f('website',o,c,pk,dict(b,checked=self.now-3601),self.now,self.deadline)
+        with self.assertRaises(subprocess.CalledProcessError):f('website',dict(o,signature=base64.b64encode(b'0'*64).decode()),c,pk,b,self.now,self.deadline)
+    def test_readonly_exact_selector_and_no_unknown_runtime_path(self):
+        cid='1'*64;img='sha256:'+'2'*64;cfg='3'*64;started='2026-12-24T05:30:01.123456Z'
+        base=Path('/opt/dawn-web/'+'b'*40+'/stack/compose.yaml')
+        def read(*a):
+            if a[1]=='ps':self.assertIn('label=com.docker.compose.service=cache',a);return cid
+            if a[1]=='inspect':return '|'.join((cid,img,'nginx:1.28-alpine','true',started,'dawn-web','cache',cfg,str(base),'healthy'))
+            if a[1]=='image':return img
+            raise AssertionError(a)
+        r=g['core_container']('website','cache','dawn-web',read)
+        with patch.dict(g,core_fixed=lambda path,*_:('fixture:'+str(path)).encode()):
+            self.assertEqual(g['core_config_list']('website','cache',r,base),[g['core_hash'](('fixture:'+str(base)).encode())])
+            with self.assertRaises(RuntimeError):g['core_config_list']('website','cache',dict(r,config_files='/etc/shadow'),base)
+        with self.assertRaises(RuntimeError):g['core_container']('website','broker','dawn-api',read)
+        with self.assertRaises(RuntimeError):g['core_container']('api','broker','dawn-api',read)
+        self.assertFalse(g['CORE_DEPLOY_ALLOWED'])
+
+class IndependentWebsiteDiscovery(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+        self.now=g['WINDOW_END']-7200
+        self.roles=('website',)
+        self.state={'role':'website','services':{'cache':{'image':'sha256:'+'1'*64}}}
+        self.calls=[]
+        self.node='a'*64
+        @contextlib.contextmanager
+        def lock(path):
+            self.calls.append(('lock',str(path)));yield
+        def read(role):
+            self.calls.append(('observe',role));return json.loads(json.dumps(self.state))
+        self.observe=read
+        for ctx in (patch.dict(g,DEV=self.root,core_root=lambda:self.root,core_local_roles=lambda:self.roles,
+                         core_node=lambda:self.node,core_lock=lock,core_deadline=lambda:g['WINDOW_END'],
+                         core_fixed=lambda p,*_:p.read_bytes()),
+                    patch('time.time',side_effect=lambda:self.now)):
+            ctx.start();self.addCleanup(ctx.stop)
+    def record(self,**kw):
+        return g['core_record']('website',observe=self.observe,**kw)
+    def test_exact_same_state_refresh_only_checked(self):
+        first=self.record();self.now+=3700
+        second=self.record(refresh_same=True)
+        self.assertEqual(second['checked'],self.now)
+        self.assertEqual({k:v for k,v in first.items() if k!='checked'},
+                         {k:v for k,v in second.items() if k!='checked'})
+        self.assertEqual(json.loads((self.root/'website.baseline.json').read_text()),second)
+        self.assertEqual(self.calls.count(('observe','website')),4)
+    def test_changed_state_node_and_corrupt_baseline_not_refreshed(self):
+        first=self.record();p=self.root/'website.baseline.json';original=p.read_bytes()
+        self.now+=60
+        self.state['services']['cache']['image']='sha256:'+'2'*64
+        with self.assertRaisesRegex(RuntimeError,'drift'):self.record(refresh_same=True)
+        self.assertEqual(p.read_bytes(),original)
+        self.state=first['state'];self.node='b'*64
+        with self.assertRaisesRegex(RuntimeError,'drift'):self.record(refresh_same=True)
+        self.assertEqual(p.read_bytes(),original)
+        self.node='a'*64
+        bad=dict(first,state={'corrupt':True});p.write_bytes(g['core_encode'](bad))
+        with self.assertRaisesRegex(RuntimeError,'drift'):self.record(refresh_same=True)
+        self.assertEqual(json.loads(p.read_bytes()),bad)
+    def test_backwards_clock_holds_without_rewrite(self):
+        self.record();p=self.root/'website.baseline.json';original=p.read_bytes()
+        self.now-=1
+        with self.assertRaisesRegex(RuntimeError,'clock'):self.record(refresh_same=True)
+        self.assertEqual(p.read_bytes(),original)
+    def test_website_only_local_inbox_no_api_or_external_fetch(self):
+        f=g['core_discover_website_stage'];seen=[]
+        with patch.dict(g,core_stage=lambda role,**kw:seen.append((role,kw)) or 'staged-inert',
+                        run=Mock(side_effect=AssertionError('No host operation')),
+                        release_fetch=Mock(side_effect=AssertionError('No fetch'))):
+            self.assertEqual(f(),'held-no-local-website-offer')
+            for name in ('website.offer.json','website.consent.json','website.release.der'):
+                (self.root/name).write_bytes(b'fixture')
+            self.assertEqual(f(),'staged-inert')
+            self.assertEqual(seen,[('website',{'refresh_same':True})])
+            self.roles=('api','broker')
+            with self.assertRaisesRegex(RuntimeError,'Website role'):f()
+    def test_staged_exact_replay_is_idempotent_and_drift_held(self):
+        for name,value in (('website.offer.json',b'{}'),('website.consent.json',b'{}'),('website.release.der',b'fixture')):
+            (self.root/name).write_bytes(value)
+        baseline=self.record();m=dict(sequence=1,baseline_sha256=baseline['state_sha256'],
+                        images={'cache':'sha256:'+'2'*64},expires=self.now+600)
+        path=self.root/'website.staged.json';h='c'*64
+        calls=[]
+        actual_write=g['core_write']
+        def write(p,v,*args):calls.append(p);return actual_write(p,v,*args)
+        with patch.dict(g,core_record=lambda role,**kw:baseline,core_verify_offer=lambda *a:(m,h),core_write=write):
+            self.assertEqual(g['core_stage']('website',refresh_same=True),'staged-inert')
+            prior=path.read_bytes();self.assertEqual(calls,[path])
+            self.assertEqual(g['core_stage']('website',refresh_same=True),'staged-inert')
+            self.assertEqual(calls,[path]);self.assertEqual(path.read_bytes(),prior)
+            drift=json.loads(prior);drift['deployment']=True;path.write_bytes(g['core_encode'](drift))
+            with self.assertRaisesRegex(RuntimeError,'receipt drift'):g['core_stage']('website',refresh_same=True)
+            self.assertEqual(calls,[path]);self.assertEqual(json.loads(path.read_bytes()),drift)
+    def test_broker_signed_targets_exclude_enrollment_siblings(self):
+        # Actual role-specific signature test. Public key fixture stays in temp.
+        import subprocess,base64
+        k=self.root/'fixture-key.pem';pub=self.root/'fixture-pub.der';raw=self.root/'fixture-manifest';sig=self.root/'fixture-signature'
+        subprocess.run(['/usr/bin/openssl','genpkey','-algorithm','ED25519','-out',str(k)],check=True,capture_output=True)
+        subprocess.run(['/usr/bin/openssl','pkey','-in',str(k),'-pubout','-outform','DER','-out',str(pub)],check=True,capture_output=True)
+        pk=pub.read_bytes();h=g['core_hash'];enc=g['core_encode']
+        state={'role':'broker','services':{'broker':{'image':'sha256:'+'1'*64}}}
+        b=dict(schema='dawn-core-baseline-v1',role='broker',node_sha256=self.node,checked=self.now-10,
+               state=state,state_sha256=h(enc(state)),deployment=False)
+        m=dict(schema=g['CORE_SCHEMA'],role='broker',purpose='container-release-review',
+               repository='AngeliqueDawnbringer/dawnbringer-api',source_revision='b'*64,sequence=1,
+               node_sha256=self.node,baseline_sha256=b['state_sha256'],images={'broker':'sha256:'+'2'*64},
+               contract_sha256='c'*64,created=self.now-5,expires=self.now+500)
+        def package(manifest):
+            raw.write_bytes(enc(manifest))
+            subprocess.run(['/usr/bin/openssl','pkeyutl','-sign','-inkey',str(k),'-rawin','-in',str(raw),'-out',str(sig)],check=True,capture_output=True)
+            o=dict(manifest=base64.b64encode(raw.read_bytes()).decode(),signature=base64.b64encode(sig.read_bytes()).decode())
+            c=dict(schema='dawn-core-owner-consent-v1',role='broker',node_sha256=self.node,
+                 manifest_sha256=h(raw.read_bytes()),baseline_sha256=b['state_sha256'],key_sha256=h(pk),
+                 sequence=1,expires=self.now+600,stage_only=True,deploy=False)
+            return o,c
+        f=g['core_verify_offer'];o,c=package(m)
+        self.assertEqual(f('broker',o,c,pk,b,self.now,g['WINDOW_END'])[0],m)
+        for target in ('intake','review','issuer','notify','db-api','public','observer','website'):
+            bad,owner=package(dict(m,images={'broker':'sha256:'+'2'*64,target:'sha256:'+'3'*64}))
+            with self.subTest(target=target),self.assertRaises(RuntimeError):f('broker',bad,owner,pk,b,self.now,g['WINDOW_END'])
+        self.assertEqual(g['CORE_RELEASE_TARGETS']['broker'],frozenset(('broker',)))
+        self.assertFalse(g['CORE_DEPLOY_ALLOWED'])

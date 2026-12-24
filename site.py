@@ -1751,6 +1751,413 @@ def switch_fpm():
             raise
         print('PHP-FPM staging checks passed. Database and timer deadlines unchanged.')
 
+# Exact server-only December receiver bootstrap. This embeds no runtime
+# deployment adapter, executable download, broker-issued release or timer.
+CORE_PREVIOUS='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
+CORE_SCHEMA='dawn-core-release-v1'
+CORE_ROLES=('website','api','broker')
+CORE_DEPLOY_ALLOWED=False
+CORE_RELEASE_TARGETS={'website':frozenset(('website','cache','publisher')),'api':frozenset(('public','observer')),'broker':frozenset(('broker',))}
+CORE_ENV={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','HOME':'/root','LC_ALL':'C',
+          'DOCKER_HOST':'unix:///var/run/docker.sock','COMPOSE_DISABLE_ENV_FILE':'1'}
+CORE_PROJECTS={'website':'dawn-web','api':'dawn-api','broker':'dawn-api'}
+CORE_SERVICES={'website':('website','cache','publisher','db-web'),
+               'api':('public','observer'),'broker':('broker','intake','review','issuer','notify')}
+CORE_DGST=re.compile(r'[a-f0-9]{64}\Z')
+CORE_IMAGE=re.compile(r'sha256:[a-f0-9]{64}\Z')
+CORE_REV=re.compile(r'(?:[a-f0-9]{40}|[a-f0-9]{64})\Z')
+
+def core_hash(v):return hashlib.sha256(v).hexdigest()
+def core_encode(v):return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()
+def core_hex(v):return type(v) is str and bool(CORE_DGST.fullmatch(v))
+def core_exact(v,keys):return type(v) is dict and set(v)==set(keys)
+def core_num(v):return type(v) is int and 0<v<2**53
+def core_json(raw):
+    def pairs(xs):
+        d={}
+        for k,v in xs:
+            require(k not in d,'Duplicate core receipt key')
+            d[k]=v
+        return d
+    require(type(raw) is bytes and 0<len(raw)<=65536,'Core receipt size')
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=lambda _:(require(False,'Non-JSON value')))
+def core_fixed(path,limit=65536,mode=None):
+    import stat
+    require(path.resolve(strict=True)==path,'Unsafe fixed core path')
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+        a=os.fstat(f.fileno())
+        require(stat.S_ISREG(a.st_mode) and a.st_uid==0 and a.st_nlink==1 and not a.st_mode&0o022
+                and (mode is None or stat.S_IMODE(a.st_mode)==mode) and 0<a.st_size<=limit,'Unsafe core file')
+        raw=f.read(limit+1);b=os.fstat(f.fileno())
+    attrs=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_mode,s.st_uid)
+    require(len(raw)==a.st_size and attrs(a)==attrs(b)==attrs(path.stat(follow_symlinks=False)),'Core file changed')
+    return raw
+def core_dir(path,mode=0o700,create=False):
+    import stat
+    if create and not os.path.lexists(path):path.mkdir(mode=mode)
+    st=path.stat(follow_symlinks=False)
+    require(path.resolve(strict=True)==path and stat.S_ISDIR(st.st_mode) and st.st_uid==0
+            and stat.S_IMODE(st.st_mode)==mode,'Unsafe core receipt directory')
+    return path
+def core_write(path,raw,mode=0o600):
+    # Atomic, fsync both file and directory. Caller holds fixed locks.
+    fd,tmp=tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            os.fchmod(f.fileno(),mode);f.write(raw);f.flush();os.fsync(f.fileno())
+        os.replace(tmp,path)
+        d=os.open(path.parent,os.O_DIRECTORY)
+        try:os.fsync(d)
+        finally:os.close(d)
+    finally:
+        if os.path.lexists(tmp):os.unlink(tmp)
+def core_deadline():
+    raw=core_fixed(DEV/'until',32,0o600).decode().strip()
+    require(re.fullmatch(r'[0-9]{10}',raw) and int(time.time())<int(raw)<=WINDOW_END,'Original core deadline closed or changed')
+    return int(raw)
+def core_local_roles():
+    # Server-only role markers; website host does not need API/Broker online.
+    core_dir(DEV)
+    require(not os.path.lexists(DEV/'worker'),'Core receiver is server only')
+    roles=[]
+    if os.path.lexists(DEV/'site'):
+        require(core_fixed(DEV/'site',32,0o600).strip()==b'enabled','Unexpected website marker')
+        roles.append('website')
+    if os.path.lexists(DEV/'api'):
+        require(core_fixed(DEV/'api',32,0o600).strip()==b'enabled','Unexpected API marker')
+        roles+=['api','broker'] # Separate release purposes; legacy host marker only.
+    require(roles,'No existing managed core roles')
+    return tuple(roles)
+def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=165):
+    """Independently verify the exact current trusted installer run and bytes.
+    No generic URL, release command, supplied path or code except the existing
+    window's fixed site.py successor. The input is the running successor bytes.
+    """
+    fetch=fetch or release_fetch
+    response=json.loads(fetch('https://api.github.com/repos/'+INSTALLER+
+        '/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
+    runs=response['workflow_runs'];require(type(runs) is list and len(runs)==1,'No exact trusted installer run')
+    r=runs[0]
+    require(r['status']=='completed' and r['conclusion']=='success' and r['workflow_id']==462593177
+        and r['path']=='.github/workflows/dawn.yml' and r['head_branch']=='main' and r['event']=='push'
+        and r['actor']['id']==7858578 and r['repository']['id']==1505700211
+        and r['head_repository']['id']==1505700211 and core_hex(r['head_sha'])
+        and core_num(r['run_number']) and r['run_number']>max(165,current_number),'Untrusted core bootstrap run')
+    raw='https://raw.githubusercontent.com/'+INSTALLER+'/'+r['head_sha']+'/'
+    release=core_json(fetch(raw+'agent-release.json'))
+    require(core_hash(installed)==CORE_PREVIOUS and release=={'from':CORE_PREVIOUS,'to':core_hash(candidate),'until':WINDOW_END}
+            and 0<deadline<=WINDOW_END,'Exact core bootstrap predecessor/window required')
+    require(core_hash(fetch(raw+'.github/workflows/dawn.yml'))==WORKFLOW_HASH,'Trusted installer workflow changed')
+    require(fetch(raw+'site.py')==candidate and core_hash(candidate)+'  site.py' in fetch(raw+'SHA256SUMS').decode().splitlines(),
+            'Core bootstrap checksum/source mismatch')
+    compile(candidate,'site.py','exec')
+    return dict(revision=r['head_sha'],run_number=r['run_number'],predecessor_sha256=CORE_PREVIOUS,
+                receiver_sha256=core_hash(candidate),deadline=deadline)
+
+def core_bootstrap(expected=None,*,manual=False,fetch=None):
+    """Existing window auto acceptance or one explicit website-only invocation.
+    No creation/extension of release-window, migration approval or any timer.
+    """
+    require(os.geteuid()==0,'Core bootstrap requires root')
+    roles=core_local_roles();deadline=core_deadline()
+    if not manual:
+        require(expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+                'Existing automatic window approval required')
+    elif os.path.lexists(DEV/'release-window'):
+        require(core_fixed(DEV/'release-window',32,0o600).decode().strip()==str(deadline),'Original approval mismatch')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
+    live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(core_lock(DEV/'agent.lock'))
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),
+                     *(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        installed=core_fixed(live,262144,0o700)
+        root=DEV/'core-receiver'
+        pre=root/'bootstrap.previous';pending=root/'bootstrap.pending';done=root/'bootstrap.json'
+        if installed==candidate:
+            core_dir(root)
+            # Recover exact crash after atomic swap without overwriting prior
+            # evidence or re-fetching/arming anything.
+            p=core_json(core_fixed(done if done.exists() else pending,4096,0o600))
+            require(core_exact(p,('revision','run_number','predecessor_sha256','receiver_sha256','deadline'))
+                and p['predecessor_sha256']==CORE_PREVIOUS and p['receiver_sha256']==core_hash(candidate)
+                and p['deadline']==deadline and core_hash(core_fixed(pre,262144,0o600))==CORE_PREVIOUS,
+                'Unknown installed receiver receipt')
+            if not done.exists():core_write(done,core_encode(p)+b'\n')
+            if pending.exists():
+                require(core_json(core_fixed(pending,4096,0o600))==p,'Unknown receiver pending')
+                pending.unlink()
+            return p
+        require(core_hash(installed)==CORE_PREVIOUS and not done.exists(),'Exact running predecessor not verified')
+        marker=DEV/'release-number'
+        number=int(core_fixed(marker,32,0o600)) if marker.exists() else 165
+        p=core_bootstrap_feed(candidate,installed,deadline,fetch,number)
+        core_dir(root,create=True)
+        if pre.exists():require(core_fixed(pre,262144,0o600)==installed,'Preserved predecessor changed')
+        else:core_write(pre,installed)
+        if pending.exists():require(core_json(core_fixed(pending,4096,0o600))==p,'Unknown interrupted receiver bootstrap')
+        else:core_write(pending,core_encode(p)+b'\n')
+        require(core_deadline()==deadline and core_local_roles()==roles and core_fixed(live,262144,0o700)==installed
+                and not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),
+                'Original core host/window changed')
+        if not manual:require(core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,'Original approval changed')
+        core_write(live,candidate,0o700)
+        require(core_fixed(live,262144,0o700)==candidate and core_deadline()==deadline,'Core bootstrap swap verification failed')
+        core_write(done,core_encode(p)+b'\n');pending.unlink()
+        # The old automatic caller owns its existing release-number marker.
+        # Explicit one-time bootstrap records the same verified run itself.
+        if manual:core_write(marker,str(p['run_number']).encode())
+        return p
+
+def core_lock(path):
+    import contextlib,stat
+    @contextlib.contextmanager
+    def held():
+        fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+        try:
+            s=os.fstat(fd);require(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1
+                  and not s.st_mode&0o022,'Unsafe core lock')
+            fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);yield
+        finally:os.close(fd)
+    return held()
+def core_read(*args):
+    # Only fixed selectors below. Never inherit remote Docker host/context or
+    # read arbitrary environment, command lines or logs.
+    r=sp.run(args,env=CORE_ENV,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.PIPE,timeout=12,check=True)
+    require(len(r.stdout)<=65536 and len(r.stderr)<=4096,'Core observation output limit')
+    return r.stdout.decode().strip()
+def core_container(role,service,project,observe=core_read):
+    require(role in CORE_ROLES and ((project==CORE_PROJECTS[role] and service in CORE_SERVICES[role])
+        or (role in ('api','broker') and project=='dawn-api-db' and service=='db-api')),'Unknown fixed service selector')
+    cid=observe('/usr/bin/docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project='+project,
+                '--filter','label=com.docker.compose.service='+service)
+    require(core_hex(cid),'Expected exactly one running fixed service')
+    f='{{.Id}}|{{.Image}}|{{.Config.Image}}|{{.State.Running}}|{{.State.StartedAt}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.config-hash"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
+    row=observe('/usr/bin/docker','inspect','--type','container','--format',f,cid).split('|')
+    require(len(row)==10 and row[0]==cid and CORE_IMAGE.fullmatch(row[1]) and row[3]=='true'
+         and re.fullmatch(r'\d{4}-\d{2}-\d{2}T[0-9:.]+Z',row[4]) and row[5:7]==[project,service]
+         and core_hex(row[7]) and row[9] in ('healthy','none'),'Unknown fixed running service identity')
+    require(observe('/usr/bin/docker','image','inspect','--format','{{.Id}}',row[1])==row[1],'Running image unavailable')
+    imgs={'db-web':'postgres:17-bookworm','db-api':'postgres:17-bookworm','cache':'nginx:1.28-alpine'}
+    if service in imgs:
+        require(row[2]==imgs[service] or service=='cache' and row[2]=='dawn-patch-cache:active','Unexpected runtime image tag')
+    elif role=='website':require(row[2] in ('dawn-web-'+service,'dawn-web-'+service+':latest'),'Unexpected website tag')
+    else:require(bool(re.fullmatch(r'dawn-api-local:(?:[a-f0-9]{40}|[a-f0-9]{64}|patch-current|dev-blue|dev-green)',row[2])),'Unexpected API service tag')
+    return dict(container=cid,image=row[1],tag=row[2],started=row[4],config_hash=row[7],config_files=row[8],health=row[9])
+
+def core_config_list(role,service,row,base):
+    # Reject arbitrary paths even from the runtime label. The patcher cache
+    # override and one prior cache transition file are exact known paths only.
+    files=row['config_files'].split(',')
+    known=[str(base)]
+    if role=='website' and service=='cache' and row['tag']=='dawn-patch-cache:active':
+        allowed=([str(base),str(PATCH_PATH.parent/'cache.json')],[str(base),str(BASE/'cache-v1-image.json')],[str(base)])
+        require(files in allowed,'Unreviewed cache Compose override')
+    else:require(files==known,'Unexpected running Compose reference')
+    if len(files)>1:
+        require(core_json(core_fixed(Path(files[1]),4096))=={'services':{'cache':{'image':'dawn-patch-cache:active'}}},
+                'Unexpected cache override contents')
+    return [core_hash(core_fixed(Path(p),1048576)) for p in files]
+def core_version(role,service,cid,observe=core_read):
+    args=('/usr/bin/docker','exec',cid)
+    if service=='cache':
+        v=observe(*args,'apk','info','-v','nginx');require(re.fullmatch(r'nginx-[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+',v),'Unknown actual NGINX APK')
+    elif service in ('website','publisher'):
+        v=observe(*args,'php','-r','echo PHP_VERSION;');require(re.fullmatch(r'8\.[0-9]+\.[0-9]+',v),'Unknown actual PHP')
+    elif service in ('db-web','db-api'):
+        v=observe(*args,'postgres','--version');require(re.fullmatch(r'postgres \(PostgreSQL\) 17\.[0-9]+(?: \([^\r\n]+\))?',v),'Unknown actual PostgreSQL')
+    else:
+        v=observe(*args,'python3','--version');require(re.fullmatch(r'Python 3\.[0-9]+\.[0-9]+',v),'Unknown actual Python')
+    return v
+def core_digest_exec(cid,file,observe=core_read):
+    require(file in ('/etc/nginx/nginx.conf','/usr/local/etc/dawn-fpm.conf','/etc/dawn.conf'),'Unreviewed config read')
+    row=observe('/usr/bin/docker','exec',cid,'sha256sum',file).split()
+    require(len(row)==2 and core_hex(row[0]) and row[1]==file,'Unknown actual config digest')
+    return row[0]
+def core_storage(cid,observe=core_read):
+    # No raw mount path/name leaves this in-memory selector. The fixed DB
+    # volume identity digest is private in the baseline, not a row/query.
+    row=observe('/usr/bin/docker','inspect','--type','container','--format',
+      '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}|{{.Name}}|{{.RW}}{{end}}{{end}}',cid).split('|')
+    require(len(row)==3 and row[0]=='volume' and bool(re.fullmatch(r'[A-Za-z0-9_.-]{1,128}',row[1])) and row[2]=='true','Unknown database storage identity')
+    return core_hash(core_encode(row))
+def core_observe(role,observe=core_read):
+    require(role in core_local_roles(),'Core role not installed locally')
+    if role=='website':
+        require((BASE/'.managed').is_file() and (BASE/'ready').is_file() and (STATE/'.initialized').is_file(),'Managed website required')
+        rev=core_fixed(BASE/'website-revision',128).decode().strip()
+        require(bool(CORE_REV.fullmatch(rev)) and len(rev)==40,'Unknown website baseline revision')
+        source=BASE/rev/'stack';cfg=source/'compose.yaml'
+        active_rev=core_fixed(BASE/'staging-active',128).decode().strip() if (BASE/'staging-active').exists() else rev
+        require(bool(CORE_REV.fullmatch(active_rev)) and len(active_rev)==40,'Unknown website source revision')
+        pg=None
+    else:
+        require((API/'.managed').is_file(),'Managed API required')
+        src=(API/'current').resolve(strict=True)
+        require(src.parent==API/'releases' and bool(CORE_REV.fullmatch(src.name)),'Unknown API baseline checkout')
+        rev=src.name;active_rev=core_fixed(DEV/'api-active',128).decode().strip() if (DEV/'api-active').exists() else rev
+        require(bool(CORE_REV.fullmatch(active_rev)),'Unknown API source revision')
+        cfg=src/'debian/compose.yaml';pg=src/'debian/postgres.yaml'
+    groups=[(s,CORE_PROJECTS[role],cfg) for s in CORE_SERVICES[role]]
+    if pg is not None:groups.append(('db-api','dawn-api-db',pg))
+    out={}
+    for s,project,config in groups:
+        r=core_container(role,s,project,observe)
+        configs=core_config_list(role,s,r,config)
+        v=core_version(role,s,r['container'],observe)
+        value=dict(container_sha256=core_hash(r['container'].encode()),image=r['image'],started=r['started'],
+                   compose_hash=r['config_hash'],compose_files_sha256=configs,version=v,health=r['health'])
+        if s=='cache':
+            require(observe('/usr/bin/docker','port',r['container'],'8080/tcp')=='127.0.0.1:18081','Unexpected staging loopback')
+            actual=core_digest_exec(r['container'],'/etc/nginx/nginx.conf',observe)
+            require(actual==core_hash(core_fixed(source/'cache.conf',1048576)),'Actual cache config differs')
+            value['cache_config_sha256']=actual
+        if s in ('website','publisher'):
+            fpm=core_digest_exec(r['container'],'/usr/local/etc/dawn-fpm.conf',observe)
+            require(fpm==core_hash(core_fixed(source/'fpm.conf',1048576)),'Actual FPM configuration differs')
+            value['fpm_config_sha256']=fpm
+            if s=='publisher':
+                pub=core_digest_exec(r['container'],'/etc/dawn.conf',observe)
+                require(pub==core_hash(core_fixed(source/'http.conf',1048576)),'Actual publisher configuration differs')
+                value['publisher_config_sha256']=pub
+        if s in ('db-web','db-api'):value['volume_identity_sha256']=core_storage(r['container'],observe)
+        out[s]=value
+    # Independent roles may share a database and installed legacy checkout.
+    # No permission to change shared DB, observer, enrollment or other roles.
+    return dict(role=role,repository=REPO if role=='website' else 'AngeliqueDawnbringer/dawnbringer-api',
+                reviewed_stack=rev,source_revision=active_rev,services=out)
+
+def core_node():
+    raw=core_fixed(Path('/etc/machine-id'),128).strip()
+    require(bool(re.fullmatch(rb'[a-f0-9]{32}',raw)) and raw!=b'0'*32,'Unknown private host identity')
+    return core_hash(raw)
+def core_root():
+    root=core_dir(DEV/'core-receiver')
+    r=core_json(core_fixed(root/'bootstrap.json',4096,0o600))
+    require(r['receiver_sha256']==core_hash(core_fixed(DEV/'dev.py',262144,0o700)) and r['deadline']==core_deadline(),
+            'Exact committed inert receiver required')
+    return root
+def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
+    import contextlib
+    require(role in core_local_roles(),'Core role not present')
+    root=core_root();path=root/(role+'.baseline.json')
+    with contextlib.ExitStack() as locks:
+        for name in ('dawn-patch',* (('dawn-new',) if role=='website' else ('dawn-api-bootstrap','dawn-api-admin'))):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        a=observe(role);b=observe(role);require(a==b,'Running role changed during baseline observation')
+        require(core_deadline()>int(time.time()),'Original core deadline closed')
+        baseline=dict(schema='dawn-core-baseline-v1',role=role,node_sha256=core_node(),checked=int(time.time()),
+                      state=a,state_sha256=core_hash(core_encode(a)),deployment=False)
+        if os.path.lexists(path) and not replace:
+            previous=core_json(core_fixed(path,65536,0o600))
+            require(core_exact(previous,('schema','role','node_sha256','checked','state','state_sha256','deployment')) and
+                    previous['schema']=='dawn-core-baseline-v1' and previous['role']==role and previous['deployment'] is False
+                    and previous['node_sha256']==baseline['node_sha256'] and previous['state_sha256']==baseline['state_sha256']
+                    and previous['state']==baseline['state'] and core_hash(core_encode(previous['state']))==previous['state_sha256'],
+                    'Existing baseline drift; explicit re-observation required')
+            require(core_num(previous['checked']) and previous['checked']<=baseline['checked'],
+                    'Core baseline clock changed')
+            # Same exact measured state and node: refresh observation time only.
+            # Changed state still requires explicit re-observation and new consent.
+            if refresh_same and previous['checked']<baseline['checked']:
+                core_write(path,core_encode(baseline)+b'\n')
+                return baseline
+            return previous
+        core_write(path,core_encode(baseline)+b'\n');return baseline
+def core_tick_capture(role):
+    # One private inert baseline only. A deployment failure of one role does
+    # not block another role's attempt or grant authority. No secret output.
+    if role not in CORE_ROLES:return
+    try:
+        root=core_root()
+        if not os.path.lexists(root/(role+'.baseline.json')):core_record(role)
+    except Exception:print('Core baseline held:',role,flush=True)
+
+def core_edverify(raw,sig,pub):
+    # Fixed RFC8410 Ed25519 SPKI DER only. No package install or private key.
+    require(type(pub) is bytes and len(pub)==44 and pub[:12]==bytes.fromhex('302a300506032b6570032100') and len(sig)==64,'Wrong core Ed25519 public key')
+    with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+        d=Path(tmp)
+        for name,v in (('manifest',raw),('signature',sig),('public.der',pub)):core_write(d/name,v)
+        sp.run(('/usr/bin/openssl','pkeyutl','-verify','-pubin','-inkey',str(d/'public.der'),
+                '-keyform','DER','-rawin','-in',str(d/'manifest'),'-sigfile',str(d/'signature')),
+               env=CORE_ENV,stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=8,check=True)
+    return True
+def core_verify_offer(role,offer,consent,pub,baseline,now,deadline,verify=core_edverify):
+    import base64
+    require(role in CORE_ROLES and core_exact(offer,('manifest','signature')),'Unknown core offer')
+    def unbase(v,limit):
+        require(type(v) is str and 0<len(v)<=4*((limit+2)//3),'Core encoding size')
+        b=base64.b64decode(v,validate=True)
+        require(0<len(b)<=limit and base64.b64encode(b).decode()==v,'Core encoding')
+        return b
+    raw=unbase(offer['manifest'],32768);sig=unbase(offer['signature'],64);m=core_json(raw)
+    require(raw==core_encode(m) and core_exact(m,('schema','role','purpose','repository','source_revision','sequence',
+          'node_sha256','baseline_sha256','images','contract_sha256','created','expires')),'Unsupported signed core manifest')
+    require(m['schema']==CORE_SCHEMA and m['role']==role and m['purpose']=='container-release-review'
+         and m['repository']==(REPO if role=='website' else 'AngeliqueDawnbringer/dawnbringer-api')
+         and type(m['source_revision']) is str and CORE_REV.fullmatch(m['source_revision']) and core_num(m['sequence'])
+         and core_hex(m['node_sha256']) and core_hex(m['baseline_sha256']) and core_hex(m['contract_sha256'])
+         and type(m['images']) is dict and 0<len(m['images'])<=len(CORE_RELEASE_TARGETS[role])
+         and set(m['images'])<=CORE_RELEASE_TARGETS[role]
+         and all(type(v) is str and CORE_IMAGE.fullmatch(v) for v in m['images'].values())
+         and core_num(m['created']) and core_num(m['expires']) and m['created']<=now<m['expires']<=min(deadline,WINDOW_END),'Wrong core release purpose/window')
+    require(core_exact(baseline,('schema','role','node_sha256','checked','state','state_sha256','deployment')) and
+        baseline['schema']=='dawn-core-baseline-v1' and baseline['role']==role and baseline['node_sha256']==m['node_sha256']
+        and baseline['state_sha256']==m['baseline_sha256']==core_hash(core_encode(baseline['state']))
+        and baseline['deployment'] is False and core_num(baseline['checked']) and 0<=now-baseline['checked']<=3600,
+        'Exact fresh private core baseline required')
+    require(core_exact(consent,('schema','role','node_sha256','manifest_sha256','baseline_sha256','key_sha256','sequence','expires','stage_only','deploy')) and
+        consent['schema']=='dawn-core-owner-consent-v1' and consent['role']==role and consent['node_sha256']==m['node_sha256']
+        and consent['manifest_sha256']==core_hash(raw) and consent['baseline_sha256']==m['baseline_sha256']
+        and consent['key_sha256']==core_hash(pub) and consent['sequence']==m['sequence'] and core_num(consent['expires'])
+        and now<m['expires']<=consent['expires']<=deadline and consent['stage_only'] is True and consent['deploy'] is False,
+        'Exact local owner consent for this core role required')
+    require(verify(raw,sig,pub) is True,'Core signature verification failed')
+    return m,core_hash(raw)
+def core_stage(role,*,refresh_same=False):
+    # Fixed local files, no URL or broker authority. Future deployment must
+    # have a distinct signed/approved adapter, not this root executable.
+    require(role in core_local_roles(),'Core role not present')
+    root=core_root()
+    with core_lock(root/(role+'.lock')):
+        fresh=core_record(role,replace=False,refresh_same=refresh_same)
+        # Reject if another role attempts to reuse same release key. Missing
+        # other role keys are fine; each installed consent is independently pinned.
+        pub=core_fixed(root/(role+'.release.der'),44,0o600)
+        for other in CORE_ROLES:
+            p=root/(other+'.release.der')
+            if other!=role and p.exists():require(core_fixed(p,44,0o600)!=pub,'Core release identities must be separate')
+        offer=core_json(core_fixed(root/(role+'.offer.json'),65536,0o600))
+        consent=core_json(core_fixed(root/(role+'.consent.json'),4096,0o600))
+        m,h=core_verify_offer(role,offer,consent,pub,fresh,int(time.time()),core_deadline())
+        path=root/(role+'.staged.json')
+        if path.exists():
+            old=core_json(core_fixed(path,4096,0o600))
+            require(old['sequence']<m['sequence'] or old['manifest_sha256']==h,'Core sequence replay')
+            if old['manifest_sha256']==h:
+                require(old['sequence']==m['sequence'] and old['baseline_sha256']==m['baseline_sha256']
+                        and old['images']==m['images'] and old['expires']==m['expires']
+                        and old['deployment'] is False,'Staged receipt drift')
+                return 'staged-inert'
+        core_write(path,core_encode(dict(role=role,manifest_sha256=h,sequence=m['sequence'],
+                      baseline_sha256=m['baseline_sha256'],images=m['images'],
+                      expires=m['expires'],deployment=False))+b'\n')
+        return 'staged-inert'
+
+def core_discover_website_stage():
+    # Separate website-owned fixed local inbox. This is a stage-only review
+    # entrypoint, not an installer, release fetcher or deployment adapter.
+    # No API/broker call, timer creation, authority grant, or cutoff extension.
+    require('website' in core_local_roles(),'Website role not installed locally')
+    root=core_root()
+    if not all(os.path.lexists(root/name) for name in
+               ('website.offer.json','website.consent.json','website.release.der')):
+        return 'held-no-local-website-offer'
+    return core_stage('website',refresh_same=True)
+
 def dispatch(args):
     global REV,SRC
     require(os.geteuid()==0,'Run with sudo')
@@ -1771,8 +2178,16 @@ def dispatch(args):
     if len(args)==2 and args[0]=='--accept-window-release':
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
-        if (DEV/'worker').exists():return arm_worker_window(args[1])
-        return enable_migrations(args[1])
+        require(not (DEV/'worker').exists(),'Core release is server-only; keep worker predecessor')
+        return core_bootstrap(args[1])
+    if args==['--bootstrap-core-receiver']:
+        core_bootstrap(manual=True);print('Inert core receiver installed. Original deadline unchanged.');return
+    if len(args)==2 and args[0]=='--core-baseline' and args[1] in CORE_ROLES:
+        r=core_record(args[1],replace=True);print('Private core baseline',args[1],r['state_sha256']);return
+    if len(args)==2 and args[0]=='--core-stage' and args[1] in CORE_ROLES:
+        print(core_stage(args[1]));return
+    if args==['--core-discover-website-stage']:
+        print(core_discover_website_stage());return
     if args==['--enable-migrations']:return enable_migrations()
     if args==['--agent-status']:return agent_status()
     if args==['--upgrade-agent']:return upgrade_agent()
@@ -1785,8 +2200,13 @@ def dispatch(args):
     if len(args)==2 and args[0]=='--dev':return install_dev(args[1])
     if len(args)==2 and args[0]=='--tick' and args[1] in ('site','api','worker'):
         if not active():return stop()
-        if args[1]=='site': return poll()
-        if args[1]=='api': return api_poll()
+        if args[1]=='site':
+            core_tick_capture('website')
+            return poll()
+        if args[1]=='api':
+            core_tick_capture('api')
+            core_tick_capture('broker')
+            return api_poll()
         require((DEV/'worker').is_file(),'Worker host required')
         run('systemctl','start','dawn-worker-update.service')
         return check_window_update()
