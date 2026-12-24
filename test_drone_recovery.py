@@ -19,7 +19,7 @@ ORIGINAL=b'location = /exchange {\n    if ($ssl_client_verify != SUCCESS) { retu
 CONFIG=('location = /exchange {\n    if ($ssl_client_verify != SUCCESS) { return 403; }\n    error_page 418 = @dawn_drone;\n    if ($ssl_client_s_dn = "CN=dawn-'+FP[:16]+'") { return 418; }\n    proxy_pass http://unix:/var/lib/dawn-api/sockets/broker/http.sock:/exchange;\n    proxy_cache off;\n}\n\nlocation @dawn_drone {\n    if ($ssl_client_verify != SUCCESS) { return 403; }\n    proxy_pass http://unix:/var/lib/dawn-api/sockets/drone-standby/http.sock;\n    proxy_cache off;\n    proxy_buffering off;\n    proxy_max_temp_file_size 0;\n}\n').encode()
 N='drone-standby-v1'
 CUTOFF='1798250217'
-CORE='a'*64; EXTRA='b'*64; IMAGE='sha256:'+'c'*64
+CORE='a'*64; EXTRA='b'*64; CTL='e'*64; IMAGE='sha256:'+'c'*64
 STAMP='2026-12-24T00:12:00Z'; NOW=1798250000
 CORE_CHECKS={'/app/basic.py':'38ee4303065ea43f385773c3b694892ef6a5e2f8a6c85733586d65ab57fa5d87',
 '/app/broker.py':'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
@@ -57,7 +57,7 @@ class Recovery(unittest.TestCase):
         self.approval=dict(until=CUTOFF,catalog={N:[ROOT,'migrations/drone-standby-v1.sh',OLD], 'history-v1':['876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a','migrations/history.sh','685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53']})
         self.write(self.dev/'migration-approval.json',json.dumps(self.approval).encode())
         self.override={}
-        self.ext_checks=EXT_CHECKS.copy()
+        self.ext_checks=EXT_CHECKS.copy();self.ctl_checks={};self.backup_root=p/'backups';self.backup_root.mkdir()
         self.functions=[runpy.run_path(str(HERE/p))['drone_recovery_status'] for p in ('site.py','monitor.py')]
         for f in self.functions:f.__globals__['DRONE_RECOVERY_ORIGINAL_INC_SHA']=hashlib.sha256(ORIGINAL).hexdigest()
     def write(self,path,data):
@@ -65,11 +65,11 @@ class Recovery(unittest.TestCase):
     def cmd(self,*args):
         for k,v in self.override.items():
             if k in args:return v
-        if args[:2]==('docker','ps'):return EXTRA if 'name=^/dawn-drone-standby$' in args else CORE
+        if args[:2]==('docker','ps'):return EXTRA if 'name=^/dawn-drone-standby$' in args else CTL if 'name=^/dawn-github-fleet-control$' in args else CORE
         if args[:2]==('docker','inspect') and 'DRONE_FP' in args[3]:return 'DRONE_FP='+FP
         if args[:2]==('docker','inspect'):return IMAGE+' true '+('healthy ' if args[-1]==CORE else '')+STAMP
         if args[:2]==('docker','exec'):
-            checks=CORE_CHECKS if args[2]==CORE else self.ext_checks
+            checks=CORE_CHECKS if args[2]==CORE else self.ctl_checks if args[2]==CTL else self.ext_checks
             return '\n'.join(checks[p]+'  '+p for p in args[4:])
         if args[0]=='curl':return '403'
         raise AssertionError(args)
@@ -82,7 +82,7 @@ class Recovery(unittest.TestCase):
             def __init__(self,result):self.result=result
             def __getattr__(self,key):return getattr(self.result,key)
         with patch('pathlib.Path.is_socket',lambda path:path.is_file()),patch('os.stat',side_effect=lambda *a,**k:RootStat(original_stat(*a,**k))),patch('os.fstat',side_effect=lambda *a,**k:RootStat(original_fstat(*a,**k))):
-            for f in self.functions:self.assertEqual(f(self.dev,self.state,self.conf,self.cmd,now=NOW),expected)
+            for f in self.functions:self.assertEqual(f(self.dev,self.state,self.conf,self.cmd,now=NOW,pilot_backup_root=self.backup_root),expected)
     def test_valid(self):self.check('recovery_verified')
     def permanent(self):
         previous=(self.dev/(N+'.recovery.done')).read_bytes()
@@ -104,6 +104,12 @@ class Recovery(unittest.TestCase):
         self.permanent();self.ext_checks['/dawn-extension/fleet_control.py']='0'*64
         self.check('recovery_unconfirmed')
 
+    def test_pilot_attempt_is_not_success(self):
+        self.permanent();self.write(self.dev/'github-pilot-v1.attempt',b'{}');self.check('pilot_held')
+    def test_pilot_receipt_without_permanent_denied(self):
+        self.write(self.dev/'github-pilot-v1.done',b'{}');self.check('pilot_unconfirmed')
+    def test_pilot_fabricated_receipt_denied(self):
+        self.permanent();self.write(self.dev/'github-pilot-v1.attempt',b'{}');self.write(self.dev/'github-pilot-v1.done',b'{}');self.check('pilot_unconfirmed')
     def test_old_marker_held(self):
         (self.dev/(N+'.recovery.done')).unlink();self.check('recovery_held')
     def test_archive_mismatch(self):
