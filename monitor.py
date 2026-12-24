@@ -1166,7 +1166,11 @@ CI_POLICIES=('no','always','on-failure','unless-stopped')
 def ci_read(*args):
     """Distinguish a successful empty listing from a failed local query."""
     try:
-        p=sp.run(args,capture_output=True,text=True,timeout=5)
+        # Never inherit remote Docker contexts, TLS settings or systemd bus overrides.
+        env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C',
+             'HOME':'/nonexistent','DOCKER_CONFIG':'/nonexistent',
+             'DOCKER_HOST':'unix:///var/run/docker.sock'}
+        p=sp.run(args,capture_output=True,text=True,timeout=5,env=env)
         return p.stdout.strip() if p.returncode==0 and len(p.stdout)<=2048 else None
     except (OSError,sp.SubprocessError,UnicodeError):return None
 

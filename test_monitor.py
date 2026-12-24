@@ -1006,6 +1006,23 @@ class DroneCIStatus(unittest.TestCase):
             self.assertEqual(m.ci_container('arbitrary'),('UNKNOWN',None))
             self.assertEqual(m.ci_unit('arbitrary'),'UNKNOWN')
 
+    def test_local_transport_environment(self):
+        hostile={'PATH':'/tmp/untrusted','DOCKER_HOST':'tcp://remote.example:2376',
+                 'DOCKER_CONTEXT':'remote','DOCKER_TLS_VERIFY':'1','DOCKER_CONFIG':'/tmp/private',
+                 'DBUS_SYSTEM_BUS_ADDRESS':'tcp:host=remote.example,port=1234',
+                 'SYSTEMD_HOST':'remote.example','HOME':'/tmp/private'}
+        expected={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C',
+                  'HOME':'/nonexistent','DOCKER_CONFIG':'/nonexistent',
+                  'DOCKER_HOST':'unix:///var/run/docker.sock'}
+        with patch.dict(m.os.environ,hostile,clear=True),patch.object(
+                m.sp,'run',return_value=m.sp.CompletedProcess([],0,'','')) as run:
+            self.assertEqual(m.ci_read('docker','container','ls'),'')
+            self.assertEqual(m.ci_read('systemctl','show','docker.service','-p','LoadState'),'')
+            self.assertEqual(run.call_count,2)
+            for call in run.call_args_list:
+                self.assertEqual(call.kwargs['env'],expected)
+            self.assertEqual(dict(m.os.environ),hostile)
+
     def test_local_queries_and_cli_dispatch(self):
         for result,expected in [(m.sp.CompletedProcess([],0,'','private token'),''),
                                 (m.sp.CompletedProcess([],1,'','private token'),None),
