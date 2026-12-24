@@ -189,7 +189,7 @@ def timer_state(name,expected):
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
-DEV_SHA='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
+DEV_SHA='66c024619c427d050975590d34b554a7295084acfe4d9313a7655b8284343df6'
 
 WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
 ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
@@ -202,11 +202,12 @@ def updater_digest(path,mode,owner=0):
         parent=path.parent.stat()
         if parent.st_uid!=owner or parent.st_mode&0o022:return None
         info=path.lstat()
+        limit=262144 if path.name=='dev.py' else 131072
         if (not stat.S_ISREG(info.st_mode) or info.st_uid!=owner or info.st_nlink!=1
-                or stat.S_IMODE(info.st_mode)!=mode or not 0<info.st_size<=131072):return None
+                or stat.S_IMODE(info.st_mode)!=mode or not 0<info.st_size<=limit):return None
         with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
             if os.fstat(f.fileno())!=info:return None
-            raw=f.read(131073)
+            raw=f.read(limit+1)
             end=os.fstat(f.fileno())
         if len(raw)!=info.st_size or (end.st_mtime_ns,end.st_ctime_ns)!=(info.st_mtime_ns,info.st_ctime_ns):
             return None
@@ -250,7 +251,7 @@ def dev_version(path=Path('/opt/dawn-dev/dev.py')):
     """Report a fingerprint, never the updater's contents."""
     import hashlib
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size>131072:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>262144:
             return 'UNKNOWN installer'
         digest=hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
