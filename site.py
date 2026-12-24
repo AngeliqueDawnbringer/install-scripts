@@ -1754,6 +1754,7 @@ def switch_fpm():
 # Exact server-only December receiver bootstrap. This embeds no runtime
 # deployment adapter, executable download, broker-issued release or timer.
 CORE_PREVIOUS='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
+CORE_DIAGNOSTIC_PREVIOUS='66c024619c427d050975590d34b554a7295084acfe4d9313a7655b8284343df6'
 CORE_SCHEMA='dawn-core-release-v1'
 CORE_ROLES=('website','api','broker')
 CORE_DEPLOY_ALLOWED=False
@@ -1828,12 +1829,14 @@ def core_local_roles():
         roles+=['api','broker'] # Separate release purposes; legacy host marker only.
     require(roles,'No existing managed core roles')
     return tuple(roles)
-def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=165):
+def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=165,predecessor=None):
     """Independently verify the exact current trusted installer run and bytes.
     No generic URL, release command, supplied path or code except the existing
     window's fixed site.py successor. The input is the running successor bytes.
     """
     fetch=fetch or release_fetch
+    predecessor=CORE_PREVIOUS if predecessor is None else predecessor
+    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS),'Unreviewed predecessor')
     response=json.loads(fetch('https://api.github.com/repos/'+INSTALLER+
         '/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
     runs=response['workflow_runs'];require(type(runs) is list and len(runs)==1,'No exact trusted installer run')
@@ -1845,13 +1848,13 @@ def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=1
         and core_num(r['run_number']) and r['run_number']>max(165,current_number),'Untrusted core bootstrap run')
     raw='https://raw.githubusercontent.com/'+INSTALLER+'/'+r['head_sha']+'/'
     release=core_json(fetch(raw+'agent-release.json'))
-    require(core_hash(installed)==CORE_PREVIOUS and release=={'from':CORE_PREVIOUS,'to':core_hash(candidate),'until':WINDOW_END}
+    require(core_hash(installed)==predecessor and release=={'from':predecessor,'to':core_hash(candidate),'until':WINDOW_END}
             and 0<deadline<=WINDOW_END,'Exact core bootstrap predecessor/window required')
     require(core_hash(fetch(raw+'.github/workflows/dawn.yml'))==WORKFLOW_HASH,'Trusted installer workflow changed')
     require(fetch(raw+'site.py')==candidate and core_hash(candidate)+'  site.py' in fetch(raw+'SHA256SUMS').decode().splitlines(),
             'Core bootstrap checksum/source mismatch')
     compile(candidate,'site.py','exec')
-    return dict(revision=r['head_sha'],run_number=r['run_number'],predecessor_sha256=CORE_PREVIOUS,
+    return dict(revision=r['head_sha'],run_number=r['run_number'],predecessor_sha256=predecessor,
                 receiver_sha256=core_hash(candidate),deadline=deadline)
 
 def core_bootstrap(expected=None,*,manual=False,fetch=None):
@@ -2033,11 +2036,71 @@ def core_node():
     raw=core_fixed(Path('/etc/machine-id'),128).strip()
     require(bool(re.fullmatch(rb'[a-f0-9]{32}',raw)) and raw!=b'0'*32,'Unknown private host identity')
     return core_hash(raw)
+def core_diagnostic_origin(root,deadline):
+    # The original bootstrap and predecessor are immutable evidence. Verify
+    # both before adopting any new receiver; do not overwrite either.
+    raw=core_fixed(root/'bootstrap.json',4096,0o600);r=core_json(raw)
+    require(core_exact(r,('revision','run_number','predecessor_sha256','receiver_sha256','deadline'))
+        and core_hex(r['revision']) and core_num(r['run_number'])
+        and r['predecessor_sha256']==CORE_PREVIOUS and r['receiver_sha256']==CORE_DIAGNOSTIC_PREVIOUS
+        and r['deadline']==deadline and core_hash(core_fixed(root/'bootstrap.previous',262144,0o600))==CORE_PREVIOUS,
+        'Original receiver bootstrap evidence differs')
+    require(not os.path.lexists(root/'bootstrap.pending'),'Original receiver bootstrap incomplete')
+    return r,core_hash(raw)
+def core_diagnostic_receipt(root,installed,deadline):
+    original,origin=core_diagnostic_origin(root,deadline)
+    r=core_json(core_fixed(root/'diagnostics.json',4096,0o600))
+    require(core_exact(r,('revision','run_number','predecessor_sha256','receiver_sha256','deadline','origin_sha256'))
+        and core_hex(r['revision']) and core_num(r['run_number']) and r['run_number']>original['run_number']
+        and r['predecessor_sha256']==CORE_DIAGNOSTIC_PREVIOUS and r['receiver_sha256']==core_hash(installed)
+        and r['deadline']==deadline and r['origin_sha256']==origin and
+        core_hash(core_fixed(root/'diagnostics.previous',262144,0o600))==CORE_DIAGNOSTIC_PREVIOUS,
+        'Diagnostic receiver chain differs')
+    return r
+def core_diagnostic_bootstrap(expected,fetch=None):
+    # Exactly one reviewed successor, only through the already opted-in
+    # installed 66c receiver. No manual fallback, arbitrary predecessor or
+    # new roles, timer, authority, key, API client or runtime mutation.
+    require(os.geteuid()==0,'Core bootstrap requires root')
+    roles=core_local_roles();deadline=core_deadline()
+    require(expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+            'Existing automatic window approval required')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
+    live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(core_lock(DEV/'agent.lock'))
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),
+                     *(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        installed=core_fixed(live,262144,0o700);root=core_dir(DEV/'core-receiver')
+        original,origin=core_diagnostic_origin(root,deadline)
+        if installed==candidate:return core_diagnostic_receipt(root,installed,deadline)
+        require(core_hash(installed)==CORE_DIAGNOSTIC_PREVIOUS,'Exact diagnostic predecessor not verified')
+        marker=DEV/'release-number';number=int(core_fixed(marker,32,0o600)) if marker.exists() else original['run_number']
+        p=core_bootstrap_feed(candidate,installed,deadline,fetch,max(number,original['run_number']),CORE_DIAGNOSTIC_PREVIOUS)
+        p['origin_sha256']=origin;pre=root/'diagnostics.previous';done=root/'diagnostics.json'
+        if os.path.lexists(pre):require(core_fixed(pre,262144,0o600)==installed,'Preserved diagnostic predecessor changed')
+        else:core_write(pre,installed)
+        # Write the immutable candidate receipt before the file swap. The old
+        # receiver ignores this file. The successor validates installed bytes
+        # against it: a power loss before the swap cannot imply installation.
+        if os.path.lexists(done):require(core_json(core_fixed(done,4096,0o600))==p,'Unknown interrupted diagnostic transition')
+        else:core_write(done,core_encode(p)+b'\n')
+        require(core_deadline()==deadline and core_local_roles()==roles and core_fixed(live,262144,0o700)==installed
+                and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
+                and core_diagnostic_origin(root,deadline)==(original,origin)
+                and core_fixed(pre,262144,0o600)==installed
+                and core_json(core_fixed(done,4096,0o600))==p
+                and not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Original core host/window changed')
+        core_write(live,candidate,0o700)
+        require(core_fixed(live,262144,0o700)==candidate and core_deadline()==deadline,'Diagnostic receiver swap verification failed')
+        require(core_diagnostic_receipt(root,candidate,deadline)==p,'Diagnostic receiver readback failed')
+        return p
+
 def core_root():
-    root=core_dir(DEV/'core-receiver')
-    r=core_json(core_fixed(root/'bootstrap.json',4096,0o600))
-    require(r['receiver_sha256']==core_hash(core_fixed(DEV/'dev.py',262144,0o700)) and r['deadline']==core_deadline(),
-            'Exact committed inert receiver required')
+    root=core_dir(DEV/'core-receiver');installed=core_fixed(DEV/'dev.py',262144,0o700)
+    core_diagnostic_receipt(root,installed,core_deadline())
     return root
 def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
     import contextlib
@@ -2066,14 +2129,78 @@ def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
                 return baseline
             return previous
         core_write(path,core_encode(baseline)+b'\n');return baseline
+# Fixed diagnostic labels, never exception repr/arguments, raw command output,
+# paths, role service IDs or any runtime secrets. Local evidence only.
+CORE_CAPTURE_REASONS={
+    'Core role not present':'role-not-present','Core role not installed locally':'role-not-present',
+    'Expected exactly one running fixed service':'service-count',
+    'Unknown fixed running service identity':'service-identity',
+    'Running image unavailable':'image-unavailable',
+    'Unexpected runtime image tag':'image-tag','Unexpected website tag':'image-tag','Unexpected API service tag':'image-tag',
+    'Unreviewed cache Compose override':'compose-reference','Unexpected running Compose reference':'compose-reference',
+    'Unexpected cache override contents':'compose-override',
+    'Unknown actual NGINX APK':'runtime-version','Unknown actual PHP':'runtime-version',
+    'Unknown actual PostgreSQL':'runtime-version','Unknown actual Python':'runtime-version',
+    'Unknown actual config digest':'config-digest','Actual cache config differs':'config-drift',
+    'Actual FPM configuration differs':'config-drift','Actual publisher configuration differs':'config-drift',
+    'Unknown database storage identity':'storage-identity','Unexpected staging loopback':'staging-loopback',
+    'Managed website required':'managed-marker','Managed API required':'managed-marker',
+    'Unknown website baseline revision':'revision','Unknown website source revision':'revision',
+    'Unknown API baseline checkout':'revision','Unknown API source revision':'revision',
+    'Running role changed during baseline observation':'state-changed',
+    'Original core deadline closed':'deadline-closed','Existing baseline drift; explicit re-observation required':'baseline-drift',
+    'Core baseline clock changed':'clock-changed','Unsafe core file':'unsafe-fixed-file',
+    'Unsafe fixed core path':'unsafe-fixed-file','Core file changed':'unsafe-fixed-file',
+    'Core observation output limit':'output-limit','Unknown private host identity':'node-identity',
+}
+def core_capture_reason(error):
+    if type(error) is RuntimeError:return CORE_CAPTURE_REASONS.get(str(error),'unknown')
+    if isinstance(error,sp.TimeoutExpired):return 'observation-timeout'
+    if isinstance(error,sp.CalledProcessError):return 'observation-command'
+    if isinstance(error,BlockingIOError):return 'lock-held'
+    if isinstance(error,FileNotFoundError):return 'required-file-missing'
+    if isinstance(error,PermissionError):return 'permission-held'
+    if isinstance(error,(ValueError,TypeError,KeyError)):return 'invalid-evidence'
+    return 'unknown'
+CORE_CAPTURE_HELD=frozenset(CORE_CAPTURE_REASONS.values())|{'observation-timeout','observation-command','lock-held','required-file-missing','permission-held','invalid-evidence','unknown'}
+def core_status_valid(role,status,reason):
+    return role in CORE_ROLES and ((status=='verified' and reason=='none') or (status=='held' and reason in CORE_CAPTURE_HELD))
+def core_capture_status(root,role,status,reason):
+    require(core_status_valid(role,status,reason),'Invalid capture status')
+    # Never write an expired or untrusted receiver's receipt.
+    require(root==core_root(),'Core status receiver changed')
+    report=dict(schema='dawn-core-capture-status-v1',role=role,checked=int(time.time()),
+        status=status,reason=reason,deployment=False)
+    core_write(root/(role+'.capture-status.json'),core_encode(report)+b'\n')
+def core_capture_report():
+    # Local-only enum summary. No raw baseline, path, signature, container or
+    # device identity. Unknown or invalid evidence never appears as verified.
+    root=core_root();now=int(time.time());results=[]
+    for role in core_local_roles():
+        try:
+            r=core_json(core_fixed(root/(role+'.capture-status.json'),4096,0o600))
+            require(core_exact(r,('schema','role','checked','status','reason','deployment'))
+                and r['schema']=='dawn-core-capture-status-v1' and r['role']==role and r['deployment'] is False
+                and core_num(r['checked']) and r['checked']<=now and core_status_valid(role,r['status'],r['reason']),
+                'Invalid capture status')
+            state=r['status'] if now-r['checked']<=300 else 'overdue'
+            results.append(dict(role=role,status=state,reason=r['reason'],checked=r['checked'],deployment=False))
+        except Exception:results.append(dict(role=role,status='unknown',reason='no-verified-capture-status',deployment=False))
+    return results
 def core_tick_capture(role):
-    # One private inert baseline only. A deployment failure of one role does
-    # not block another role's attempt or grant authority. No secret output.
+    # Capture independently; do not overwrite changed baselines or consent.
+    # Refresh the timestamp only after observing the exact same state twice.
     if role not in CORE_ROLES:return
     try:
         root=core_root()
-        if not os.path.lexists(root/(role+'.baseline.json')):core_record(role)
-    except Exception:print('Core baseline held:',role,flush=True)
+        with core_lock(root/(role+'.capture.lock')):
+            try:
+                core_record(role,refresh_same=True)
+            except Exception as error:
+                core_capture_status(root,role,'held',core_capture_reason(error))
+                print('Core baseline held:',role,core_capture_reason(error),flush=True)
+            else:core_capture_status(root,role,'verified','none')
+    except Exception:print('Core baseline held:',role,'receiver-or-status-unavailable',flush=True)
 
 def core_edverify(raw,sig,pub):
     # Fixed RFC8410 Ed25519 SPKI DER only. No package install or private key.
@@ -2179,9 +2306,11 @@ def dispatch(args):
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
         require(not (DEV/'worker').exists(),'Core release is server-only; keep worker predecessor')
-        return core_bootstrap(args[1])
+        return core_diagnostic_bootstrap(args[1])
     if args==['--bootstrap-core-receiver']:
-        core_bootstrap(manual=True);print('Inert core receiver installed. Original deadline unchanged.');return
+        require(False,'Diagnostic successor requires the existing opted-in automatic release')
+    if args==['--core-capture-status']:
+        print(core_encode(core_capture_report()).decode());return
     if len(args)==2 and args[0]=='--core-baseline' and args[1] in CORE_ROLES:
         r=core_record(args[1],replace=True);print('Private core baseline',args[1],r['state_sha256']);return
     if len(args)==2 and args[0]=='--core-stage' and args[1] in CORE_ROLES:
