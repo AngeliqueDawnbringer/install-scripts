@@ -749,3 +749,140 @@ class HistoryStatus(unittest.TestCase):
             git.side_effect=m.sp.CalledProcessError(1,'private')
             self.assertFalse(m.history_report(root))
             self.assertNotIn('private',out.getvalue())
+
+class SiteRolloutEvidence(unittest.TestCase):
+    def setUp(self):
+        import os
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.owner=os.getuid()
+        self.web=self.root/'dawn-web'; self.web.mkdir(mode=0o700)
+        self.dev=self.root/'dawn-dev'; self.dev.mkdir(mode=0o700)
+        for file,value in ((self.web/'website-revision','a'*40),(self.web/'staging-active','b'*40),
+                           (self.dev/'until',str(m.SPRINT_END)),(self.dev/'release-window',str(m.SPRINT_END)),
+                           (self.dev/'dev.py','reviewed fixture')):
+            file.write_text(value+'\n')
+            file.chmod(0o700 if file.name=='dev.py' else 0o600)
+        self.cid='c'*64
+        self.image='sha256:'+'d'*64
+        self.digest='e'*64
+        self.inspect_calls=0
+        self.query_calls=0
+        self.stat_calls=0
+
+    def fake(self,*args,change=None):
+        if args[:2]==('docker','ps'):
+            self.query_calls+=1
+            if change=='duplicate':return self.cid+'\n'+'f'*64
+            return ('f'*64 if change=='switch' and self.query_calls>1 else self.cid)
+        if args[:2]==('docker','inspect'):
+            self.inspect_calls+=1
+            start='2026-12-24T06:00:0'+('2' if change=='restart' and self.inspect_calls>1 else '1')+'Z'
+            return self.image+' true '+start+' dawn-web '+('publisher' if change=='wrong-service' else 'website')
+        if args[:2]==('docker','exec'):
+            assert args[2:5]==('--user','33:33',self.cid)
+            assert args[-1]==m.SITE_CACHE
+            if '/usr/bin/stat' in args:
+                self.stat_calls+=1
+                mode='a1ff' if change=='symlink' else '81a4'
+                size='800001' if change=='oversize' else '1000'
+                modified='2' if change=='changed' and self.stat_calls>1 else '1'
+                return f'{mode} {size} 123 {modified} 1'
+            if '/usr/bin/sha256sum' in args:
+                return ('private spill' if change=='bad-hash' else self.digest+'  '+m.SITE_CACHE)
+        if args[:2]==('systemctl','show'):
+            if args[2].endswith('.timer'):
+                return 'LoadState=loaded\nActiveState=active\nUnitFileState=enabled' if change!='bad-timer' else 'LoadState=loaded\nActiveState=private'
+            return 'LoadState=loaded\nActiveState=failed\nResult=exit-code'
+        raise AssertionError(args)
+
+    def test_digest_identity_and_races(self):
+        for case in (None,'duplicate','switch','restart','wrong-service','symlink','oversize','changed','bad-hash'):
+            with self.subTest(case=case):
+                self.inspect_calls=self.query_calls=self.stat_calls=0
+                with patch.object(m,'command',side_effect=lambda *a:self.fake(*a,change=case)):
+                    self.assertEqual(m.site_cache_digest(),self.digest if case is None else 'UNKNOWN')
+
+    def test_marker_bounds_and_no_follow(self):
+        path=self.web/'staging-active'
+        self.assertEqual(m.site_marker(path,'[a-f0-9]{40}',self.owner),'b'*40)
+        path.write_text('private\n')
+        self.assertEqual(m.site_marker(path,'[a-f0-9]{40}',self.owner),'UNKNOWN')
+        path.write_text('a'*129)
+        self.assertEqual(m.site_marker(path,'[a-f0-9]{40}',self.owner),'UNKNOWN')
+        path.unlink();path.symlink_to(self.dev/'dev.py')
+        self.assertEqual(m.site_marker(path,'[a-f0-9]{40}',self.owner),'UNKNOWN')
+        path.unlink()
+        self.assertEqual(m.site_marker(path,'[a-f0-9]{40}',self.owner),'ABSENT')
+
+    def test_journal_only_fixed_reasons(self):
+        reason=next(iter(m.SITE_JOURNAL_REASONS))
+        result=m.sp.CompletedProcess([],0,'RuntimeError: '+reason+'\n'+reason+'\n','private stderr')
+        with patch.object(m.sp,'run',return_value=result) as run:
+            self.assertEqual(m.site_journal()['infrastructure_hold'],2)
+            args=run.call_args.args[0]
+            self.assertIn('--unit=dawn-dev@site.service',args)
+            self.assertIn('--lines=40',args)
+            self.assertIn('--since=24 hours ago',args)
+            self.assertTrue(any(v.startswith('--grep=') for v in args))
+        for output in ('user private log',reason+'\nprivate spill','\n'.join([reason]*41),'x'*8193):
+            with patch.object(m.sp,'run',return_value=m.sp.CompletedProcess([],0,output,'')):
+                self.assertEqual(m.site_journal(),'UNKNOWN')
+        with patch.object(m.sp,'run',return_value=m.sp.CompletedProcess([],1,'','private stderr')):
+            self.assertEqual(m.site_journal(),'UNKNOWN')
+
+    def collect(self,change=None):
+        result=io.StringIO()
+        with contextlib.redirect_stdout(result),patch.object(m,'command',side_effect=lambda *a:self.fake(*a,change=change)),patch.object(m,'site_journal',return_value={'infrastructure_hold':2}):
+            ok=m.site_status(self.root,self.owner,m.SPRINT_END-100)
+        text=result.getvalue()
+        self.assertNotIn(self.cid,text)
+        self.assertNotIn(self.image,text)
+        self.assertNotIn('private',text)
+        self.assertNotIn('reviewed fixture',text)
+        return ok,json.loads(text.splitlines()[0])
+
+    def test_compact_receipt_and_timer(self):
+        ok,result=self.collect()
+        self.assertTrue(ok)
+        self.assertEqual(result['staging_active'],'b'*40)
+        self.assertEqual(result['staging_failed'],'ABSENT')
+        self.assertEqual(result['cache_sha256'],self.digest)
+        self.assertEqual(result['window'],'active')
+        self.assertEqual(result['updater_match'],'DIFFERENT')
+        self.assertEqual(result['timer']['UnitFileState'],'enabled')
+        self.assertEqual(result['service']['Result'],'exit-code')
+        self.assertEqual(result['journal_reason_counts_last_24h_max_40']['infrastructure_hold'],2)
+        (self.dev/'release-window').write_text(str(m.SPRINT_END+1))
+        ok,result=self.collect('bad-timer')
+        self.assertFalse(ok)
+        self.assertEqual(result['window'],'REVIEW exceeds original cutoff')
+
+    def test_changed_marker_during_read(self):
+        def changed():
+            (self.web/'staging-active').write_text('0'*40)
+            return self.digest
+        out=io.StringIO()
+        with patch.object(m,'site_cache_digest',side_effect=changed),patch.object(m,'site_unit',return_value={}),patch.object(m,'site_journal',return_value={}),contextlib.redirect_stdout(out):
+            self.assertFalse(m.site_status(self.root,self.owner,m.SPRINT_END-100))
+        result=json.loads(out.getvalue().splitlines()[0])
+        self.assertFalse(result['stable_markers'])
+        self.assertEqual(result['staging_active'],'UNKNOWN')
+        self.assertEqual(result['cache_sha256'],'UNKNOWN')
+
+    def test_explicit_cli_dispatch_never_runs_full_monitor(self):
+        import ast,os,sys,types
+        from unittest.mock import Mock
+        source=Path(m.__file__).read_text()
+        block=ast.parse(source).body[-1]
+        narrow=Mock(return_value=True)
+        full=Mock(side_effect=AssertionError('full report forbidden'))
+        env=types.SimpleNamespace(environ={},geteuid=lambda:0)
+        cli=types.SimpleNamespace(argv=['monitor.py','--site-status'],exit=sys.exit)
+        with self.assertRaises(SystemExit) as exc:
+            exec(compile(ast.Module(body=[block],type_ignores=[]),'monitor.py','exec'),
+                 {'__name__':'__main__','os':env,'sys':cli,'site_status':narrow,'report':full,'len':len})
+        self.assertEqual(exc.exception.code,0)
+        narrow.assert_called_once_with()
+        full.assert_not_called()

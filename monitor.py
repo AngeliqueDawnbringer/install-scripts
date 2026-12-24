@@ -1017,6 +1017,143 @@ def history_report(root=Path('/opt')):
     return all(v.startswith('MATCH') for v in facts.values())
 
 
+# Narrow local support receipt for a stalled website source rollout. No full monitor/network work.
+SITE_JOURNAL_REASONS={
+    'Infrastructure or database changes require a manual upgrade':'infrastructure_hold',
+    'Release held after failure':'release_held',
+    'Pending website patch recovery':'patch_recovery',
+    'Verify staging baseline':'baseline_unverified',
+    'Source layer budget reached; reviewed runtime refresh required':'source_layer_budget',
+    'Development window closed during website build':'window_closed',
+    'Website changed during build':'concurrent_change',
+}
+SITE_CACHE='/srv/web/views/observations.json'
+
+
+def site_marker(path,pattern,owner=0):
+    """Fixed root-owned marker; reject symlinks, non-regular and changing files."""
+    import stat
+    try:
+        if path.parent.resolve(strict=True)!=path.parent:return 'UNKNOWN'
+        parent=path.parent.stat()
+        if parent.st_uid!=owner or parent.st_mode&0o022:return 'UNKNOWN'
+        info=path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=owner or info.st_nlink!=1
+                or info.st_mode&0o022 or not 0<info.st_size<=128):return 'UNKNOWN'
+        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            if os.fstat(f.fileno())!=info:return 'UNKNOWN'
+            data=f.read(129)
+            end=os.fstat(f.fileno())
+        if (len(data)!=info.st_size or not os.path.samestat(end,info) or
+                (end.st_mtime_ns,end.st_ctime_ns,end.st_size)!=(info.st_mtime_ns,info.st_ctime_ns,info.st_size)
+                or not os.path.samestat(path.lstat(),info)):return 'UNKNOWN'
+        text=data.decode('ascii').removesuffix('\n')
+        return text if re.fullmatch(pattern,text) else 'UNKNOWN'
+    except FileNotFoundError:return 'ABSENT'
+    except (OSError,ValueError,RuntimeError):return 'UNKNOWN'
+
+
+def site_unit(suffix):
+    unit='dawn-dev@site.'+suffix
+    properties={'LoadState':('loaded','not-found','masked','error'),
+                'ActiveState':('active','inactive','activating','deactivating','failed','reloading')}
+    if suffix=='timer':
+        properties['UnitFileState']=('enabled','enabled-runtime','disabled','static','masked','masked-runtime','indirect')
+    else:
+        properties['Result']=('success','exit-code','signal','timeout','resources','protocol','watchdog','start-limit-hit','core-dump','oom-kill')
+    raw=command('systemctl','show',unit,'-p',','.join(properties))
+    fields={}
+    for line in raw.splitlines():
+        key,sep,value=line.partition('=')
+        if not sep or key in fields or key not in properties:return 'UNKNOWN'
+        fields[key]=value if value in properties[key] else 'UNKNOWN'
+    return {key:fields.get(key,'UNKNOWN') for key in properties}
+
+
+def site_cache_digest():
+    query=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-web',
+           '--filter','label=com.docker.compose.service=website')
+    cid=command(*query)
+    if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN'
+    inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}} '
+             '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}}',cid)
+    identity=command(*inspect)
+    if not re.fullmatch(r'sha256:[a-f0-9]{64} true [0-9TZ:.+\-]{20,40} dawn-web website',identity):return 'UNKNOWN'
+    prefix=('docker','exec','--user','33:33',cid)
+    stat_args=(*prefix,'/usr/bin/stat','-c','%f %s %i %Y %Z','--',SITE_CACHE)
+    before=command(*stat_args)
+    fields=before.split()
+    if (len(fields)!=5 or not re.fullmatch('[a-f0-9]{1,8}',fields[0]) or int(fields[0],16)&0xf000!=0x8000
+            or any(not re.fullmatch('[0-9]{1,20}',v) for v in fields[1:]) or not 0<int(fields[1])<=800000):
+        return 'UNKNOWN'
+    value=command(*prefix,'/usr/bin/sha256sum','--',SITE_CACHE)
+    if not re.fullmatch('[a-f0-9]{64}  '+re.escape(SITE_CACHE),value):return 'UNKNOWN'
+    if command(*stat_args)!=before or command(*query)!=cid or command(*inspect)!=identity:return 'UNKNOWN'
+    return value[:64]
+
+
+def site_journal():
+    """Only count exact known refusal lines from the last 24h, max 40 matches."""
+    # The regexp is static, not supplied by a user, log or deployment.
+    pattern='^(?:RuntimeError: )?(?:'+'|'.join(re.escape(msg) for msg in SITE_JOURNAL_REASONS)+')$'
+    try:
+        result=sp.run(('journalctl','--no-pager','--unit=dawn-dev@site.service','--since=24 hours ago',
+                       '--lines=40','--output=cat','--grep='+pattern),capture_output=True,text=True,timeout=10)
+        if result.returncode!=0 or len(result.stdout)>8192:return 'UNKNOWN'
+        counts=dict.fromkeys(SITE_JOURNAL_REASONS.values(),0)
+        lines=result.stdout.splitlines()
+        if len(lines)>40:return 'UNKNOWN'
+        for line in lines:
+            reason=SITE_JOURNAL_REASONS.get(line.removeprefix('RuntimeError: '))
+            if reason is None:return 'UNKNOWN'
+            counts[reason]+=1
+        return counts
+    except (OSError,sp.SubprocessError,UnicodeError):return 'UNKNOWN'
+
+
+def site_status(root=Path('/opt'),owner=0,now=None):
+    """Deliberately narrow read-only evidence. Do not run full monitor or poller."""
+    when=int(time.time() if now is None else now)
+    dev=root/'dawn-dev'
+    web=root/'dawn-web'
+    def snapshot():
+        return dict(updater_sha256=updater_digest(dev/'dev.py',0o700,owner) or 'UNKNOWN',
+                    baseline=site_marker(web/'website-revision','[a-f0-9]{40}',owner),
+                    staging_active=site_marker(web/'staging-active','[a-f0-9]{40}',owner),
+                    staging_failed=site_marker(web/'staging-failed','[a-f0-9]{40}',owner),
+                    deadline=site_marker(dev/'until','[0-9]{10}',owner),
+                    release_window=site_marker(dev/'release-window','[0-9]{10}',owner))
+    facts=snapshot()
+    cache=site_cache_digest()
+    timer=site_unit('timer')
+    service=site_unit('service')
+    journal=site_journal()
+    stable=facts==snapshot()
+    if not stable:
+        facts=dict.fromkeys(facts,'UNKNOWN')
+        cache='UNKNOWN'
+    end=facts['deadline']
+    release=facts['release_window']
+    if (end.isdecimal() and int(end)>SPRINT_END) or (release.isdecimal() and int(release)>SPRINT_END):
+        window='REVIEW exceeds original cutoff'
+    elif end.isdecimal() and end==release:
+        window='active' if when<int(end) else 'closed'
+    else:window='UNKNOWN or different window'
+    receipt=dict(checked_utc=dt.datetime.fromtimestamp(when,dt.timezone.utc).isoformat(timespec='seconds'),
+                 **facts,updater_match='MATCH' if facts['updater_sha256']==DEV_SHA else
+                 ('UNKNOWN' if facts['updater_sha256']=='UNKNOWN' else 'DIFFERENT'),
+                 original_cutoff_utc=dt.datetime.fromtimestamp(SPRINT_END,dt.timezone.utc).isoformat(timespec='seconds'),
+                 window=window,timer=timer,service=service,cache_sha256=cache,
+                 journal_reason_counts_last_24h_max_40=journal,stable_markers=stable)
+    print(json.dumps(receipt,sort_keys=True,separators=(',',':')))
+    print('Local evidence only; not a successful release or public deployment check.')
+    # An exit code merely reports whether the local evidence could be read.
+    return (stable and cache!='UNKNOWN' and facts['updater_sha256']!='UNKNOWN'
+            and all(facts[k] not in ('UNKNOWN','ABSENT') for k in ('baseline','staging_active','deadline','release_window'))
+            and facts['staging_failed']!='UNKNOWN' and journal!='UNKNOWN'
+            and all(isinstance(v,dict) and 'UNKNOWN' not in v.values() for v in (timer,service)))
+
+
 def options(args):
     watch=False
     expected={}
@@ -1028,7 +1165,7 @@ def options(args):
         role=flag.removeprefix('--expect-')
         if (role not in MARKERS or flag!='--expect-'+role or role in expected or not args or
                 not re.fullmatch(REVISION_FORMAT[role],args[0])):
-            raise SystemExit('Use --updaters server|worker or [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
+            raise SystemExit('Use --site-status or --updaters server|worker or [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
         expected[role]=args.pop(0)
     return watch,expected
 
@@ -1115,6 +1252,8 @@ if __name__=='__main__':
         sys.exit(broker_watch(len(sys.argv)==3))
     if sys.argv[1:]==['--history-status']:
         sys.exit(0 if history_report() else 2)
+    if sys.argv[1:]==['--site-status']:
+        sys.exit(0 if site_status() else 2)
     if len(sys.argv)==3 and sys.argv[1]=='--updaters' and sys.argv[2] in ('server','worker'):
         sys.exit(0 if updater_report(sys.argv[2]) else 2)
     watch,expected=options(sys.argv[1:])

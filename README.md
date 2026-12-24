@@ -417,6 +417,14 @@ Use `--comparison` to check the link from the Service Map, the two-report templa
 
 ### Website checks before a development switch
 
+For suspected stale public website data, use the narrow local receipt from a **verified review checkout** (check the checksum manifest first):
+
+```sh
+sudo python3 -I monitor.py --site-status
+```
+
+This produces one compact JSON record with the installed updater digest, bounded release markers, original deadline and observed timer/service states, the exact running website cache SHA-256 if the fixed Compose identity and file remain stable, and counts of seven known refusal messages (last 24 hours, up to 40 matches). No raw journal message, Docker environment, private configuration, cache content, container identity, customer or enrollment details are included. Unknown, ambiguous, changing or unreadable evidence is reported as `UNKNOWN`. Exit 0 means the narrow evidence could be read, **not** release success; exit 2 means incomplete local evidence. This does not fetch, scan, deploy, edit, restart, rearm or extend anything. It starts no new monitoring or updater process. Use only if the independent public verification still fails, then compare the receipt with the exact reviewed cache and release revision. A known hold needs a separately reviewed remedy; do not override the source allowlist or remove hold markers.
+
 After the one-time Debian refresh above, the website poll leaves the running image and revision alone for documentation or test changes. For runtime changes it checks the current and candidate PHP versions, Apache configuration, database driver and PHP syntax in disposable containers without network, credentials or mounted volumes. It refuses a PHP downgrade or series change. A failed candidate is held for inspection. Check the site service journal and the staging-failed marker before advancing a corrected revision.
 
 The poll verifies the original website container is still running, tags the previous image for recovery, then verifies the immutable image ID after switching and after any automatic rollback. Website and API polls recheck the existing deadline before switching. The website still has a single origin. A brief interruption remains possible during replacement. This change adds no timers and requires no worker changes.
