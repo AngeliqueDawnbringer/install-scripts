@@ -343,16 +343,142 @@ def source_allowed(git,target):
     return False
 
 
+# One exact owner-approved source release; no general protected authority.
+# Current runtime identity is not assumed: independently capture and bind the
+# original receiver's current actual website state before and after the build.
+SOURCE_REVIEW_AUTHORIZED=True
+SOURCE_REVIEW_REF='refs/heads/review/backlog-bridge-link-dec24'
+SOURCE_REVIEW_TARGET='286771eabd4a5451710e77bce2ed0d33c1c35e15'
+SOURCE_REVIEW_TREE='206ed65039d475ab786dcc567c5c039d613f2953'
+SOURCE_REVIEW_PROTECTED={
+    '.github/workflows/runner-acceptance.yml':'cdeaee97b734f9dcc937e6e065f6bdf9584c6c2b',
+    '.github/workflows/status-export.yml':'4df2f5ecd60b8f1ebf889c4370c12384571b9a46',
+    'ops/status-export.php':'88b6267fd8cda74268bc229f931a001b56b087ac',
+    'ops/status.compose.yaml':'9bcd5ca7cdfd7a7dd391fcbdf10dedbdb6e6b45a',
+}
+def source_review_inventory(git,target):
+    # Exact target/tree and independently verified blocked additions only.
+    # Every other changed path must pass the unmodified general allowlist.
+    require(REV==CACHE_REV and target==SOURCE_REVIEW_TARGET
+        and read(*git,'rev-parse',target+'^{tree}')==SOURCE_REVIEW_TREE,'Wrong protected source target/tree')
+    rows=run(*git,'diff','--no-renames','--name-status','-z',CACHE_REV,target,capture=True).split(chr(0))
+    require(rows[-1]=='' and len(rows)%2==1,'Invalid protected source diff')
+    seen=set();blocked=set()
+    for status,path in zip(rows[0:-1:2],rows[1:-1:2]):
+        require(path not in seen and path and '\n' not in path,'Invalid duplicate source diff');seen.add(path)
+        if allowed(path+chr(0)):continue
+        require(status=='A' and path in SOURCE_REVIEW_PROTECTED and not path.startswith(('app/','views/','public/')),
+                'Unreviewed protected source addition')
+        expected='100644 blob '+SOURCE_REVIEW_PROTECTED[path]+'\t'+path
+        require(read(*git,'ls-tree',target,'--',path)==expected and read(*git,'ls-tree',CACHE_REV,'--',path)=='',
+                'Protected source addition differs')
+        blocked.add(path)
+    require(blocked==set(SOURCE_REVIEW_PROTECTED),'Protected source set differs')
+    # No symlink, gitlink or special-mode archive entry. The existing fixed
+    # archive and source_dockerfile are unchanged and cannot include these ops.
+    raw=run(*git,'ls-tree','-r','-z',target,'--','app','views','public',capture=True).split(chr(0))
+    require(raw[-1]=='' and len(raw)==195,'Unexpected protected runtime archive inventory')
+    paths=set()
+    for row in raw[:-1]:
+        meta,path=row.split('\t',1)
+        require(re.fullmatch(r'100(?:644|755) blob [a-f0-9]{40}',meta) and path.startswith(('app/','views/','public/'))
+                and path not in paths and all(x not in ('','.','..') for x in path.split('/')) and '\\' not in path,'Unsafe exact runtime archive entry')
+        paths.add(path)
+    return True
+
+def source_review_precondition(prior,expected=None):
+    # This gate must run under both website and patch locks before fetching the
+    # fixed review ref, and again immediately before activation of a candidate.
+    require(SOURCE_REVIEW_AUTHORIZED is True and bool(re.fullmatch(r'[a-f0-9]{40}',prior))
+        and REV==CACHE_REV and 'website' in core_local_roles(),'Exact website source authorization absent')
+    root=core_root();core_source_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
+    require(core_fixed(DEV/'release-window',32,0o600).decode().strip()==str(core_deadline()),'Website source window changed')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Pending runtime recovery')
+    require(core_fixed(BASE/'staging-active',128).decode().strip()==prior,'Website source predecessor changed')
+    raw=core_fixed(root/'website.baseline.json',65536,0o600);stored=core_json(raw);actual=core_observe('website');again=core_observe('website')
+    digest=core_hash(core_encode(actual));binding=(prior,digest,core_hash(raw))
+    require(core_exact(stored,('schema','role','node_sha256','checked','state','state_sha256','deployment'))
+            and stored['schema']=='dawn-core-baseline-v1' and stored['role']=='website' and stored['deployment'] is False
+            and stored['node_sha256']==core_node() and stored['state_sha256']==digest
+            and stored['state']==actual==again
+            and actual['reviewed_stack']==CACHE_REV and actual['source_revision']==prior
+            and core_num(stored['checked']) and 0<=int(time.time())-stored['checked']
+            and ((expected is None and int(time.time())-stored['checked']<=180) or expected==binding),
+            'Exact current website baseline not verified')
+    return root,binding
+
+def source_review_postflight(root,binding,candidate_id):
+    # The source marker has just been atomically switched after both local
+    # health checks. Independently confirm actual website image and every
+    # other role member unchanged; retain pre-state separately and never turn
+    # a postflight proof into independent release consent.
+    raw=core_fixed(root/'website.baseline.json',65536,0o600);before=core_json(raw)['state']
+    require(core_hash(raw)==binding[2] and core_hash(core_encode(before))==binding[1],'Original website baseline changed')
+    a=core_observe('website');b=core_observe('website')
+    require(a==b and a['source_revision']==SOURCE_REVIEW_TARGET and a['reviewed_stack']==CACHE_REV
+        and a['role']==before['role']=='website' and a['repository']==before['repository']
+        and set(a['services'])==set(before['services']),'Website postflight role drift')
+    for service in before['services']:
+        previous=before['services'][service];current=a['services'][service]
+        if service=='website':
+            require(current['image']==candidate_id and {k:v for k,v in current.items() if k not in ('container_sha256','image','started')}==
+                    {k:v for k,v in previous.items() if k not in ('container_sha256','image','started')},'Website postflight runtime changed')
+        else:require(previous==current,'Website source changed another service')
+    require(core_deadline()>int(time.time()),'Original website window closed')
+    path=root/'website-source-review.post.json'
+    require(not os.path.lexists(path),'Existing exact website postflight receipt')
+    result=dict(target=SOURCE_REVIEW_TARGET,role='website',prior_binding_sha256=binding[1],state_sha256=core_hash(core_encode(a)),
+        checked=int(time.time()),state=a,source_deployed=True,release_authority=False)
+    core_write(path,core_encode(result)+b'\n')
+    return result
+
+def source_review_bridge_check():
+    # Postflight only on the fixed local GET-only staging loopback; never follow
+    # the external bridge or test a third party. Require both exact links.
+    base='http://127.0.0.1:18081';args=('curl','-qfsS','--noproxy','*','--max-time','15','-H','Host: '+HOST)
+    for path in ('/backlog','/status/backlog'):
+        body=read(*args,base+path)
+        require(body.count('href="/status/bridge">Angel Observatory')==1,'Website bridge link missing')
+    headers=read(*args,'-D','-','-o','/dev/null',base+'/status/bridge')
+    require(bool(re.search(r'^HTTP/\S+ 302(?: |$)',headers,re.M)) and
+        re.findall(r'^Location: ([^\r\n]+)',headers,re.M|re.I)==['https://angel-observatory.dawnbringer.chatgpt.site/'],
+        'Website bridge redirect mismatch')
+
 def deploy_promoted():
+    require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
+    if SOURCE_REVIEW_AUTHORIZED is True:
+        # No fall-through to a different source ref when this exact path holds.
+        with core_lock(Path('/run/dawn-patch.lock')):
+            return deploy_source_target(exact=True)
+    return deploy_source_target(exact=False)
+
+def deploy_source_target(exact=False):
     require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
     require(KEY.is_file() and (BASE/".managed").is_file() and (BASE/"ready").is_file()
             and (BASE/"website-revision").read_text().strip()==REV and SRC.is_dir(),"Verify staging baseline")
     checkout()
     git=["git","-C",SRC]
     remote="git@github.com:"+REPO+".git"
-    run(*git,"fetch","--quiet","--no-tags","--no-recurse-submodules",remote,"+"+CHANNEL+":refs/dawn/staging")
-    target=read(*git,"rev-parse","refs/dawn/staging^{commit}")
-    if REV==FPM_REV and (DEV/'release-window').is_file():
+    marker=BASE/'staging-active';failed=BASE/'staging-failed'
+    prior=marker.read_text().strip() if marker.exists() else REV
+    approved_root=None;attempt=None;done=None;binding=None
+    if exact:
+        approved_root=core_root();attempt=approved_root/'website-source-review.attempt';done=approved_root/'website-source-review.done'
+        require(not os.path.lexists(attempt),'Interrupted exact website source activation held')
+        if os.path.lexists(done):
+            previous=core_json(core_fixed(done,4096,0o600))
+            require(previous['target']==SOURCE_REVIEW_TARGET and core_hex(previous['baseline_sha256'])
+                    and prior==SOURCE_REVIEW_TARGET,'Exact source completion drift')
+            return
+        approved_root,binding=source_review_precondition(prior)
+        require(source_allowed(git,prior),'Existing website source predecessor was not approved')
+        run(*git,'fetch','--quiet','--no-tags','--no-recurse-submodules',remote,'+'+SOURCE_REVIEW_REF+':refs/dawn/website-source-review')
+        target=read(*git,'rev-parse','refs/dawn/website-source-review^{commit}')
+        require(target==SOURCE_REVIEW_TARGET,'Exact website review ref changed')
+    else:
+        run(*git,"fetch","--quiet","--no-tags","--no-recurse-submodules",remote,"+"+CHANNEL+":refs/dawn/staging")
+        target=read(*git,"rev-parse","refs/dawn/staging^{commit}")
+    if not exact and REV==FPM_REV and (DEV/'release-window').is_file():
         try:
             cache_upgrade(git,remote)
         except Exception as error:
@@ -367,7 +493,7 @@ def deploy_promoted():
         return
     require(not failed.exists() or failed.read_text().strip()!=target,"Release held after failure")
     run(*git,"merge-base","--is-ancestor",prior,target)
-    require(source_allowed(git,target),
+    require(source_review_inventory(git,target) if exact else source_allowed(git,target),
             "Infrastructure or database changes require a manual upgrade")
     if not run(*git,"diff","--name-only","-z",prior,target,"--","app","views","public",capture=True):
         print("No website runtime changes. Keeping",prior,"for",target)
@@ -402,6 +528,11 @@ def deploy_promoted():
     require(read(*dc,"ps","-q","website")==cid and
             read("docker","inspect","-f","{{.Image}}",cid)==old and
             read('docker','image','inspect','-f','{{.Id}}',tag)==old,"Website changed during build")
+    if exact:
+        require(source_review_precondition(prior,expected=binding)==(approved_root,binding),'Exact website baseline drift during build')
+        require(source_review_inventory(git,target),'Exact source inventory changed before switch')
+        core_write(attempt,core_encode(dict(target=target,prior=prior,baseline_sha256=binding[1],baseline_receipt_sha256=binding[2],
+             old_image=old,candidate_image=candidate_id,deadline=core_deadline()))+b'\n')
     run("docker","tag",old,"dawn-web-website:previous")
     def activate(image):
         run("docker","tag",image,tag)
@@ -414,13 +545,18 @@ def deploy_promoted():
         check()
     try:
         activate(candidate_id)
+        if exact:source_review_bridge_check()
         tmpfile=BASE/".staging-next"
         tmpfile.write_text(target+"\n")
         tmpfile.replace(marker)
+        if exact:
+            source_review_postflight(approved_root,binding,candidate_id)
+            attempt.rename(done)
     except BaseException:
         print("Restoring prior website",prior,flush=True)
         failed.write_text(target+"\n")
         activate(old)
+        if exact:core_write(marker,(prior+"\n").encode())
         raise
     failed.unlink(missing_ok=True)
     print("Staging checks passed",target)
@@ -1755,6 +1891,7 @@ def switch_fpm():
 # deployment adapter, executable download, broker-issued release or timer.
 CORE_PREVIOUS='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
 CORE_DIAGNOSTIC_PREVIOUS='66c024619c427d050975590d34b554a7295084acfe4d9313a7655b8284343df6'
+CORE_SOURCE_PREVIOUS='4be4370ba5ef0a32dd89cc9d65568d1f2e3635b02122a5318a89416c0f4cc45e'
 CORE_SCHEMA='dawn-core-release-v1'
 CORE_ROLES=('website','api','broker')
 CORE_DEPLOY_ALLOWED=False
@@ -1836,7 +1973,7 @@ def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=1
     """
     fetch=fetch or release_fetch
     predecessor=CORE_PREVIOUS if predecessor is None else predecessor
-    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS),'Unreviewed predecessor')
+    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS),'Unreviewed predecessor')
     response=json.loads(fetch('https://api.github.com/repos/'+INSTALLER+
         '/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
     runs=response['workflow_runs'];require(type(runs) is list and len(runs)==1,'No exact trusted installer run')
@@ -2098,9 +2235,58 @@ def core_diagnostic_bootstrap(expected,fetch=None):
         require(core_diagnostic_receipt(root,candidate,deadline)==p,'Diagnostic receiver readback failed')
         return p
 
+def core_source_origin(root,deadline):
+    previous=core_fixed(root/'source-review.previous',262144,0o600)
+    require(core_hash(previous)==CORE_SOURCE_PREVIOUS,'Exact source-review predecessor differs')
+    diag=core_diagnostic_receipt(root,previous,deadline)
+    return diag,core_hash(core_fixed(root/'diagnostics.json',4096,0o600))
+def core_source_receipt(root,installed,deadline):
+    diag,origin=core_source_origin(root,deadline)
+    r=core_json(core_fixed(root/'source-review.json',4096,0o600))
+    require(core_exact(r,('revision','run_number','predecessor_sha256','receiver_sha256','deadline','origin_sha256'))
+        and core_hex(r['revision']) and core_num(r['run_number']) and r['run_number']>diag['run_number']
+        and r['predecessor_sha256']==CORE_SOURCE_PREVIOUS and r['receiver_sha256']==core_hash(installed)
+        and r['deadline']==deadline and r['origin_sha256']==origin,'Source review receiver chain differs')
+    return r
+def core_source_bootstrap(expected,fetch=None):
+    # One exact third transition, no general chain or new trust. Prior original
+    # and diagnostics receipts/bytes remain immutable, independently verified.
+    require(os.geteuid()==0,'Core bootstrap requires root')
+    roles=core_local_roles();deadline=core_deadline()
+    require('website' in roles and expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+            'Existing website automatic window approval required')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
+    live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(core_lock(DEV/'agent.lock'))
+        for name in ('dawn-patch','dawn-new',*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        installed=core_fixed(live,262144,0o700);root=core_dir(DEV/'core-receiver')
+        if installed==candidate:return core_source_receipt(root,installed,deadline)
+        require(core_hash(installed)==CORE_SOURCE_PREVIOUS,'Exact source-review predecessor not verified')
+        diag=core_diagnostic_receipt(root,installed,deadline);origin=core_hash(core_fixed(root/'diagnostics.json',4096,0o600))
+        marker=DEV/'release-number';number=int(core_fixed(marker,32,0o600)) if marker.exists() else diag['run_number']
+        r=core_bootstrap_feed(candidate,installed,deadline,fetch,max(number,diag['run_number']),CORE_SOURCE_PREVIOUS)
+        r['origin_sha256']=origin;pre=root/'source-review.previous';done=root/'source-review.json'
+        if os.path.lexists(pre):require(core_fixed(pre,262144,0o600)==installed,'Preserved source predecessor changed')
+        else:core_write(pre,installed)
+        if os.path.lexists(done):require(core_json(core_fixed(done,4096,0o600))==r,'Unknown interrupted source transition')
+        else:core_write(done,core_encode(r)+b'\n')
+        require(core_deadline()==deadline and core_local_roles()==roles and core_fixed(live,262144,0o700)==installed
+                and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
+                and core_source_origin(root,deadline)==(diag,origin) and core_fixed(pre,262144,0o600)==installed
+                and core_json(core_fixed(done,4096,0o600))==r
+                and not any(os.path.lexists(PATCH_PATH.parent/(k+'.pending')) for k in ('web','api')),'Original core host/window changed')
+        core_write(live,candidate,0o700)
+        require(core_fixed(live,262144,0o700)==candidate and core_deadline()==deadline and core_source_receipt(root,candidate,deadline)==r,
+                'Source review receiver swap verification failed')
+        return r
+
 def core_root():
-    root=core_dir(DEV/'core-receiver');installed=core_fixed(DEV/'dev.py',262144,0o700)
-    core_diagnostic_receipt(root,installed,core_deadline())
+    root=core_dir(DEV/'core-receiver');installed=core_fixed(DEV/'dev.py',262144,0o700);deadline=core_deadline()
+    if core_hash(installed)==CORE_SOURCE_PREVIOUS:core_diagnostic_receipt(root,installed,deadline)
+    else:core_source_receipt(root,installed,deadline)
     return root
 def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
     import contextlib
@@ -2306,7 +2492,7 @@ def dispatch(args):
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
         require(not (DEV/'worker').exists(),'Core release is server-only; keep worker predecessor')
-        return core_diagnostic_bootstrap(args[1])
+        return core_source_bootstrap(args[1])
     if args==['--bootstrap-core-receiver']:
         require(False,'Diagnostic successor requires the existing opted-in automatic release')
     if args==['--core-capture-status']:
