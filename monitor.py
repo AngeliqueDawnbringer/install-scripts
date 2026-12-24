@@ -602,6 +602,155 @@ def container_build(filters,paths):
     return dict(image=image,started=started,source_id=hashlib.sha256(bytes.fromhex(''.join(hashes))).hexdigest()[:20],
                 files=dict(zip(paths,hashes)))
 
+# The December recovery is a specific receipt recognizer, not retry authority.
+# Keep this implementation identical in site.py and monitor.py: the installed
+# development agent is standalone and cannot import the diagnostic module.
+DRONE_RECOVERY_ORIGINAL_INC_SHA='77dfff636032e87ecf2d42eb0b8e26f3c5f54bb9814ad151f05dbb59a9e16d2a'
+
+def drone_recovery_status(dev, state, conf, read_cmd, now=None):
+    """Match the exact reviewed recovery and current standby runtime, read-only."""
+    import hashlib
+    import stat
+    old_helper='c19b63bb2fcac6e712f788d6ef256f159261a2af0938e8baf866857cd721ad96'
+    new_helper='fa6c07f8d0920cd934b1a3dc902bd30f9c14be832466570a4ced29649e88a6a8'
+    rev='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431'
+    review='8355fa44918ec9406370febecb491e46e18dcae23ef523cdfee1cc0dd507f774'
+    cutoff='1798250217'
+    name='drone-standby-v1'
+    def fixed(path,limit=4096,private=False,owners=(0,)):
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            before=os.fstat(f.fileno())
+            if not (stat.S_ISREG(before.st_mode) and before.st_uid in owners
+                    and not before.st_mode&0o022 and (not private or stat.S_IMODE(before.st_mode)==0o600)
+                    and 0<before.st_size<=limit):
+                raise ValueError('unsafe evidence')
+            data=f.read(limit+1)
+            after=os.fstat(f.fileno())
+            attrs=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_uid,s.st_mode)
+            if attrs(before)!=attrs(after) or attrs(after)!=attrs(os.stat(path,follow_symlinks=False)) or len(data)!=after.st_size:
+                raise ValueError('changed evidence')
+            return data
+    def snapshot():
+        return tuple(fixed(dev/(name+suffix),private=True) for suffix in
+                     ('.attempt','.recovery.attempt','.recovery.done'))
+    def absent(path):
+        return not os.path.lexists(path)
+    try:
+        # Receipt alone cannot suppress a hold or grant any workload.
+        if not (dev/(name+'.recovery.done')).exists():
+            return 'recovery_held' if os.path.lexists(dev/(name+'.recovery.attempt')) else 'unconfirmed'
+        for directory in (dev,state/'drone-standby'):
+            info=os.stat(directory,follow_symlinks=False)
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022):
+                return 'recovery_unconfirmed'
+        before=snapshot()
+        original,start,done=map(json.loads,before)
+        oldhash=hashlib.sha256(before[0]).hexdigest()
+        archive=dev/(name+'.failed-'+oldhash+'.json')
+        if fixed(archive,private=True)!=before[0]:return 'recovery_unconfirmed'
+        when=int(time.time() if now is None else now)
+        if not (set(original)=={'release','revision','sha256','until','started'} and
+                original['release']==name and original['revision']==rev and
+                original['sha256']==old_helper and original['until']==cutoff and
+                type(original['started']) is int):
+            return 'recovery_unconfirmed'
+        expected=dict(release=name+'-recovery',revision=rev,review=review,sha256=new_helper,
+                      old_attempt_sha256=oldhash,until=cutoff,started=start.get('started'))
+        if start!=expected or type(start['started']) is not int:return 'recovery_unconfirmed'
+        verified=done.get('verified')
+        if not (done==dict(start,verified=verified) and type(verified) is int and
+                0<original['started']<=start['started']<=verified<=when and verified<int(cutoff)):
+            return 'recovery_unconfirmed'
+        # Match the original host and deadline, never extend the window.
+        if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
+                fixed(dev/'release-window').decode().strip()!=cutoff):
+            return 'recovery_unconfirmed'
+        approval=json.loads(fixed(dev/'migration-approval.json',65536,private=True))
+        expected_catalog={
+            name:[rev,'migrations/drone-standby-v1.sh',old_helper],
+            'history-v1':['876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a',
+                          'migrations/history.sh','685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53']}
+        if approval!=dict(until=cutoff,catalog=expected_catalog):
+            return 'recovery_unconfirmed'
+        if not absent(dev.parent/'dawn-patch/api.pending'):return 'recovery_unconfirmed'
+        if not absent(dev/(name+'.done')):return 'recovery_unconfirmed'
+        if any(not absent(p) for p in (dev/'history-v1.attempt',dev/'policy-v1.attempt',
+                                      dev/'api-failed',dev/'mx.request',dev/'worker')):
+            return 'recovery_unconfirmed'
+        base=state/'drone-standby'
+        fp=fixed(base/'active').decode().strip()
+        if not re.fullmatch('[a-f0-9]{64}',fp) or fixed(state/'decisions'/fp,owners=(0,32003)).decode().strip()!='approve':
+            return 'recovery_unconfirmed'
+        original_config=fixed(base/'original.inc',65536)
+        if hashlib.sha256(original_config).hexdigest()!=DRONE_RECOVERY_ORIGINAL_INC_SHA:
+            return 'recovery_unconfirmed'
+        # Reconstruct the one reviewed route transformation from the original include,
+        # without storing a device identifier or private configuration in this source.
+        src=original_config.decode()
+        first=src.index('location = /exchange {')
+        last=src.index('\n}',first)+2
+        block=src[first:last]
+        match='    if ($ssl_client_verify != SUCCESS) { return 403; }'
+        dest='http://unix:/var/lib/dawn-api/sockets/broker/http.sock:/exchange'
+        if block.count(match)!=1 or block.count(dest)!=1:return 'recovery_unconfirmed'
+        extra=block.replace('location = /exchange','location @dawn_drone').replace(dest,'http://unix:/var/lib/dawn-api/sockets/drone-standby/http.sock')
+        extra=extra.replace('    proxy_cache off;', '    proxy_cache off;\n    proxy_buffering off;\n    proxy_max_temp_file_size 0;')
+        route=match+'\n    error_page 418 = @dawn_drone;\n    if ($ssl_client_s_dn = "CN=dawn-'+fp[:16]+'") { return 418; }'
+        reviewed_config=(src[:first]+block.replace(match,route)+src[last:]+'\n'+extra+'\n').encode()
+        config=fixed(base/'activated.inc',65536)
+        if config!=reviewed_config or config!=fixed(conf/'workers.inc',65536):return 'recovery_unconfirmed'
+        image=fixed(base/'image').decode().strip()
+        if not re.fullmatch('sha256:[a-f0-9]{64}',image):return 'recovery_unconfirmed'
+        core_cmd=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
+                  '--filter','label=com.docker.compose.service=broker')
+        ext_cmd=('docker','ps','--no-trunc','-q','--filter','name=^/dawn-drone-standby$')
+        core,extra=read_cmd(*core_cmd),read_cmd(*ext_cmd)
+        if not (all(re.fullmatch('[a-f0-9]{64}',v) for v in (core,extra)) and core!=extra):
+            return 'recovery_unconfirmed'
+        core_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.Health.Status}} {{.State.StartedAt}}',core)
+        ext_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',extra)
+        core_before,ext_before=read_cmd(*core_inspect),read_cmd(*ext_inspect)
+        if not (re.fullmatch(re.escape(image)+' true healthy [0-9T:Z.+-]+',core_before) and
+                re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ext_before)):
+            return 'recovery_unconfirmed'
+        identity_cmd=('docker','inspect','--format','{{range .Config.Env}}{{if eq (index (split . "=") 0) "DRONE_FP"}}{{println .}}{{end}}{{end}}',extra)
+        if read_cmd(*identity_cmd)!='DRONE_FP='+fp:return 'recovery_unconfirmed'
+        expected_core=dict(zip(('/app/basic.py','/app/broker.py','/app/observe.py','/app/pgstore.py'),
+            ('38ee4303065ea43f385773c3b694892ef6a5e2f8a6c85733586d65ab57fa5d87',
+             'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
+             'd3b966ed8d4e323657cd320521d64711c6268b0858b3f40880327f9184bb48dc',
+             '38c3f495dfb158fb0da85da0f7ff3d2899f311b141796b2f72ad8297c3d4221e')))
+        expected_ext={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aaca33e1e6af5d153c9a458c1b4ee',
+                      '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
+                      '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
+        for cid,expected_hashes in ((core,expected_core),(extra,expected_ext)):
+            rows=read_cmd('docker','exec',cid,'sha256sum',*expected_hashes).splitlines()
+            if rows!=[h+'  '+p for p,h in expected_hashes.items()]:return 'recovery_unconfirmed'
+        socket=state/'sockets/drone-standby/http.sock'
+        if not socket.is_socket():return 'recovery_unconfirmed'
+        # This fixed invalid request exercises only the deny path; no credentials.
+        if read_cmd('curl','-qsS','--max-time','5','--unix-socket',str(socket),'-d','{}',
+                    '-o','/dev/null','-w','%{http_code}','http://localhost/exchange')!='403':
+            return 'recovery_unconfirmed'
+        if (snapshot()!=before or fixed(archive,private=True)!=before[0] or
+            fixed(dev/'api-active').decode().strip()!=rev or fixed(dev/'until').decode().strip()!=cutoff or
+            fixed(conf/'workers.inc',65536)!=config or
+            json.loads(fixed(dev/'migration-approval.json',65536,private=True))!=approval or
+            fixed(dev/'release-window').decode().strip()!=cutoff or
+            not absent(dev.parent/'dawn-patch/api.pending') or not absent(dev/(name+'.done')) or
+            fixed(base/'active').decode().strip()!=fp or fixed(base/'original.inc',65536)!=original_config or fixed(base/'activated.inc',65536)!=config or
+            read_cmd(*identity_cmd)!='DRONE_FP='+fp or
+            fixed(state/'decisions'/fp,owners=(0,32003)).decode().strip()!='approve' or
+            (read_cmd(*core_cmd),read_cmd(*ext_cmd))!=(core,extra) or
+            (read_cmd(*core_inspect),read_cmd(*ext_inspect))!=(core_before,ext_before)):
+            return 'recovery_unconfirmed'
+        return 'recovery_verified'
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
+        return 'recovery_unconfirmed'
+
+
+
 def broker_status(dev=Path('/opt/dawn-dev')):
     rev=read(dev/'api-active')
     valid=bool(re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?',rev))
@@ -610,9 +759,13 @@ def broker_status(dev=Path('/opt/dawn-dev')):
     extra=container_build(['name=^/dawn-drone-standby$'],
                           ['/dawn-extension/'+p for p in ('standby.py','dawn_orders.py','release.json')])
     receipt='unconfirmed'
-    if (dev/'drone-standby-v1.attempt').exists():receipt='running_or_held'
+    if os.path.lexists(dev/'drone-standby-v1.recovery.done') or os.path.lexists(dev/'drone-standby-v1.recovery.attempt'):
+        receipt=drone_recovery_status(dev,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),command)
+    elif (dev/'drone-standby-v1.attempt').exists():receipt='running_or_held'
     elif (dev/'drone-standby-v1.done').is_file():receipt='recorded'
-    if read(dev/'api-active')!=rev:valid=False
+    if read(dev/'api-active')!=rev:
+        valid=False
+        if receipt=='recovery_verified':receipt='recovery_unconfirmed'
     return dict(observed_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
                 recorded_revision=rev if valid else None,broker=core,standby=extra,standby_receipt=receipt)
 
