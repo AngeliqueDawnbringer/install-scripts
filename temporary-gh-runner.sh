@@ -27,7 +27,7 @@ gateway=$(docker ps -q --filter label=com.docker.compose.project=dawn-ci --filte
 image=$(docker image inspect -f '{{.Id}}' dawn-ci-runner:2.339.1) || fail 'Pinned runner image is not prepared; no new build attempted'
 [[ $image =~ ^sha256:[a-f0-9]{64}$ && $(docker image inspect -f '{{.Config.User}}' "$image") == 31001:31001 ]] || fail 'Unexpected image or user'
 # Verify the existing immutable image's actual runner version before credentials.
-docker run --rm --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$image" -c './bin/Runner.Listener --version' | grep -Fxq '2.339.1' || fail 'Wrong runner executable version'
+docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=16m --tmpfs /runner/_diag:rw,noexec,nosuid,nodev,size=16m,uid=31001,gid=31001,mode=0700 --cap-drop ALL --security-opt no-new-privileges --entrypoint /bin/bash "$image" -c './bin/Runner.Listener --version' | grep -Fx '2.339.1' || fail 'Wrong runner executable version'
 printf '\nTemporary private repository runner: AngeliqueDawnbringer/dawnbringer.net\n'
 printf 'Use the one-time registration token from Settings > Actions > Runners > New self-hosted runner.\n'
 printf 'Only trusted lightweight jobs; no Docker socket or host secrets. Stops after six hours.\n'
