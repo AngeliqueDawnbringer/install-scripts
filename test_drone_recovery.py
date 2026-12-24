@@ -55,7 +55,7 @@ class Recovery(unittest.TestCase):
         self.approval=dict(until=CUTOFF,catalog={N:[ROOT,'migrations/drone-standby-v1.sh',OLD], 'history-v1':['876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a','migrations/history.sh','685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53']})
         self.write(self.dev/'migration-approval.json',json.dumps(self.approval).encode())
         self.override={}
-        self.functions=[runpy.run_path(str(HERE/'monitor.py'))['drone_recovery_status']]
+        self.functions=[runpy.run_path(str(HERE/p))['drone_recovery_status'] for p in ('site.py','monitor.py')]
         for f in self.functions:f.__globals__['DRONE_RECOVERY_ORIGINAL_INC_SHA']=hashlib.sha256(ORIGINAL).hexdigest()
     def write(self,path,data):
         path.write_bytes(data);path.chmod(0o600)
