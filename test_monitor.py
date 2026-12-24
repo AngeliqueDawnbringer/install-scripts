@@ -886,3 +886,147 @@ class SiteRolloutEvidence(unittest.TestCase):
         self.assertEqual(exc.exception.code,0)
         narrow.assert_called_once_with()
         full.assert_not_called()
+
+
+class DroneCIStatus(unittest.TestCase):
+    def setUp(self):
+        self.ids=dict(zip(m.DRONE_RUNNERS,'abc'))
+        self.ids={name:char*64 for name,char in self.ids.items()}
+        self.ids['gateway']='d'*64
+        self.network='e'*64
+        self.calls=[]
+        self.listings={}
+        self.states={}
+        self.arrays={}
+        self.unit='LoadState=loaded\nActiveState=active\nResult=success'
+        self.net_state='true'
+
+    def fake(self,*args,**kwargs):
+        self.calls.append(args)
+        if args[:4]==('docker','container','ls','--all'):
+            self.assertEqual(args[4:6],('--no-trunc','--quiet'))
+            if len(args)==8:
+                name=args[-1].removeprefix('name=^/').removesuffix('$')
+                self.assertIn(name,m.DRONE_RUNNERS)
+                self.assertEqual(args[-2:],('--filter','name=^/'+name+'$'))
+            else:
+                self.assertEqual(args[6:],('--filter','label=com.docker.compose.project=dawn-ci',
+                                          '--filter','label=com.docker.compose.service=gateway'))
+                name='gateway'
+            values=self.arrays.get(name)
+            if values is not None:return values.pop(0)
+            return self.listings.get(name,self.ids[name])
+        if args[:5]==('docker','inspect','--type','container','--format'):
+            cid=args[-1]
+            name=next(name for name,value in self.ids.items() if value==cid)
+            self.assertNotIn('.Config.Env',args[-2])
+            self.assertNotIn('.Args',args[-2])
+            self.assertNotIn('.Mounts',args[-2])
+            self.assertIn('.State.OOMKilled',args[-2])
+            self.assertIn('.NetworkSettings.Networks "dawn-ci_sandbox"',args[-2])
+            labels=('dawn-ci gateway' if name=='gateway' else 'github-persistent '+m.DRONE_RUNNERS[name])
+            state=self.states.get(name,['running','true','false','0','0','unless-stopped'])
+            return ' '.join([cid,'/'+name,*state,'2026-12-24T05:30:00Z','true',labels])
+        if args[:3]==('docker','network','ls'):
+            self.assertEqual(args[3:],('--no-trunc','--quiet','--filter','name=^dawn-ci_sandbox$'))
+            return self.network
+        if args[:3]==('docker','network','inspect'):
+            self.assertEqual(args[-1],self.network)
+            self.assertIn('.Internal',args[-2])
+            return self.network+' dawn-ci_sandbox '+self.net_state+' bridge'
+        if args[:2]==('systemctl','show'):
+            self.assertIn(args[2],m.DRONE_UNITS)
+            self.assertEqual(args[3:],('-p','LoadState,ActiveState,Result'))
+            return self.unit
+        raise AssertionError(args)
+
+    def collect(self):
+        output=io.StringIO()
+        with patch.object(m,'ci_read',side_effect=self.fake),contextlib.redirect_stdout(output):
+            ok=m.drone_ci_status()
+        text=output.getvalue()
+        for value in self.ids.values():self.assertNotIn(value,text)
+        self.assertNotIn(self.network,text)
+        self.assertNotIn('private token',text)
+        self.assertNotIn('2026-12-24T05:30:00Z',text)
+        return ok,json.loads(text.splitlines()[0])
+
+    def test_running_and_stopped_are_distinct(self):
+        self.states['dawn-ci-job-api']=['exited','false','true','137','2','no']
+        ok,d=self.collect()
+        self.assertTrue(ok)
+        self.assertEqual(d['observed_runner_count'],3)
+        self.assertEqual(d['unknown_runner_count'],0)
+        self.assertTrue(d['runners']['dawn-ci-job']['running'])
+        self.assertEqual(d['runners']['dawn-ci-job-api'],
+                         dict(state='exited',running=False,oom_killed=True,exit_code=137,
+                              restart_count=2,restart_policy='no',sandbox_attached=True))
+        self.assertTrue(d['sandbox']['internal'])
+        self.assertEqual(d['units']['dawn-fleet.service']['ActiveState'],'active')
+
+    def test_absence_vs_query_failure_and_ambiguous_identity(self):
+        self.listings.update({'dawn-ci-job':'','dawn-ci-job-api':None,
+                              'dawn-ci-job-sbom':self.ids['dawn-ci-job-sbom']+'\n'+self.ids['dawn-ci-job']})
+        ok,d=self.collect()
+        self.assertFalse(ok)
+        self.assertEqual(d['observed_runner_count'],0)
+        self.assertEqual(d['absent_runner_count'],1)
+        self.assertEqual(d['unknown_runner_count'],2)
+
+    def test_gateway_missing_and_noninternal_network(self):
+        self.listings['gateway']=''
+        self.net_state='false'
+        ok,d=self.collect()
+        self.assertTrue(ok)
+        self.assertEqual(d['gateway'],'ABSENT')
+        self.assertFalse(d['sandbox']['internal'])
+        self.assertEqual(d['observed_runner_count'],3)
+
+    def test_replacement_and_redaction(self):
+        self.arrays['dawn-ci-job']=[self.ids['dawn-ci-job'],'']
+        self.states['dawn-ci-job-api']=['private token','true','false','0','0','unless-stopped']
+        self.unit='LoadState=loaded\nActiveState=private token\nResult=success'
+        self.net_state='private token'
+        ok,d=self.collect()
+        self.assertFalse(ok)
+        self.assertEqual(d['runners']['dawn-ci-job'],'UNKNOWN')
+        self.assertEqual(d['runners']['dawn-ci-job-api'],'UNKNOWN')
+        self.assertEqual(d['sandbox'],'UNKNOWN')
+        self.assertEqual(d['units']['docker.service']['ActiveState'],'UNKNOWN')
+
+    def test_labels_and_scope_fail_closed(self):
+        raw=self.fake('docker','inspect','--type','container','--format',
+                      '{{.State.OOMKilled}} {{.NetworkSettings.Networks "dawn-ci_sandbox"}}',
+                      self.ids['dawn-ci-job'])
+        for bad in (raw.replace('github-persistent','other'),raw.replace('dawnbringer.net','dawnbringer-api'),
+                    raw.replace('/dawn-ci-job','/wrong'),raw.replace('unless-stopped','private token')):
+            with patch.object(m,'ci_read',side_effect=[self.ids['dawn-ci-job'],bad]):
+                self.assertEqual(m.ci_container('dawn-ci-job'),('UNKNOWN',None))
+        with patch.object(m,'ci_read',side_effect=AssertionError):
+            self.assertEqual(m.ci_container('arbitrary'),('UNKNOWN',None))
+            self.assertEqual(m.ci_unit('arbitrary'),'UNKNOWN')
+
+    def test_local_queries_and_cli_dispatch(self):
+        for result,expected in [(m.sp.CompletedProcess([],0,'','private token'),''),
+                                (m.sp.CompletedProcess([],1,'','private token'),None),
+                                (m.sp.CompletedProcess([],0,'x'*2049,''),None)]:
+            with patch.object(m.sp,'run',return_value=result) as run:
+                self.assertEqual(m.ci_read('docker','container','ls'),expected)
+                self.assertEqual(run.call_args.args[0],('docker','container','ls'))
+                self.assertEqual(run.call_args.kwargs['timeout'],5)
+        with patch.object(m.sp,'run',side_effect=m.sp.TimeoutExpired('docker',5)):
+            self.assertIsNone(m.ci_read('docker','container','ls'))
+        import ast,sys,types
+        from unittest.mock import Mock
+        block=ast.parse(Path(m.__file__).read_text()).body[-1]
+        for value,code in [(True,0),(False,2)]:
+            narrow=Mock(return_value=value)
+            full=Mock(side_effect=AssertionError)
+            env=types.SimpleNamespace(environ={},geteuid=lambda:0)
+            cli=types.SimpleNamespace(argv=['monitor.py','--drone-ci-status'],exit=sys.exit)
+            with self.assertRaises(SystemExit) as exc:
+                exec(compile(ast.Module(body=[block],type_ignores=[]),'monitor.py','exec'),
+                     {'__name__':'__main__','os':env,'sys':cli,'drone_ci_status':narrow,'report':full,'len':len})
+            self.assertEqual(exc.exception.code,code)
+            narrow.assert_called_once_with()
+            full.assert_not_called()

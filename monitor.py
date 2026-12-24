@@ -1154,6 +1154,108 @@ def site_status(root=Path('/opt'),owner=0,now=None):
             and all(isinstance(v,dict) and 'UNKNOWN' not in v.values() for v in (timer,service)))
 
 
+# Interim private CI diagnostics. Fixed local selections only; never inspect credentials.
+DRONE_RUNNERS={'dawn-ci-job':'dawnbringer.net','dawn-ci-job-api':'dawnbringer-api',
+               'dawn-ci-job-sbom':'dawnbringer-sbom'}
+DRONE_NETWORK='dawn-ci_sandbox'
+DRONE_UNITS=('docker.service','dawn-fleet.service','dawn-orders.service','dawn-vault.service')
+CI_STATES=('created','running','paused','restarting','removing','exited','dead')
+CI_POLICIES=('no','always','on-failure','unless-stopped')
+
+
+def ci_read(*args):
+    """Distinguish a successful empty listing from a failed local query."""
+    try:
+        p=sp.run(args,capture_output=True,text=True,timeout=5)
+        return p.stdout.strip() if p.returncode==0 and len(p.stdout)<=2048 else None
+    except (OSError,sp.SubprocessError,UnicodeError):return None
+
+
+def ci_container(name=None):
+    if name is not None and name not in DRONE_RUNNERS:return 'UNKNOWN',None
+    labels=({'net.dawn.temporary':'github-persistent','net.dawn.repo':DRONE_RUNNERS[name]}
+            if name is not None else {'com.docker.compose.project':'dawn-ci','com.docker.compose.service':'gateway'})
+    filters=(('--filter','name=^/'+name+'$') if name is not None else
+             ('--filter','label=com.docker.compose.project=dawn-ci','--filter','label=com.docker.compose.service=gateway'))
+    listing=ci_read('docker','container','ls','--all','--no-trunc','--quiet',*filters)
+    if listing=='':return 'ABSENT',None
+    if listing is None or not re.fullmatch('[a-f0-9]{64}',listing):return 'UNKNOWN',None
+    fmt=('{{.Id}} {{.Name}} {{.State.Status}} {{.State.Running}} {{.State.OOMKilled}} '
+         '{{.State.ExitCode}} {{.RestartCount}} {{.HostConfig.RestartPolicy.Name}} {{.State.StartedAt}} '
+         '{{if index .NetworkSettings.Networks "dawn-ci_sandbox"}}true{{else}}false{{end}} '+
+         ' '.join('{{index .Config.Labels "'+key+'"}}' for key in labels))
+    raw=ci_read('docker','inspect','--type','container','--format',fmt,listing)
+    parts=raw.split() if raw is not None else ()
+    if len(parts)!=12:return 'UNKNOWN',None
+    cid,actual,state,running,oom,exitcode,count,policy,started,attached,*values=parts
+    if (cid!=listing or (name is not None and actual!='/'+name)
+            or not re.fullmatch(r'/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',actual)
+            or tuple(values)!=tuple(labels.values()) or state not in CI_STATES or policy not in CI_POLICIES
+            or any(v not in ('true','false') for v in (running,oom,attached))
+            or not re.fullmatch('[0-9]{1,3}',exitcode) or int(exitcode)>255
+            or not re.fullmatch('[0-9]{1,10}',count)
+            or not re.fullmatch(r'[0-9TZ:.+\-]{20,40}',started)
+            or (state in ('running','paused','restarting') and running!='true')
+            or (state in ('created','exited','dead') and running!='false')):
+        return 'UNKNOWN',None
+    result=dict(state=state,running=running=='true',oom_killed=oom=='true',exit_code=int(exitcode),
+                restart_count=int(count),restart_policy=policy,sandbox_attached=attached=='true')
+    # Identifiers and start time are for local consistency only, never output.
+    return result,(cid,started)
+
+
+def ci_network():
+    raw=ci_read('docker','network','ls','--no-trunc','--quiet','--filter','name=^'+DRONE_NETWORK+'$')
+    if raw=='':return 'ABSENT',None
+    if raw is None or not re.fullmatch('[a-f0-9]{64}',raw):return 'UNKNOWN',None
+    state=ci_read('docker','network','inspect','--format','{{.Id}} {{.Name}} {{.Internal}} {{.Driver}}',raw)
+    if state is None:return 'UNKNOWN',None
+    parts=state.split()
+    if len(parts)!=4 or parts[:2]!=[raw,DRONE_NETWORK] or parts[2] not in ('true','false') or parts[3]!='bridge':
+        return 'UNKNOWN',None
+    return {'internal':parts[2]=='true','driver':'bridge'},raw
+
+
+def ci_unit(name):
+    if name not in DRONE_UNITS:return 'UNKNOWN'
+    properties={'LoadState':('loaded','not-found','masked','error'),
+                'ActiveState':('active','inactive','activating','deactivating','failed','reloading'),
+                'Result':('success','exit-code','signal','timeout','resources','protocol','watchdog',
+                          'start-limit-hit','core-dump','oom-kill')}
+    raw=ci_read('systemctl','show',name,'-p',','.join(properties))
+    if raw is None:return 'UNKNOWN'
+    fields={}
+    for line in raw.splitlines():
+        key,sep,value=line.partition('=')
+        if not sep or key not in properties or key in fields:return 'UNKNOWN'
+        fields[key]=value if value in properties[key] else 'UNKNOWN'
+    if set(fields)!=set(properties):return 'UNKNOWN'
+    return fields
+
+
+def drone_ci_status():
+    """No registration, network probes, container execution, logs or full monitor."""
+    def snapshot():
+        return ({name:ci_container(name) for name in DRONE_RUNNERS},ci_container(),ci_network(),
+                {name:ci_unit(name) for name in DRONE_UNITS})
+    before=snapshot()
+    after=snapshot()
+    # Discard any individual observation changing while inspected, including replacement IDs.
+    runners={name:value[0] if value==after[0][name] else 'UNKNOWN' for name,value in before[0].items()}
+    gateway=before[1][0] if before[1]==after[1] else 'UNKNOWN'
+    network=before[2][0] if before[2]==after[2] else 'UNKNOWN'
+    units={name:value if value==after[3][name] else 'UNKNOWN' for name,value in before[3].items()}
+    receipt=dict(checked_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+                 runners=runners,gateway=gateway,sandbox=network,units=units,
+                 observed_runner_count=sum(isinstance(value,dict) for value in runners.values()),
+                 absent_runner_count=sum(value=='ABSENT' for value in runners.values()),
+                 unknown_runner_count=sum(value=='UNKNOWN' for value in runners.values()))
+    print(json.dumps(receipt,sort_keys=True,separators=(',',':')))
+    print('Local container evidence only; not GitHub listener connectivity, registration or job readiness.')
+    return ('UNKNOWN' not in runners.values() and gateway!='UNKNOWN' and network!='UNKNOWN'
+            and all(isinstance(value,dict) and 'UNKNOWN' not in value.values() for value in units.values()))
+
+
 def options(args):
     watch=False
     expected={}
@@ -1165,7 +1267,7 @@ def options(args):
         role=flag.removeprefix('--expect-')
         if (role not in MARKERS or flag!='--expect-'+role or role in expected or not args or
                 not re.fullmatch(REVISION_FORMAT[role],args[0])):
-            raise SystemExit('Use --site-status or --updaters server|worker or [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
+            raise SystemExit('Use --drone-ci-status or --site-status or --updaters server|worker or [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
         expected[role]=args.pop(0)
     return watch,expected
 
@@ -1252,6 +1354,8 @@ if __name__=='__main__':
         sys.exit(broker_watch(len(sys.argv)==3))
     if sys.argv[1:]==['--history-status']:
         sys.exit(0 if history_report() else 2)
+    if sys.argv[1:]==['--drone-ci-status']:
+        sys.exit(0 if drone_ci_status() else 2)
     if sys.argv[1:]==['--site-status']:
         sys.exit(0 if site_status() else 2)
     if len(sys.argv)==3 and sys.argv[1]=='--updaters' and sys.argv[2] in ('server','worker'):
