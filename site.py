@@ -391,7 +391,7 @@ def source_review_precondition(prior,expected=None):
     # fixed review ref, and again immediately before activation of a candidate.
     require(SOURCE_REVIEW_AUTHORIZED is True and bool(re.fullmatch(r'[a-f0-9]{40}',prior))
         and REV==CACHE_REV and 'website' in core_local_roles(),'Exact website source authorization absent')
-    root=core_root();core_fifth_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
+    root=core_root();core_sixth_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
     require(core_fixed(DEV/'release-window',32,0o600).decode().strip()==str(core_deadline()),'Website source window changed')
     require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Pending runtime recovery')
     require(core_fixed(BASE/'staging-active',128).decode().strip()==prior,'Website source predecessor changed')
@@ -413,7 +413,7 @@ def source_review_postflight(root,binding,candidate_id):
     # other role member unchanged; retain pre-state separately and never turn
     # a postflight proof into independent release consent.
     require(root==core_root(),'Exact fifth website receiver changed')
-    core_fifth_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
+    core_sixth_receipt(root,core_fixed(DEV/'dev.py',262144,0o700),core_deadline())
     raw=core_fixed(root/'website.baseline.json',65536,0o600);before=core_json(raw)['state']
     require(core_hash(raw)==binding[2] and core_hash(core_encode(before))==binding[1],'Original website baseline changed')
     a=core_observe('website');b=core_observe('website')
@@ -1992,6 +1992,7 @@ CORE_DIAGNOSTIC_PREVIOUS='66c024619c427d050975590d34b554a7295084acfe4d9313a7655b
 CORE_SOURCE_PREVIOUS='4be4370ba5ef0a32dd89cc9d65568d1f2e3635b02122a5318a89416c0f4cc45e'
 CORE_BLUE_PREVIOUS='1b0dddf13647a48bf4aa91490a8c088293c6041c033f0b249d819d4378d666a4'
 CORE_FIFTH_PREVIOUS='6eb29211b65436883abb679e84e173988999cf45ccb5e6b3fc4936e9315c8112'
+CORE_SIXTH_PREVIOUS='05978c044eb041a6881f130c9cb1025a8defbcd2f506251cc6f34443946b9c21'
 CORE_SCHEMA='dawn-core-release-v1'
 CORE_ROLES=('website','api','broker')
 CORE_DEPLOY_ALLOWED=False
@@ -2073,7 +2074,7 @@ def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=1
     """
     fetch=fetch or release_fetch
     predecessor=CORE_PREVIOUS if predecessor is None else predecessor
-    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS,CORE_BLUE_PREVIOUS,CORE_FIFTH_PREVIOUS),'Unreviewed predecessor')
+    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS,CORE_BLUE_PREVIOUS,CORE_FIFTH_PREVIOUS,CORE_SIXTH_PREVIOUS),'Unreviewed predecessor')
     response=json.loads(fetch('https://api.github.com/repos/'+INSTALLER+
         '/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
     runs=response['workflow_runs'];require(type(runs) is list and len(runs)==1,'No exact trusted installer run')
@@ -2513,12 +2514,64 @@ def core_fifth_bootstrap(expected,fetch=None):
                 'Fifth receiver swap verification failed')
         return r
 
+def core_sixth_origin(root,deadline):
+    previous=core_fixed(root/'capture-api-next.previous',262144,0o600)
+    require(core_hash(previous)==CORE_SIXTH_PREVIOUS,'Exact fifth receiver predecessor differs')
+    original=core_fifth_receipt(root,previous,deadline)
+    return original,core_hash(core_fixed(root/'capture-next.json',4096,0o600))
+
+def core_sixth_receipt(root,installed,deadline):
+    original,origin=core_sixth_origin(root,deadline)
+    r=core_json(core_fixed(root/'capture-api-next.json',4096,0o600))
+    require(core_exact(r,('revision','run_number','predecessor_sha256','receiver_sha256','deadline','origin_sha256'))
+        and core_hex(r['revision']) and core_num(r['run_number']) and r['run_number']>original['run_number']
+        and r['predecessor_sha256']==CORE_SIXTH_PREVIOUS and r['receiver_sha256']==core_hash(installed)
+        and r['deadline']==deadline and r['origin_sha256']==origin,'Sixth receiver chain differs')
+    return r
+
+def core_sixth_bootstrap(expected,fetch=None):
+    # One exact sixth transition, no general chain or new trust. Prior original, diagnostics
+    # source-review fourth and fifth receipts/bytes remain immutable, independently verified.
+    require(os.geteuid()==0,'Core bootstrap requires root')
+    roles=core_local_roles();deadline=core_deadline()
+    require(expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+            'Existing server automatic window approval required')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
+    live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(core_lock(DEV/'agent.lock'))
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        role_baseline=core_source_installed_roles(roles)
+        installed=core_fixed(live,262144,0o700);root=core_dir(DEV/'core-receiver')
+        if installed==candidate:return core_sixth_receipt(root,installed,deadline)
+        require(core_hash(installed)==CORE_SIXTH_PREVIOUS,'Exact sixth receiver predecessor not verified')
+        diag=core_fifth_receipt(root,installed,deadline);origin=core_hash(core_fixed(root/'capture-next.json',4096,0o600))
+        marker=DEV/'release-number';number=int(core_fixed(marker,32,0o600)) if marker.exists() else diag['run_number']
+        r=core_bootstrap_feed(candidate,installed,deadline,fetch,max(number,diag['run_number']),CORE_SIXTH_PREVIOUS)
+        r['origin_sha256']=origin;pre=root/'capture-api-next.previous';done=root/'capture-api-next.json'
+        if os.path.lexists(pre):require(core_fixed(pre,262144,0o600)==installed,'Preserved source predecessor changed')
+        else:core_write(pre,installed)
+        if os.path.lexists(done):require(core_json(core_fixed(done,4096,0o600))==r,'Unknown interrupted source transition')
+        else:core_write(done,core_encode(r)+b'\n')
+        require(core_deadline()==deadline and core_local_roles()==roles and core_source_installed_roles(roles)==role_baseline
+                and core_fixed(live,262144,0o700)==installed and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
+                and core_sixth_origin(root,deadline)==(diag,origin) and core_fixed(pre,262144,0o600)==installed
+                and core_json(core_fixed(done,4096,0o600))==r
+                and not any(os.path.lexists(PATCH_PATH.parent/(k+'.pending')) for k in ('web','api')),'Original core host/window changed')
+        core_write(live,candidate,0o700)
+        require(core_fixed(live,262144,0o700)==candidate and core_deadline()==deadline and core_sixth_receipt(root,candidate,deadline)==r,
+                'Sixth receiver swap verification failed')
+        return r
+
 def core_root():
     root=core_dir(DEV/'core-receiver');installed=core_fixed(DEV/'dev.py',262144,0o700);deadline=core_deadline()
     if core_hash(installed)==CORE_SOURCE_PREVIOUS:core_diagnostic_receipt(root,installed,deadline)
     elif core_hash(installed)==CORE_BLUE_PREVIOUS:core_source_receipt(root,installed,deadline)
     elif core_hash(installed)==CORE_FIFTH_PREVIOUS:core_blue_receipt(root,installed,deadline)
-    else:core_fifth_receipt(root,installed,deadline)
+    elif core_hash(installed)==CORE_SIXTH_PREVIOUS:core_fifth_receipt(root,installed,deadline)
+    else:core_sixth_receipt(root,installed,deadline)
     return root
 def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
     import contextlib
@@ -2703,6 +2756,78 @@ def core_discover_website_stage():
         return 'held-no-local-website-offer'
     return core_stage('website',refresh_same=True)
 
+# One exact website-only post-source baseline re-observation. Owner accepted
+# 24 Dec 2026 20:43 Stockholm; no runtime, signer, API or broker authority.
+# Integral source of the independently verified sixth receiver manifest only.
+WEB_REOBSERVE_AUTHORIZED=True
+WEB_REOBSERVE_TARGET='286771eabd4a5451710e77bce2ed0d33c1c35e15'
+WEB_REOBSERVE_PRIOR='05978c044eb041a6881f130c9cb1025a8defbcd2f506251cc6f34443946b9c21'
+
+def website_reobserve_once(g):
+    """Fixed timer-only transition; no CLI, supplied command/path, generic replace.
+    Caller uses existing site timer. Locks serialize with all site mutation.
+    A durable attempt is immutable and recoverable only for this exact state.
+    """
+    import contextlib
+    req=g['require'];read=g['core_fixed'];decode=g['core_json'];hash_=g['core_hash'];encode=g['core_encode'];write=g['core_write']
+    dev=g['DEV'];root=dev/'core-receiver';base=root/'website.baseline.json'
+    prior=root/'website-source-review.baseline.previous';intent=root/'website-source-reobserve.pending';done=root/'website-source-reobserve.done'
+    target=WEB_REOBSERVE_TARGET;now=lambda:int(g['time'].time());exists=g['os'].path.lexists
+    if not WEB_REOBSERVE_AUTHORIZED:return 'held-not-authorized'
+    # This is not a fallback for arbitrary baseline drift. No source receipt
+    # means no authorized transition; normal non-mutating capture continues.
+    srcdone=root/'website-source-review.done';postpath=root/'website-source-review.post.json'
+    if not exists(srcdone) or not exists(postpath):return 'held-no-exact-source-postflight'
+    def immutable(path,raw):
+        if exists(path):req(read(path,65536,0o600)==raw,'Website re-observation preserved evidence drift')
+        else:write(path,raw)
+        req(read(path,65536,0o600)==raw,'Website re-observation preserved evidence readback')
+    with contextlib.ExitStack() as locks:
+        for path in (dev/'agent.lock',g['Path']('/run/dawn-patch.lock'),g['Path']('/run/dawn-new.lock')):locks.enter_context(g['core_lock'](path))
+        deadline=g['core_deadline']();req(now()<deadline<=g['WINDOW_END'] and 'website' in g['core_local_roles'](),'Website re-observation role/window')
+        installed=read(dev/'dev.py',262144,0o700)
+        req(installed==read(g['Path'](g['__file__']).resolve(),262144) and hash_(installed)!=WEB_REOBSERVE_PRIOR and g['CORE_SIXTH_PREVIOUS']==WEB_REOBSERVE_PRIOR,'Exact installed sixth receiver required')
+        chain=g['core_sixth_receipt'](root,installed,deadline)
+        prev=read(root/'capture-api-next.previous',262144,0o600);fifth=g['core_fifth_receipt'](root,prev,deadline)
+        req(hash_(prev)==WEB_REOBSERVE_PRIOR and fifth['revision']=='9117b86d4c586a83863755489b552486f611a035de005728649efb0705ff5bd1' and fifth['run_number']==227 and chain['predecessor_sha256']==WEB_REOBSERVE_PRIOR and chain['receiver_sha256']==hash_(installed) and chain['deadline']==deadline,'Exact prior fifth receipt required')
+        req(read(dev/'release-window',32,0o600).decode().strip()==str(deadline) and not exists(root/'website-source-review.attempt') and not any(exists(g['PATCH_PATH'].parent/(r+'.pending')) for r in ('web','api')),'Website re-observation previous scope held')
+        before_raw=read(prior if exists(prior) else base,65536,0o600);before=decode(before_raw)
+        source_raw=read(srcdone,4096,0o600);source=decode(source_raw);post_raw=read(postpath,65536,0o600);post=decode(post_raw)
+        req(set(source)=={'target','prior','baseline_sha256','baseline_receipt_sha256','old_image','candidate_image','deadline'} and set(post)=={'target','role','prior_binding_sha256','state_sha256','checked','state','source_deployed','release_authority'} and source['target']==post['target']==target and post['role']=='website' and post['source_deployed'] is True and post['release_authority'] is False and source['deadline']==deadline and type(post['checked']) is int and 0<post['checked']<=now(),'Exact approved website source postflight required')
+        req(set(before)=={'schema','role','node_sha256','checked','state','state_sha256','deployment'} and before['schema']=='dawn-core-baseline-v1' and before['role']=='website' and before['deployment'] is False and before['node_sha256']==g['core_node']() and hash_(before_raw)==source['baseline_receipt_sha256'] and before['state_sha256']==hash_(encode(before['state']))==source['baseline_sha256']==post['prior_binding_sha256'] and post['state_sha256']==hash_(encode(post['state'])),'Exact source prior baseline binding')
+        old,new=before['state'],post['state'];services={'website','cache','publisher','db-web'}
+        req(old['source_revision']==source['prior'] and new['source_revision']==target and old['reviewed_stack']==new['reviewed_stack']==g['CACHE_REV'] and old['role']==new['role']=='website' and old['repository']==new['repository']==g['REPO'] and set(old['services'])==set(new['services'])==services,'Website source post-state scope')
+        o,n=old['services']['website'],new['services']['website'];changed={'container_sha256','image','started'}
+        req(o['image']==source['old_image'] and n['image']==source['candidate_image'] and o['image']!=n['image'] and {k:v for k,v in o.items() if k not in changed}=={k:v for k,v in n.items() if k not in changed} and all(old['services'][r]==new['services'][r] for r in services-{'website'}),'Unrelated website service drift')
+        binding=dict(schema='dawn-website-source-reobserve-v1',role='website',target=target,node_sha256=g['core_node'](),receiver_sha256=hash_(installed),prior_baseline_receipt_sha256=hash_(before_raw),source_done_sha256=hash_(source_raw),source_post_sha256=hash_(post_raw),post_state_sha256=post['state_sha256'],deadline=deadline,deployment=False)
+        planned=encode(binding)+b'\n'
+        if exists(done):
+            req(exists(prior) and not exists(intent) and read(done,4096,0o600)==planned,'Website re-observation completion drift')
+            return 'already-reobserved' # no repeat and no future authority
+        current_raw=read(base,65536,0o600);current=decode(current_raw)
+        req(current_raw==before_raw or (exists(intent) and exists(prior) and set(current)==set(before) and current['schema']==before['schema'] and current['role']=='website' and current['node_sha256']==binding['node_sha256'] and current['deployment'] is False and current['state']==new and current['state_sha256']==post['state_sha256']),'Unknown active baseline drift')
+        req(g['core_observe']('website')==g['core_observe']('website')==new,'Current website differs from authorized postflight')
+        immutable(prior,before_raw);immutable(intent,planned)
+        # Re-read all bound files and actual state before the only baseline
+        # write. If a crash follows the write, only that exact post state can
+        # complete the existing intent on retry. Never replace another state.
+        req(g['core_deadline']()==deadline and now()<deadline and read(dev/'dev.py',262144,0o700)==installed and read(srcdone,4096,0o600)==source_raw and read(postpath,65536,0o600)==post_raw and read(prior,65536,0o600)==before_raw and read(intent,4096,0o600)==planned and read(base,65536,0o600)==current_raw and g['core_observe']('website')==g['core_observe']('website')==new,'Website re-observation state/authority changed')
+        if current_raw==before_raw:
+            record=dict(before,checked=now(),state=new,state_sha256=post['state_sha256'])
+            req(now()<deadline,'Website re-observation expired')
+            write(base,encode(record)+b'\n')
+        result=decode(read(base,65536,0o600))
+        req(result['role']=='website' and result['deployment'] is False and result['node_sha256']==binding['node_sha256'] and result['state']==new and result['state_sha256']==post['state_sha256'] and g['core_deadline']()==deadline and g['core_observe']('website')==new,'Website re-observation readback held')
+        # Atomic promotion of immutable one-use intent. Core timer may refresh
+        # the same captured timestamp afterward, never adopt unrelated state.
+        req(not exists(done),'Website re-observation completion already exists')
+        intent.rename(done)
+        fd=g['os'].open(root,g['os'].O_DIRECTORY|g['os'].O_NOFOLLOW)
+        try:g['os'].fsync(fd)
+        finally:g['os'].close(fd)
+        req(read(done,4096,0o600)==planned and not exists(intent),'Website re-observation completion readback')
+        return 'reobserved-website-only'
+
 def core_site_tick():
     # The independent website timer may check for its own exact trusted
     # successor after the poll releases its site/patch locks (even on hold).
@@ -2710,6 +2835,8 @@ def core_site_tick():
     # adding this call cannot retroactively update a receiver already running.
     require('website' in core_local_roles(),'Website tick requires installed role')
     try:
+        try:website_reobserve_once(globals())
+        except Exception:print('Website exact re-observation held',flush=True)
         core_tick_capture('website')
         return poll()
     finally:check_window_update()
@@ -3105,7 +3232,8 @@ def _core_capture_compat_factory():
     from pathlib import Path
     API=Path('/opt/dawn-api')
     REVS=('3bb8a9226beb55c52ff53357c90213e8235a287385319982b678ad6af6a5b761',
-          'faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431')
+          'faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431',
+          'd8a9da7f88b72ace6f9ea2b543e285b32262fa557913390a3a06ed5951a21c16')
     PINS={'compose.yaml':'3d7c9ca18caa7df7a68d231ff561ce4bfb3bcd9f304f2d32d5e1606dc6323d28',
           'postgres.yaml':'2216a38ce2deffa1b91d0d223323cda6ec50c4e3adca37b33dd381028d9f8155'}
     ROLES={'website':('website','cache','publisher','db-web'),'api':('public','observer','db-api'),'broker':('broker','intake','review','issuer','notify','db-api')}
@@ -3189,7 +3317,11 @@ def _core_capture_compat_factory():
         original=g['core_observe']
         observer=types.FunctionType(original.__code__,local,original.__name__,original.__defaults__,original.__closure__)
         def read(*args):
-            if len(args)>1 and args[:2]==('/usr/bin/docker','port'):state['phase']='loopback'
+            if state['phase'] in ('container','container-list','container-inspect','image-inspect'):
+                if args[:2]==('/usr/bin/docker','ps'):state['phase']='container-list'
+                elif args[:2]==('/usr/bin/docker','inspect'):state['phase']='container-inspect'
+                elif args[:3]==('/usr/bin/docker','image','inspect'):state['phase']='image-inspect'
+            if args[:2]==('/usr/bin/docker','port'):state['phase']='loopback'
             return g['core_read'](*args)
         try:
             observer(role,observe=read)
@@ -3242,7 +3374,7 @@ def dispatch(args):
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
         require(not (DEV/'worker').exists(),'Core release is server-only; keep worker predecessor')
-        return core_fifth_bootstrap(args[1])
+        return core_sixth_bootstrap(args[1])
     if args==['--bootstrap-core-receiver']:
         require(False,'Diagnostic successor requires the existing opted-in automatic release')
     if args==['--core-capture-status']:
