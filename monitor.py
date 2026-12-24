@@ -189,7 +189,7 @@ def timer_state(name,expected):
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
-DEV_SHA='d75dd353aea978ae769172b9a957cf5f54a8313157cd70b7e75f7ab748d0384d'
+DEV_SHA='9db26730662dd8d54ae75ce608441d5c85d1f6865884bdb0ac705040207733e4'
 
 WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
 ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
@@ -638,6 +638,10 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
         return not os.path.lexists(path)
     try:
         # Receipt alone cannot suppress a hold or grant any workload.
+        permanent=dev/'drone-permanent-v3.done'
+        permanent_attempt=dev/'drone-permanent-v3.attempt'
+        successor=os.path.lexists(permanent)
+        if os.path.lexists(permanent_attempt) and not successor:return 'permanent_held'
         if not (dev/(name+'.recovery.done')).exists():
             return 'recovery_held' if os.path.lexists(dev/(name+'.recovery.attempt')) else 'unconfirmed'
         for directory in (dev,state/'drone-standby'):
@@ -662,6 +666,15 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
         if not (done==dict(start,verified=verified) and type(verified) is int and
                 0<original['started']<=start['started']<=verified<=when and verified<int(cutoff)):
             return 'recovery_unconfirmed'
+        if successor:
+            next_before=(fixed(permanent_attempt,private=True),fixed(permanent,private=True))
+            start2,done2=map(json.loads,next_before)
+            expected2=dict(release='drone-permanent-v3',previous=hashlib.sha256(before[2]).hexdigest(),
+                           deadline=int(cutoff),started=start2.get('started'))
+            if (start2!=expected2 or type(start2.get('started')) is not int
+                or done2!=dict(start2,verified=done2.get('verified')) or type(done2.get('verified')) is not int
+                or not verified<=start2['started']<=done2['verified']<=when or done2['verified']>=int(cutoff)):
+                return 'permanent_unconfirmed'
         # Match the original host and deadline, never extend the window.
         if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
                 fixed(dev/'release-window').decode().strip()!=cutoff):
@@ -724,6 +737,7 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
         expected_ext={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aaca33e1e6af5d153c9a458c1b4ee',
                       '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
                       '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
+        if successor:expected_ext.update({'/dawn-extension/prepare_order.py': 'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c', '/dawn-extension/github-prep.json': 'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14', '/dawn-extension/trigger_prepare.py': 'd75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f', '/dawn-extension/fleet_control.py': '29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646', '/dawn-extension/fleet_admin.py': '24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd', '/dawn-extension/permanent-prep.json': '19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e', '/dawn-extension/fleet-release-v2.json': 'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6', '/dawn-extension/standby.py': '501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71'})
         for cid,expected_hashes in ((core,expected_core),(extra,expected_ext)):
             rows=read_cmd('docker','exec',cid,'sha256sum',*expected_hashes).splitlines()
             if rows!=[h+'  '+p for p,h in expected_hashes.items()]:return 'recovery_unconfirmed'
@@ -745,6 +759,9 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
             (read_cmd(*core_cmd),read_cmd(*ext_cmd))!=(core,extra) or
             (read_cmd(*core_inspect),read_cmd(*ext_inspect))!=(core_before,ext_before)):
             return 'recovery_unconfirmed'
+        if successor:
+            if (fixed(permanent_attempt,private=True),fixed(permanent,private=True))!=next_before:return 'permanent_unconfirmed'
+            return 'permanent_verified'
         return 'recovery_verified'
     except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
         return 'recovery_unconfirmed'
@@ -765,7 +782,7 @@ def broker_status(dev=Path('/opt/dawn-dev')):
     elif (dev/'drone-standby-v1.done').is_file():receipt='recorded'
     if read(dev/'api-active')!=rev:
         valid=False
-        if receipt=='recovery_verified':receipt='recovery_unconfirmed'
+        if receipt in ('recovery_verified','permanent_verified'):receipt='recovery_unconfirmed'
     return dict(observed_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
                 recorded_revision=rev if valid else None,broker=core,standby=extra,standby_receipt=receipt)
 

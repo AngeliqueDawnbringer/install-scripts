@@ -452,6 +452,7 @@ def api_poll():
     draft_tick()
     migration_tick()
     migration_tick(DRONE_REQUEST)
+    permanent_drone_tick()
     check_window_update()
 
 def next_slot(names):
@@ -989,6 +990,10 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
         return not os.path.lexists(path)
     try:
         # Receipt alone cannot suppress a hold or grant any workload.
+        permanent=dev/'drone-permanent-v3.done'
+        permanent_attempt=dev/'drone-permanent-v3.attempt'
+        successor=os.path.lexists(permanent)
+        if os.path.lexists(permanent_attempt) and not successor:return 'permanent_held'
         if not (dev/(name+'.recovery.done')).exists():
             return 'recovery_held' if os.path.lexists(dev/(name+'.recovery.attempt')) else 'unconfirmed'
         for directory in (dev,state/'drone-standby'):
@@ -1013,6 +1018,15 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
         if not (done==dict(start,verified=verified) and type(verified) is int and
                 0<original['started']<=start['started']<=verified<=when and verified<int(cutoff)):
             return 'recovery_unconfirmed'
+        if successor:
+            next_before=(fixed(permanent_attempt,private=True),fixed(permanent,private=True))
+            start2,done2=map(json.loads,next_before)
+            expected2=dict(release='drone-permanent-v3',previous=hashlib.sha256(before[2]).hexdigest(),
+                           deadline=int(cutoff),started=start2.get('started'))
+            if (start2!=expected2 or type(start2.get('started')) is not int
+                or done2!=dict(start2,verified=done2.get('verified')) or type(done2.get('verified')) is not int
+                or not verified<=start2['started']<=done2['verified']<=when or done2['verified']>=int(cutoff)):
+                return 'permanent_unconfirmed'
         # Match the original host and deadline, never extend the window.
         if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
                 fixed(dev/'release-window').decode().strip()!=cutoff):
@@ -1075,6 +1089,7 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
         expected_ext={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aaca33e1e6af5d153c9a458c1b4ee',
                       '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
                       '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
+        if successor:expected_ext.update({'/dawn-extension/prepare_order.py': 'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c', '/dawn-extension/github-prep.json': 'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14', '/dawn-extension/trigger_prepare.py': 'd75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f', '/dawn-extension/fleet_control.py': '29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646', '/dawn-extension/fleet_admin.py': '24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd', '/dawn-extension/permanent-prep.json': '19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e', '/dawn-extension/fleet-release-v2.json': 'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6', '/dawn-extension/standby.py': '501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71'})
         for cid,expected_hashes in ((core,expected_core),(extra,expected_ext)):
             rows=read_cmd('docker','exec',cid,'sha256sum',*expected_hashes).splitlines()
             if rows!=[h+'  '+p for p,h in expected_hashes.items()]:return 'recovery_unconfirmed'
@@ -1096,11 +1111,83 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None):
             (read_cmd(*core_cmd),read_cmd(*ext_cmd))!=(core,extra) or
             (read_cmd(*core_inspect),read_cmd(*ext_inspect))!=(core_before,ext_before)):
             return 'recovery_unconfirmed'
+        if successor:
+            if (fixed(permanent_attempt,private=True),fixed(permanent,private=True))!=next_before:return 'permanent_unconfirmed'
+            return 'permanent_verified'
         return 'recovery_verified'
     except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
         return 'recovery_unconfirmed'
 
 
+
+
+GITHUB_PREP_REV='0f444dadeaebf102b2513d4949d54b1def028f8289edc7f85d5b6030fd3b8774'
+GITHUB_PREP_MONITOR_REV='fb9eb18774f38f53b14c8c7a92c94ef3b07260500504953eb002bceae0bcb712'
+GITHUB_PREP_MONITOR_SHA='f6667289c766772554952e0d9e47b287f8834bd4e657d16520c3b62153234952'
+GITHUB_PREP_FILES={
+    'prepare_order.py':'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c',
+    'github-prep.json':'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14',
+    'trigger_prepare.py':'d75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f',
+    'fleet_control.py':'29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646',
+    'fleet_admin.py':'24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd',
+    'permanent-prep.json':'19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e',
+    'fleet-release-v2.json':'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6',
+    'standby.py':'501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71',
+    'activate-permanent.sh':'fda7def63296d9c1ba7625aeb6839e5ac214ca98e3a2147f4f3d5aef9b5d02ba',
+}
+def permanent_drone_tick():
+    # One reviewed preparation-only successor; not a new general release executor.
+    # This runs only on the already opted-in API host under the original window.
+    name='drone-permanent-v3'
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held')):return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
+    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
+    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='recovery_verified':return
+    # Avoid racing the main deployment lock. The helper takes this lock itself.
+    try:
+        with (DEV/'agent.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:return
+    try:
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
+            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+            try:
+                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/permanent-drone-agent-dec24',
+                    'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
+            except sp.SubprocessError:
+                print('Permanent drone package temporarily unavailable; no activation attempted',flush=True)
+                return
+            git=('git','--no-replace-objects','-C',checkout)
+            require(read(*git,'rev-parse','HEAD')==GITHUB_PREP_REV,'Reviewed preparation branch changed')
+            for filename,checksum in GITHUB_PREP_FILES.items():
+                data=sp.check_output([*git,'cat-file','blob',GITHUB_PREP_REV+':migrations/drone-permanent-v3/broker/'+filename],timeout=10)
+                require(hashlib.sha256(data).hexdigest()==checksum,'Preparation package hash mismatch')
+                write(payload/filename,data)
+            try:
+                monitor=release_fetch('https://raw.githubusercontent.com/'+INSTALLER+'/'+GITHUB_PREP_MONITOR_REV+'/monitor.py')
+            except sp.SubprocessError:
+                print('Reviewed monitor temporarily unavailable; no activation attempted',flush=True)
+                return
+            require(hashlib.sha256(monitor).hexdigest()==GITHUB_PREP_MONITOR_SHA,'Reviewed monitor hash mismatch')
+            write(d/'monitor.py',monitor)
+            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            result=sp.run(['bash',payload/'activate-permanent.sh','--approve-permanent',d/'monitor.py'],
+                          capture_output=True,text=True,timeout=150)
+            if result.returncode!=0 and 'Deployment agent busy; try when idle' in result.stderr:return
+            require(result.returncode==0,'Permanent successor did not finish')
+            require((DEV/(name+'.done')).is_file(),'Preparation activation receipt missing')
+            print('Reviewed permanent drone successor activated; no job grants',flush=True)
+    except (RuntimeError,ValueError,OSError,sp.SubprocessError) as error:
+        # A started helper always retains its independent attempt. For a failed
+        # preflight, hold this candidate rather than looping a failed rollout.
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists():
+            write(DEV/(name+'.auto-held'),json.dumps(dict(time=int(time.time()),review=GITHUB_PREP_REV,reason=type(error).__name__)))
+        print('Permanent drone activation held:',type(error).__name__,file=sys.stderr,flush=True)
 
 def migration_tick(request=MIGRATION_REQUEST):
     drone=request==DRONE_REQUEST
@@ -1139,8 +1226,8 @@ def migration_tick(request=MIGRATION_REQUEST):
             require(receipt.get('sha256')==digest or previous,'Migration receipt mismatch')
             return
         if attempt.exists():
-            if drone and drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)=='recovery_verified':
-                print('Reviewed drone standby recovery verified; original attempt retained',flush=True)
+            if drone and drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read) in ('recovery_verified','permanent_verified'):
+                print('Reviewed drone recovery/successor verified; original attempt retained',flush=True)
                 return
             print('Migration held for review',name,flush=True)
             return
@@ -1240,7 +1327,7 @@ def agent_status():
             print(name,'held or running' if (DEV/(name+'.attempt')).exists() else
                   'activation verified' if (DEV/(name+'.done')).exists() else 'no receipt')
     if (DEV/'drone-standby-v1.done').is_file() or recovery is not None:
-        receipt_valid=(DEV/'drone-standby-v1.done').is_file() if recovery is None else recovery=='recovery_verified'
+        receipt_valid=(DEV/'drone-standby-v1.done').is_file() if recovery is None else recovery in ('recovery_verified','permanent_verified')
         print('Drone standby','online' if receipt_valid and standby_online(Path('/var/lib/dawn-api/drone-standby')) else 'unconfirmed')
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
     saved=DEV/'service-map-active'

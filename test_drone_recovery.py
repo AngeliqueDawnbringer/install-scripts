@@ -29,6 +29,8 @@ EXT_CHECKS={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aac
 '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
 '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
 
+PERM_EXT={'/dawn-extension/prepare_order.py': 'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c', '/dawn-extension/github-prep.json': 'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14', '/dawn-extension/trigger_prepare.py': 'd75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f', '/dawn-extension/fleet_control.py': '29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646', '/dawn-extension/fleet_admin.py': '24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd', '/dawn-extension/permanent-prep.json': '19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e', '/dawn-extension/fleet-release-v2.json': 'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6', '/dawn-extension/standby.py': '501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71'}
+
 class Recovery(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -55,6 +57,7 @@ class Recovery(unittest.TestCase):
         self.approval=dict(until=CUTOFF,catalog={N:[ROOT,'migrations/drone-standby-v1.sh',OLD], 'history-v1':['876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a','migrations/history.sh','685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53']})
         self.write(self.dev/'migration-approval.json',json.dumps(self.approval).encode())
         self.override={}
+        self.ext_checks=EXT_CHECKS.copy()
         self.functions=[runpy.run_path(str(HERE/p))['drone_recovery_status'] for p in ('site.py','monitor.py')]
         for f in self.functions:f.__globals__['DRONE_RECOVERY_ORIGINAL_INC_SHA']=hashlib.sha256(ORIGINAL).hexdigest()
     def write(self,path,data):
@@ -66,7 +69,7 @@ class Recovery(unittest.TestCase):
         if args[:2]==('docker','inspect') and 'DRONE_FP' in args[3]:return 'DRONE_FP='+FP
         if args[:2]==('docker','inspect'):return IMAGE+' true '+('healthy ' if args[-1]==CORE else '')+STAMP
         if args[:2]==('docker','exec'):
-            checks=CORE_CHECKS if args[2]==CORE else EXT_CHECKS
+            checks=CORE_CHECKS if args[2]==CORE else self.ext_checks
             return '\n'.join(checks[p]+'  '+p for p in args[4:])
         if args[0]=='curl':return '403'
         raise AssertionError(args)
@@ -81,6 +84,26 @@ class Recovery(unittest.TestCase):
         with patch('pathlib.Path.is_socket',lambda path:path.is_file()),patch('os.stat',side_effect=lambda *a,**k:RootStat(original_stat(*a,**k))),patch('os.fstat',side_effect=lambda *a,**k:RootStat(original_fstat(*a,**k))):
             for f in self.functions:self.assertEqual(f(self.dev,self.state,self.conf,self.cmd,now=NOW),expected)
     def test_valid(self):self.check('recovery_verified')
+    def permanent(self):
+        previous=(self.dev/(N+'.recovery.done')).read_bytes()
+        v=dict(release='drone-permanent-v3',previous=hashlib.sha256(previous).hexdigest(),
+               deadline=int(CUTOFF),started=NOW-8)
+        self.write(self.dev/'drone-permanent-v3.attempt',json.dumps(v).encode())
+        self.write(self.dev/'drone-permanent-v3.done',json.dumps(dict(v,verified=NOW-5)).encode())
+        self.ext_checks.update(PERM_EXT)
+    def test_permanent_verified(self):
+        self.permanent();self.check('permanent_verified')
+    def test_permanent_missing_done(self):
+        self.permanent();(self.dev/'drone-permanent-v3.done').unlink();self.check('permanent_held')
+    def test_permanent_bad_prior(self):
+        self.permanent()
+        p=self.dev/'drone-permanent-v3.done'
+        v=json.loads(p.read_bytes());v['previous']='0'*64;self.write(p,json.dumps(v).encode())
+        self.check('permanent_unconfirmed')
+    def test_permanent_runtime_drift(self):
+        self.permanent();self.ext_checks['/dawn-extension/fleet_control.py']='0'*64
+        self.check('recovery_unconfirmed')
+
     def test_old_marker_held(self):
         (self.dev/(N+'.recovery.done')).unlink();self.check('recovery_held')
     def test_archive_mismatch(self):

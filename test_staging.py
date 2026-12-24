@@ -6,6 +6,8 @@ import runpy
 poll=runpy.run_path(str(Path(__file__).with_name('site.py')))['poll']
 g=poll.__globals__
 
+from test_permanent_activation import AutoPermanent
+
 class Stage(unittest.TestCase):
     def test_supply_ci_metadata_is_not_a_runtime_path(self):
         allowed=g['allowed']
