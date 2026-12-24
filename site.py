@@ -447,12 +447,14 @@ def source_review_bridge_check():
 def deploy_promoted():
     require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
     if SOURCE_REVIEW_AUTHORIZED is True:
+        require('website' in core_local_roles(),'Website source review requires the existing website role')
         # No fall-through to a different source ref when this exact path holds.
         with core_lock(Path('/run/dawn-patch.lock')):
             return deploy_source_target(exact=True)
     return deploy_source_target(exact=False)
 
 def deploy_source_target(exact=False):
+    if exact:require('website' in core_local_roles(),'Website source review requires the existing website role')
     require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
     require(KEY.is_file() and (BASE/".managed").is_file() and (BASE/"ready").is_file()
             and (BASE/"website-revision").read_text().strip()==REV and SRC.is_dir(),"Verify staging baseline")
@@ -2248,20 +2250,42 @@ def core_source_receipt(root,installed,deadline):
         and r['predecessor_sha256']==CORE_SOURCE_PREVIOUS and r['receiver_sha256']==core_hash(installed)
         and r['deadline']==deadline and r['origin_sha256']==origin,'Source review receiver chain differs')
     return r
+def core_source_installed_roles(roles):
+    # Inert updater succession validates the already managed local role/source
+    # identity, not a website runtime baseline on an API-only host. The owner
+    # has not granted API, broker or other runtime deployment authority here.
+    require(roles in (('website',),('api','broker'),('website','api','broker')),'Unrecognized existing server roles')
+    result={}
+    if 'website' in roles:
+        require((BASE/'.managed').is_file() and (BASE/'ready').is_file() and (STATE/'.initialized').is_file(),'Managed website role required')
+        rev=core_fixed(BASE/'website-revision',128).decode().strip()
+        require(rev in ('fd453edee6ad92dc6bfdaf00a56f3894842a5a5b',FPM_REV,CACHE_REV),'Unreviewed website stack revision')
+        active_rev=core_fixed(BASE/'staging-active',128).decode().strip() if os.path.lexists(BASE/'staging-active') else rev
+        require(bool(re.fullmatch(r'[a-f0-9]{40}',active_rev)),'Unknown website source revision')
+        result['website']=(rev,active_rev)
+    if 'api' in roles:
+        require((API/'.managed').is_file(),'Managed API role required')
+        src=(API/'current').resolve(strict=True)
+        require(src.parent==API/'releases' and bool(CORE_REV.fullmatch(src.name)),'Unreviewed API checkout')
+        active_rev=core_fixed(DEV/'api-active',128).decode().strip() if os.path.lexists(DEV/'api-active') else src.name
+        require(bool(CORE_REV.fullmatch(active_rev)),'Unknown API source revision')
+        result['api']=(src.name,active_rev)
+    return result
 def core_source_bootstrap(expected,fetch=None):
     # One exact third transition, no general chain or new trust. Prior original
     # and diagnostics receipts/bytes remain immutable, independently verified.
     require(os.geteuid()==0,'Core bootstrap requires root')
     roles=core_local_roles();deadline=core_deadline()
-    require('website' in roles and expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
-            'Existing website automatic window approval required')
+    require(expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+            'Existing server automatic window approval required')
     require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
     live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
     import contextlib
     with contextlib.ExitStack() as locks:
         locks.enter_context(core_lock(DEV/'agent.lock'))
-        for name in ('dawn-patch','dawn-new',*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
             locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        role_baseline=core_source_installed_roles(roles)
         installed=core_fixed(live,262144,0o700);root=core_dir(DEV/'core-receiver')
         if installed==candidate:return core_source_receipt(root,installed,deadline)
         require(core_hash(installed)==CORE_SOURCE_PREVIOUS,'Exact source-review predecessor not verified')
@@ -2273,8 +2297,8 @@ def core_source_bootstrap(expected,fetch=None):
         else:core_write(pre,installed)
         if os.path.lexists(done):require(core_json(core_fixed(done,4096,0o600))==r,'Unknown interrupted source transition')
         else:core_write(done,core_encode(r)+b'\n')
-        require(core_deadline()==deadline and core_local_roles()==roles and core_fixed(live,262144,0o700)==installed
-                and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
+        require(core_deadline()==deadline and core_local_roles()==roles and core_source_installed_roles(roles)==role_baseline
+                and core_fixed(live,262144,0o700)==installed and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
                 and core_source_origin(root,deadline)==(diag,origin) and core_fixed(pre,262144,0o600)==installed
                 and core_json(core_fixed(done,4096,0o600))==r
                 and not any(os.path.lexists(PATCH_PATH.parent/(k+'.pending')) for k in ('web','api')),'Original core host/window changed')
@@ -2471,6 +2495,17 @@ def core_discover_website_stage():
         return 'held-no-local-website-offer'
     return core_stage('website',refresh_same=True)
 
+def core_site_tick():
+    # The independent website timer may check for its own exact trusted
+    # successor after the poll releases its site/patch locks (even on hold).
+    # Existing site-only predecessors need an independently approved bootstrap;
+    # adding this call cannot retroactively update a receiver already running.
+    require('website' in core_local_roles(),'Website tick requires installed role')
+    try:
+        core_tick_capture('website')
+        return poll()
+    finally:check_window_update()
+
 def dispatch(args):
     global REV,SRC
     require(os.geteuid()==0,'Run with sudo')
@@ -2515,9 +2550,7 @@ def dispatch(args):
     if len(args)==2 and args[0]=='--dev':return install_dev(args[1])
     if len(args)==2 and args[0]=='--tick' and args[1] in ('site','api','worker'):
         if not active():return stop()
-        if args[1]=='site':
-            core_tick_capture('website')
-            return poll()
+        if args[1]=='site':return core_site_tick()
         if args[1]=='api':
             core_tick_capture('api')
             core_tick_capture('broker')

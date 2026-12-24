@@ -1925,9 +1925,10 @@ class WebsiteSourceReceiverTransition(unittest.TestCase):
             if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
             return self.files[url.split('/')[-1]]
         self.fetch=fetch
+        self.web=self.d/'web';self.web.mkdir();self.state=self.d/'state';self.state.mkdir();self.api=self.d/'api-home';self.api.mkdir();(self.web/'.managed').touch();(self.web/'ready').touch();(self.state/'.initialized').touch();(self.web/'website-revision').write_text(g['CACHE_REV']);self.locks=[]
         @contextlib.contextmanager
-        def lock(_):yield
-        for ctx in (patch.dict(g,DEV=self.d,__file__=str(self.file),CORE_PREVIOUS=h(self.first),CORE_DIAGNOSTIC_PREVIOUS=h(self.second),CORE_SOURCE_PREVIOUS=h(self.third),core_dir=lambda p,*a,**kw:p,core_fixed=lambda p,*_:p.read_bytes(),core_lock=lock,PATCH_PATH=self.d/'patch.py'),patch('time.time',return_value=self.now),patch('os.geteuid',return_value=0)):
+        def lock(path):self.locks.append(path.name);yield
+        for ctx in (patch.dict(g,DEV=self.d,BASE=self.web,STATE=self.state,API=self.api,__file__=str(self.file),CORE_PREVIOUS=h(self.first),CORE_DIAGNOSTIC_PREVIOUS=h(self.second),CORE_SOURCE_PREVIOUS=h(self.third),core_dir=lambda p,*a,**kw:p,core_fixed=lambda p,*_:p.read_bytes(),core_lock=lock,PATCH_PATH=self.d/'patch.py'),patch('time.time',return_value=self.now),patch('os.geteuid',return_value=0)):
             ctx.start();self.addCleanup(ctx.stop)
     def accept(self):return g['core_source_bootstrap'](str(self.deadline),self.fetch)
     def test_preserve_both_origin_chains_and_exact_swap(self):
@@ -1951,6 +1952,27 @@ class WebsiteSourceReceiverTransition(unittest.TestCase):
         with self.assertRaises(RuntimeError):self.accept()
         (self.root/'diagnostics.previous').write_bytes(self.second);(self.d/'site').unlink();(self.d/'api').write_text('enabled')
         with self.assertRaises(RuntimeError):self.accept()
+
+    def api_only(self):
+        (self.d/'site').unlink();(self.d/'api').write_text('enabled');(self.api/'.managed').touch();r=self.api/'releases'/('d'*64);r.mkdir(parents=True);(self.api/'current').symlink_to(r);(self.d/'api-active').write_text('e'*64)
+    def test_api_only_inert_successor_and_no_website_access(self):
+        self.api_only();before={p:p.read_bytes() for p in (self.d/'api',self.d/'api-active',self.d/'until',self.d/'release-window',self.web/'website-revision')}
+        p=self.accept();self.assertEqual((self.d/'dev.py').read_bytes(),self.next);self.assertEqual(g['core_source_receipt'](self.root,self.next,self.deadline),p)
+        self.assertIn('dawn-api-bootstrap.lock',self.locks);self.assertIn('dawn-api-admin.lock',self.locks);self.assertNotIn('dawn-new.lock',self.locks)
+        self.assertEqual({q:q.read_bytes() for q in before},before)
+        with patch.dict(g,checkout=Mock(),run=Mock()):
+            with self.assertRaises(RuntimeError):g['deploy_promoted']()
+            with self.assertRaises(RuntimeError):g['deploy_source_target'](exact=True)
+            g['checkout'].assert_not_called();g['run'].assert_not_called()
+    def test_api_role_baseline_drift_holds_successor(self):
+        self.api_only();old=self.fetch
+        def fetch(url):
+            result=old(url)
+            if url.endswith('/site.py'):(self.d/'api-active').write_text('f'*64)
+            return result
+        self.fetch=fetch
+        with self.assertRaises(RuntimeError):self.accept()
+        self.assertEqual((self.d/'dev.py').read_bytes(),self.third)
 
 class WebsiteSourcePostflight(unittest.TestCase):
     def test_exact_new_website_only_and_preserved_prior_baseline(self):
@@ -1991,7 +2013,7 @@ class WebsiteExactSourceActivation(unittest.TestCase):
                 @contextlib.contextmanager
                 def lock(_):yield
                 with patch.dict(g,BASE=base,SRC=base/rev,REV=rev,KEY=base/'deploy',PATCH_PATH=base/'patch.py',checkout=Mock(),core_root=lambda:root,core_lock=lock,
-                                source_review_precondition=Mock(return_value=(root,binding)),source_review_inventory=Mock(return_value=True),source_review_bridge_check=Mock(side_effect=RuntimeError('bridge check failed') if failed else None),source_review_postflight=Mock(),source_capacity=Mock(),source_verify=Mock(),website_preflight=Mock(),development_space=Mock(),active=lambda:True,core_deadline=lambda:g['WINDOW_END'],check=Mock(),run=run,read=read),patch('subprocess.run') as build:
+                                core_local_roles=lambda:('website',),source_review_precondition=Mock(return_value=(root,binding)),source_review_inventory=Mock(return_value=True),source_review_bridge_check=Mock(side_effect=RuntimeError('bridge check failed') if failed else None),source_review_postflight=Mock(),source_capacity=Mock(),source_verify=Mock(),website_preflight=Mock(),development_space=Mock(),active=lambda:True,core_deadline=lambda:g['WINDOW_END'],check=Mock(),run=run,read=read),patch('subprocess.run') as build:
                     if failed:
                         with self.assertRaises(RuntimeError):g['deploy_promoted']()
                     else:g['deploy_promoted']()
@@ -2001,3 +2023,24 @@ class WebsiteExactSourceActivation(unittest.TestCase):
                     archive=[c for c in calls if 'archive' in c];self.assertEqual(len(archive),1);self.assertEqual(archive[0][-4:],(target,'app','views','public'))
                     self.assertTrue(all(c[-1]=='website' for c in calls if 'up' in c));self.assertIn('--network=none',build.call_args.args[0]);self.assertEqual(g['source_review_postflight'].call_count,0 if failed else 1)
                     if failed:self.assertIn(('docker','tag',old,'dawn-web-website'),calls)
+
+class IndependentWebsiteTick(unittest.TestCase):
+    def test_site_checks_own_successor_after_poll_lock_release(self):
+        for held in (False,True):
+            seen=[];owns=[False]
+            def poll():
+                owns[0]=True;seen.append('poll')
+                try:
+                    if held:raise RuntimeError('website held')
+                    return 'done'
+                finally:owns[0]=False
+            def update():self.assertFalse(owns[0]);seen.append('update')
+            with patch.dict(g,core_local_roles=lambda:('website',),core_tick_capture=lambda role:seen.append(role),poll=poll,check_window_update=update):
+                if held:
+                    with self.assertRaises(RuntimeError):g['core_site_tick']()
+                else:self.assertEqual(g['core_site_tick'](),'done')
+            self.assertEqual(seen,['website','poll','update'])
+    def test_api_only_cannot_enter_site_tick(self):
+        with patch.dict(g,core_local_roles=lambda:('api','broker'),core_tick_capture=Mock(),poll=Mock(),check_window_update=Mock()):
+            with self.assertRaises(RuntimeError):g['core_site_tick']()
+            for k in ('core_tick_capture','poll','check_window_update'):g[k].assert_not_called()
