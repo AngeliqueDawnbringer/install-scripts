@@ -2304,7 +2304,7 @@ class SixthWebsiteSourceChain(unittest.TestCase):
         def fixed(path,*_):return self.files[path]
         def write(path,raw,*_):self.files[path]=raw
         for ctx in (patch.dict(g,DEV=self.dev,BASE=self.base,REV=g['CACHE_REV'],PATCH_PATH=self.dev/'patch.py',
-                  CORE_PREVIOUS=h(self.original),CORE_DIAGNOSTIC_PREVIOUS=h(self.first),CORE_SOURCE_PREVIOUS=h(self.second),CORE_BLUE_PREVIOUS=h(self.third),CORE_FIFTH_PREVIOUS=h(self.fourth),CORE_SIXTH_PREVIOUS=h(self.fifth),
+                  CORE_PREVIOUS=h(self.original),CORE_DIAGNOSTIC_PREVIOUS=h(self.first),CORE_SOURCE_PREVIOUS=h(self.second),CORE_BLUE_PREVIOUS=h(self.third),CORE_FIFTH_PREVIOUS=h(self.fourth),CORE_SIXTH_PREVIOUS=h(self.fifth),CORE_SEVENTH_PREVIOUS=h(self.sixth),
                   core_dir=lambda p,*a,**kw:p,core_fixed=fixed,core_write=write,core_local_roles=lambda:('website',),
                   core_deadline=lambda:self.deadline,core_node=lambda:self.node,core_observe=lambda _:json.loads(json.dumps(self.state))),
                   patch('os.path.lexists',side_effect=lambda p:p in self.files),patch('time.time',return_value=self.now)):
@@ -2595,7 +2595,105 @@ class SixthApiObservation(unittest.TestCase):
                 return 'a'*64
             scope=dict(core_observe=core_observe,core_container=core_container,core_read=read,core_capture_reason=lambda e:'observation-command',core_config_list=ignored,core_version=ignored,core_storage=ignored,core_digest_exec=ignored)
             result=diagnose(scope,'api');self.assertEqual(result['phase'],phase);self.assertEqual(result['status'],'held');self.assertEqual(result['reason'],'observation-command');self.assertFalse(result['deployment']);self.assertNotIn('PRIVATE',str(result))
-    def test_site_timer_reobserves_only_before_capture(self):
+    def test_site_timer_stages_only_on_existing_cohost_before_capture(self):
         module=runpy.run_path(str(Path(__file__).with_name('site.py')));gg=module['core_site_tick'].__globals__;seen=[]
-        with patch.dict(gg,core_local_roles=lambda:('website',),website_reobserve_once=lambda _:seen.append('scope-only'),core_tick_capture=lambda role:seen.append(role),poll=lambda:seen.append('poll'),check_window_update=lambda:seen.append('update')):gg['core_site_tick']()
-        self.assertEqual(seen,['scope-only','website','poll','update'])
+        with patch.dict(gg,core_local_roles=lambda:('website','api','broker'),p0_private_stage_once=lambda _:seen.append('stage-only'),website_reobserve_once=lambda _:self.fail('sixth re-observation repeated'),core_tick_capture=lambda role:seen.append(role),poll=lambda:seen.append('poll'),check_window_update=lambda:seen.append('update')):gg['core_site_tick']()
+        self.assertEqual(seen,['stage-only','website','poll','update'])
+
+
+class SeventhReceiverChain(unittest.TestCase):
+    def setUp(self):
+        module=runpy.run_path(str(FIFTH_CHAIN_ROOT/'site.py'))
+        self.g=module['core_seventh_receipt'].__globals__
+        self.dev=pathlib.Path('/synthetic-dev');self.root=self.dev/'core-receiver'
+        self.live=self.dev/'dev.py';self.candidate=pathlib.Path('/synthetic-candidate.py')
+        self.old=b'old exact review receiver';self.new=b'new exact Blue receiver';self.deadline=1798250217
+        self.orig=dict(revision='a'*64,run_number=222,predecessor_sha256='b'*64,receiver_sha256=self.h(self.old),deadline=self.deadline,origin_sha256='c'*64)
+        self.files={self.live:self.old,self.candidate:self.new,self.dev/'release-window':str(self.deadline).encode(),self.root/'capture-api-next.json':self.enc(self.orig)}
+        self.roles=('api','broker');self.fail_swap=False
+        @contextlib.contextmanager
+        def lock(_):yield
+        def fixed(path,*_):return self.files[path]
+        def write(path,data,*_):
+            if path==self.live and self.fail_swap:raise RuntimeError('synthetic pre-swap outage')
+            self.files[path]=data
+        def source(root,installed,deadline):
+            if root!=self.root or installed!=self.old or deadline!=self.deadline:raise RuntimeError('old source receipt mismatch')
+            return self.orig
+        def feed(candidate,installed,deadline,fetch,number,predecessor):
+            self.assertEqual((candidate,installed,deadline,number,predecessor),(self.new,self.old,self.deadline,222,self.h(self.old)))
+            return dict(revision='d'*64,run_number=223,predecessor_sha256=predecessor,receiver_sha256=self.h(candidate),deadline=deadline)
+        overrides=dict(DEV=self.dev,PATCH_PATH=self.dev/'patch.py',__file__=str(self.candidate),
+            CORE_SEVENTH_PREVIOUS=self.h(self.old),core_fixed=fixed,core_write=write,core_sixth_receipt=source,
+            core_bootstrap_feed=feed,core_lock=lock,core_dir=lambda p:p,core_local_roles=lambda:self.roles,
+            core_deadline=lambda:self.deadline,core_source_installed_roles=lambda roles:roles)
+        for ctx in (patch.dict(self.g,overrides),patch('os.geteuid',return_value=0),patch('os.path.lexists',side_effect=lambda p:p in self.files),patch('pathlib.Path.exists',lambda p:p in self.files)):
+            ctx.start();self.addCleanup(ctx.stop)
+    def h(self,v):return hashlib.sha256(v).hexdigest()
+    def enc(self,v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+    def activate(self):return self.g['core_seventh_bootstrap'](str(self.deadline))
+    def test_api_only_seventh_chain_preserves_previous(self):
+        v=self.activate();self.assertEqual(self.files[self.live],self.new)
+        self.assertEqual(self.files[self.root/'capture-api-next.json'],self.enc(self.orig))
+        self.assertEqual(self.files[self.root/'private-stage-next.previous'],self.old)
+        self.assertEqual(v['origin_sha256'],self.h(self.enc(self.orig)))
+        self.assertEqual(self.activate(),v)
+    def test_website_only_inert_install_does_not_assign_api(self):
+        self.roles=('website',);self.activate();self.assertEqual(self.roles,('website',))
+        self.assertEqual(set(self.files),{self.live,self.candidate,self.dev/'release-window',self.root/'private-stage-next.json',self.root/'capture-api-next.json',self.root/'private-stage-next.previous',self.root/'private-stage-next.json'})
+    def test_interrupted_swap_cannot_claim_new_installed(self):
+        self.fail_swap=True
+        with self.assertRaises(RuntimeError):self.activate()
+        self.assertEqual(self.files[self.live],self.old)
+        with self.assertRaises(RuntimeError):self.g['core_seventh_receipt'](self.root,self.old,self.deadline)
+        self.fail_swap=False;self.activate();self.assertEqual(self.files[self.live],self.new)
+    def test_origin_drift_held(self):
+        self.activate();self.files[self.root/'capture-api-next.json']+=b' '
+        with self.assertRaises(RuntimeError):self.g['core_seventh_receipt'](self.root,self.new,self.deadline)
+    def test_wrong_predecessor_held(self):
+        self.files[self.live]=b'unrelated'
+        with self.assertRaises(RuntimeError):self.activate()
+        self.assertNotIn(self.root/'private-stage-next.json',self.files)
+
+class SeventhPrivateSourceDelivery(unittest.TestCase):
+    """Use only synthetic bytes in public CI; real private package stays private."""
+    def setUp(self):
+        import contextlib,types
+        self.module=types.SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name('site.py'))));m=self.module
+        self.assertEqual(m.P0_DELIVERY_COMMIT,'c44df3d1cc9d15d126bff2a6891f3f79839334c8');self.assertTrue(m.P0_DELIVERY_AUTHORIZED)
+        self.assertEqual(len(m.P0_DELIVERY_FILES),12)
+        self.h=lambda v:hashlib.sha256(v).hexdigest();self.enc=lambda x:json.dumps(x,sort_keys=True,separators=(',',':')).encode();self.blob=lambda v:hashlib.sha1(b'blob '+str(len(v)).encode()+b'\0'+v).hexdigest();self.deadline=m.P0_DELIVERY_CUTOFF
+        file=b'inert synthetic private source fixture only\n';path='review/fixture.txt';self.inventory=((path,len(file),self.h(file),self.blob(file)),)
+        manifest=self.enc(dict(schema='dawn-private-p0-source-stage-v1',repository=m.P0_DELIVERY_REPO,prefix=m.P0_DELIVERY_PREFIX,purpose='one-time-private-source-staging-only',expires=self.deadline,deployment_authority=False,files=[dict(path=path,size=len(file),sha256=self.h(file),git_blob_sha1=self.blob(file))]));self.blobs={'MANIFEST.json':manifest,path:file}
+        self.tree=b''.join(f'100644 blob {b}\t{m.P0_DELIVERY_PREFIX}/{n}\0'.encode() for n,b in [('MANIFEST.json',self.blob(manifest)),(path,self.blob(file))])
+        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.dev=Path(t.name);self.root=self.dev/'core-receiver';self.root.mkdir(mode=0o700);self.installed=b'seventh';self.sixth=b'sixth';self.previous=self.h(self.sixth);self.commit='a'*40
+        for p,v in ((self.dev/'dev.py',self.installed),(self.dev/'release-window',str(self.deadline).encode()),(self.root/'private-stage-next.previous',self.sixth),(self.root/'website.baseline.json',b'completed sixth baseline fixture')):p.write_bytes(v);p.chmod(0o600)
+        self.writes=[];self.fetches=[]
+        def write(p,v):self.writes.append(p.name);p.write_bytes(v);p.chmod(0o600)
+        def need(ok,msg):
+            if not ok:raise RuntimeError(msg)
+        self.g=dict(require=need,core_fixed=lambda p,*x:p.read_bytes(),core_write=write,core_encode=self.enc,core_hash=self.h,DEV=self.dev,core_dir=lambda p:p,core_deadline=lambda:self.deadline,core_local_roles=lambda:('website','api','broker'),time=types.SimpleNamespace(time=lambda:self.deadline-1000),__file__=str(self.dev/'dev.py'),CORE_SEVENTH_PREVIOUS=self.previous,core_seventh_receipt=lambda *a:dict(predecessor_sha256=self.previous,receiver_sha256=self.h(self.installed),deadline=self.deadline),core_sixth_receipt=lambda *a:dict(revision=m.P0_DELIVERY_SIXTH_REV,run_number=229),PATCH_PATH=self.dev/'patch.py',core_node=lambda:'b'*64,core_lock=lambda p:contextlib.nullcontext())
+        self.mod=m.p0_private_stage_once.__globals__;ctx=patch.dict(self.mod,P0_DELIVERY_AUTHORIZED=True,P0_DELIVERY_COMMIT=self.commit,P0_DELIVERY_PREDECESSOR=self.previous,P0_DELIVERY_FILES=self.inventory,P0_DELIVERY_MANIFEST_SIZE=len(manifest),P0_DELIVERY_MANIFEST_SHA=self.h(manifest),P0_DELIVERY_MANIFEST_BLOB=self.blob(manifest));ctx.start();self.addCleanup(ctx.stop)
+    def fetch(self,*args):self.fetches.append(args[-1]);return self.blobs
+    def call(self):return self.module.p0_private_stage_once(self.g,self.fetch)
+    def test_exact_synthetic_inventory_and_no_extra_file(self):
+        m=self.module;m.p0_stage_manifest(self.blobs['MANIFEST.json']);m.p0_stage_tree(self.tree)
+        for p,v in self.blobs.items():m.p0_stage_blob(p,v)
+        with self.assertRaises(ValueError):m.p0_stage_tree(self.tree.replace(b'100644',b'100755',1))
+        with self.assertRaises(ValueError):m.p0_stage_blob('review/fixture.txt',b'bad')
+    def test_once_inert_and_preserve_completed_website_baseline(self):
+        self.assertEqual(self.call(),'staged-private-source-only');self.assertEqual(self.call(),'already-staged-private-source-only');self.assertEqual(self.fetches,[self.commit]);self.assertEqual(len(self.writes),3)
+        staged=self.root/'private-p0-source-stage';self.assertTrue(all(not p.stat().st_mode&0o111 for p in staged.rglob('*') if p.is_file()));self.assertFalse(json.loads((self.root/'private-p0-source-stage.done').read_bytes())['deployment_authority']);self.assertEqual((self.root/'website.baseline.json').read_bytes(),b'completed sixth baseline fixture')
+    def test_wrong_role_or_disabled_never_fetches(self):
+        self.g['core_local_roles']=lambda:('website',)
+        with self.assertRaises(RuntimeError):self.call()
+        with patch.dict(self.mod,P0_DELIVERY_AUTHORIZED=False):self.assertEqual(self.call(),'held-private-source-pin-required')
+        self.assertEqual(self.fetches,[]);self.assertEqual(self.writes,[])
+    def test_tamper_no_stage_or_completion_and_retry_exact(self):
+        f='review/fixture.txt';v=self.blobs[f];self.blobs[f]=v+b'!'
+        with self.assertRaises(ValueError):self.call()
+        self.assertFalse((self.root/'private-p0-source-stage.done').exists());self.assertFalse((self.root/'private-p0-source-stage').exists());self.assertTrue((self.root/'private-p0-source-stage.pending').exists());self.blobs[f]=v;self.assertEqual(self.call(),'staged-private-source-only')
+    def test_unapproved_preexisting_stage_held(self):
+        (self.root/'private-p0-source-stage').mkdir()
+        with self.assertRaises(RuntimeError):self.call()
+        self.assertEqual(self.fetches,[])
