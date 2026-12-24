@@ -10,6 +10,7 @@ from test_permanent_activation import AutoPermanent
 from test_github_prepare_auto import AutoGitHubPrepare
 from test_github_admin_auto import AutoGitHubAdmin
 from test_github_recovery_pilot_auto import AutoRecoveryPilot
+from test_github_form_auto import AutoGitHubForm
 
 class Stage(unittest.TestCase):
     def test_supply_ci_metadata_is_not_a_runtime_path(self):
