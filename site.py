@@ -456,6 +456,7 @@ def api_poll():
     github_prepare_tick()
     github_admin_tick()
     github_admin_recovery_tick()
+    github_admin_form_tick()
     github_pilot_tick()
     check_window_update()
 
@@ -594,8 +595,9 @@ def github_admin_tick():
 GITHUB_PILOT_REV='143e30cb508d068eddab845b14d418429062deebe97d6072a0379c6e22ecc045'
 GITHUB_PILOT_FILES={'github_reconcile.py': '99c1bd5c3162126eb22adb3b774a94500cc62323d7a46af5f6bc7181280dc21a', 'github_app_issuer.py': '503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739', 'github-pilot-fixture.sql': '651cedf1e114feff510207ad171bc37096c67344ea18ca8af6b206af48106fad', 'github_control_client.py': '4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a', 'github_onboarding.py': 'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130', 'serve_github_control.py': 'f178b5ed723aa8d6d6979259e8c590076409659d3a6f17215993298da3aa4ce5', 'standby_capacity.py': 'a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4', 'fleet-github-pilot.sql': '82e53bb5ad034b13d06f275c5e20bf7ec67cdcb0e6ac67afdafb815d3fef2874', 'github_app_issuer_v2.py': '8b206167144b89fbbc16500a2feaaa6b845007b98b2c438e70b5c90159431083', 'recover-github-admin.sh': '3a5aa45842acba04e2f82644b8d6c61392cb76f0f25ad75ef345db814ced41ed', 'activate-github-pilot.sh': '802396a94c0e38b042328220159cccfbfde5c705579345134ec5c62684ad7b9e', 'github_controller.py': '364accad4bc10f3e1a0d2baa6d85a27d5c7176089134a5718d1696c51f3edd0f'}
 
-def github_reviewed_successor(name,files,helper,action,done):
+def github_reviewed_successor(name,files,helper,action,done,revision=None,branch=None,pins=None):
     # Exact reviewed private package only. Not a general remote executor.
+    revision=revision or GITHUB_PILOT_REV; branch=branch or 'review/github-admin-recovery-pilot-release-dec24'; pins=pins or GITHUB_PILOT_FILES
     if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held','.failed')):return
     if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
     if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
@@ -612,15 +614,15 @@ def github_reviewed_successor(name,files,helper,action,done):
             d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
             env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
             try:
-                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/github-admin-recovery-pilot-release-dec24','git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
+                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch',branch,'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
             except sp.SubprocessError:
                 print(name,'reviewed package temporarily unavailable',flush=True);return
             git=('git','--no-replace-objects','-C',checkout)
-            require(read(*git,'rev-parse','HEAD')==GITHUB_PILOT_REV,'Reviewed private branch changed')
+            require(read(*git,'rev-parse','HEAD')==revision,'Reviewed private branch changed')
             for filename in files:
                 path=('migrations/'+filename if filename=='fleet-github-pilot.sql' else 'tests/fleet/'+filename if filename=='github-pilot-fixture.sql' else 'migrations/drone-permanent-v3/broker/'+filename)
-                data=sp.check_output([*git,'cat-file','blob',GITHUB_PILOT_REV+':'+path],timeout=10)
-                require(hashlib.sha256(data).hexdigest()==GITHUB_PILOT_FILES[filename],'Private candidate hash mismatch')
+                data=sp.check_output([*git,'cat-file','blob',revision+':'+path],timeout=10)
+                require(hashlib.sha256(data).hexdigest()==pins[filename],'Private candidate hash mismatch')
                 write(payload/filename,data)
             require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
             r=sp.run(['bash',payload/helper,action],capture_output=True,text=True,timeout=600 if name=='github-pilot-v1' else 150)
@@ -638,7 +640,21 @@ def github_admin_recovery_tick():
     github_reviewed_successor('github-admin-v1.recovery',('recover-github-admin.sh',),'recover-github-admin.sh','--approve-github-admin-recovery','github-admin-v1.recovery.done')
 
 
+GITHUB_FORM_REV='b32dee6c5b97051b5fede100e385c016923df3c773128f5750e66d1dc5b3a706'
+GITHUB_FORM_FILES={
+ 'github_onboarding.py':'aaf7a062f8ab155cd9cfb661612998ddf4dba05f470540f7b46a078d26dec52b',
+ 'github_onboarding_wsgi.py':'77cacb18c8941b5e4b12f6f4535f16990d2f6184f84d6480e1cde5e8aee1f90c',
+ 'nginx-github-admin-location-v2.inc':'ac8f22b21784c0f3172ed1df409a115e86170ffbb0bbb4472a8dfd83ec6267cb',
+ 'activate-github-admin-form-v2.sh':'17c0552058b48331a931717c66d8bd6cf040a79833f00020f760c03ed5bedf24',
+}
+
+def github_admin_form_tick():
+    if not (DEV/'github-admin-v1.recovery.done').is_file():return
+    github_reviewed_successor('github-admin-form-v2',tuple(GITHUB_FORM_FILES),'activate-github-admin-form-v2.sh','--approve-github-admin-form-v2','github-admin-form-v2.done',revision=GITHUB_FORM_REV,branch='review/github-admin-form-origin-dec24',pins=GITHUB_FORM_FILES)
+
+
 def github_pilot_tick():
+    if not (DEV/'github-admin-form-v2.done').is_file():return
     if not (DEV/'drone1-github-image-prep-v1.done').is_file():return
     if not ((DEV/'github-admin-v1.done').is_file() or (DEV/'github-admin-v1.recovery.done').is_file()):return
     # Owner must have actually completed the existing private App installation
@@ -828,6 +844,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        '148d359ebb199e05315ccae404a94041e6865fef266e9e691a44e6b46b2dbdde',  # confirmed admin recovery predecessor
         'b9ade40f5510a1fb2bf47000a974589d7936d7de70f3d9dd506346ad412081d8',  # confirmed admin activation predecessor
         'b24e049312df327cab6fce5aca8140c726d2b8eb244d48ff6b1db739e5b36209',  # reviewed image preparation predecessor
         '9db26730662dd8d54ae75ce608441d5c85d1f6865884bdb0ac705040207733e4',  # verified permanent broker predecessor
@@ -1563,6 +1580,8 @@ def agent_status():
         stage=(DEV/(admin+'.recovery.failed')).read_text().strip()
         if stage in ('container','private-denial','private-status','nginx-config','nginx-reload','https-protection'):admin_state='held at '+stage
     print('Private GitHub authorization page',admin_state)
+    form='github-admin-form-v2'
+    print('GitHub browser form policy','activation verified' if (DEV/(form+'.done')).is_file() else 'held or pending' if any((DEV/(form+s)).is_file() for s in ('.attempt','.failed','.auto-held')) else 'not active')
     pilot='github-pilot-v1'
     print('GitHub capacity pilot','activation verified' if (DEV/(pilot+'.done')).is_file() and recovery=='permanent_verified' else 'held or pending' if any((DEV/(pilot+s)).is_file() for s in ('.attempt','.auto-held','.done')) else 'awaiting verified owner App installation')
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
