@@ -212,6 +212,7 @@ class Review(unittest.TestCase):
         old=row(1)
         old['data'].update(summary='',toc=[])
         def read(path):
+            if path=='media/cloud':return {'version':2}
             return copy.deepcopy(old) if '?' in path else row()
         with patch.object(self.app,'backend',side_effect=read):
             self.assertIn('Same content as edition 2',self.req(query='history=1'))
@@ -375,6 +376,35 @@ class Review(unittest.TestCase):
                 for marker in ('Start over','<form','untrusted','published</h2>'):self.assertNotIn(marker,page)
                 self.assertIn('href="/?version=3"',self.req(query='version=2'))
                 self.assertEqual(len(self.writes),1)
+
+    def test_cover_is_checked_before_offering_approval(self):
+        for query in ('','version=1'):
+            page=self.req(query=query)
+            for value in (True,2.0,'2',None,3):
+                self.media=value
+                result=self.req(form(page,'preview'),query,code=409)
+                self.assertNotIn('Approve and publish',result)
+                self.assertNotIn('name="proof"',result)
+            self.media=2
+            preview=self.req(form(page,'preview'),query)
+            self.assertIn('Cover reference: cloud, version 2.',preview)
+            if query:self.assertIn('does not replace image files',preview)
+            self.media=3
+            self.req(form(preview,'approve'),query,code=409)
+            self.media=2
+        self.assertFalse(self.writes)
+
+    def test_mixed_dot_preview_separates_cover_from_summary(self):
+        self.app.dot=dict(id=1113,title=row()['data']['title'],expected=2,summary='Reviewed text',
+                          rationale='Shorter',cover='Private concept',alt='Private caption')
+        preview=self.req(form(self.req(),'preview'))
+        self.assertIn('Only the summary will change',preview)
+        self.assertNotIn('Private concept',preview)
+        self.assertNotIn('Private caption',preview)
+        self.assertFalse(self.writes)
+        self.req(form(preview,'approve'))
+        self.assertEqual(len(self.writes),1)
+        self.assertEqual(self.writes[0]['data'],dict(row()['data'],summary='Reviewed text',toc=[]))
 
     def test_conflict(self):
         preview=self.req(form(self.req(),'preview'))

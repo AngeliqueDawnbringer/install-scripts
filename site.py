@@ -1,5 +1,5 @@
 """Update the existing staging website only. Run as root with python3 -I."""
-import hashlib, re, fcntl, json, os, statistics, subprocess as sp, sys, tempfile, time
+import gzip, hashlib, re, fcntl, io, json, os, shutil, statistics, subprocess as sp, sys, tarfile, tempfile, time
 from pathlib import Path
 
 HOST = "new.dawnbringer.net"
@@ -161,7 +161,9 @@ def main():
 CHANNEL="refs/heads/staging"
 
 def allowed(paths):
-    return all(name.startswith(("views/","app/","public/","tests/","docs/")) or name=="README.md"
+    # This reviewed CI metadata never enters the explicit website build archive.
+    # Do not accept arbitrary workflows or host/infrastructure files.
+    return all(name.startswith(("views/","app/","public/","tests/","docs/")) or name in ("README.md",".github/workflows/supply.yml")
                for name in paths.split(chr(0)) if name)
 
 def poll():
@@ -189,13 +191,157 @@ def website_preflight(previous,candidate):
         require(re.fullmatch(r'8[.]4[.][0-9]+',version),'Website requires the approved PHP 8.4 series')
         versions.append(version)
     require(int(versions[1].split('.')[-1])>=int(versions[0].split('.')[-1]),'Website PHP downgrade')
-    probe(candidate,"""apache2 -f /etc/dawn.conf -t
+    server_check=('php-fpm -t -y /usr/local/etc/dawn-fpm.conf && command -v cgi-fcgi && ! command -v apache2'
+                  if (SRC/'stack/fpm.conf').is_file() else 'apache2 -f /etc/dawn.conf -t')
+    probe(candidate,server_check+" || exit 1"+"""
 php -r 'exit(extension_loaded("pdo_pgsql") ? 0 : 1);'
 test -f /srv/web/public/index.php
 test -d /srv/web/views
 test -d /srv/web/app
 find /srv/web -type f -name '*.php' -print0 | xargs -0 -r -n1 php -l >/dev/null""")
     print('Website candidate passed',candidate,'PHP',versions[0],'->',versions[1],flush=True)
+
+def source_dockerfile(kind,base):
+    """Keep the tested runtime, including previously applied security fixes.
+
+    A build can replace only the same application paths as the pinned original
+    Dockerfile. The bind mount is the disposable build context, not a host mount.
+    No package manager, external build dependency or new runtime configuration.
+    """
+    if kind=='website':
+        require(base in ('dawn-web-website','dawn-web-website:latest'),'Unexpected source base')
+        return f"""FROM {base}
+USER root
+RUN --mount=type=bind,target=/source,readonly set -eu; \\
+    rm -rf /srv/web/app /srv/web/views /srv/web/public; \\
+    install -d /srv/web/app /srv/web/views /srv/web/public/assets; \\
+    install -m 0644 /source/app/content.php /source/app/article.php /source/app/media.php /source/app/network.php /source/app/BetaGate.php /srv/web/app/; \\
+    cp -R /source/views/. /srv/web/views/; \\
+    install -m 0644 /source/public/assets/*.woff /source/public/assets/mark.svg /srv/web/public/assets/; \\
+    install -m 0644 /source/public/index.php /srv/web/public/
+USER www-data
+"""
+    require(kind=='api' and re.fullmatch(r'dawn-api-local:(?:[0-9a-f]{40}|[0-9a-f]{64}|patch-current|dev-blue|dev-green)',base),
+            'Unexpected source base')
+    return f"""FROM {base}
+USER root
+RUN --mount=type=bind,target=/source,readonly set -eu; \\
+    install -m 0644 /source/basic.py /source/broker.py /source/observe.py /source/pgstore.py /app/
+USER 32001:32001
+"""
+
+def source_archive(path,base):
+    data=source_dockerfile('website',base).encode()
+    with tarfile.open(path,'a') as archive:
+        # A Git archive must not supply our generated build instructions.
+        require('Dockerfile' not in archive.getnames(),'Unexpected build instructions')
+        member=tarfile.TarInfo('Dockerfile')
+        member.size=len(data)
+        member.mode=0o644
+        archive.addfile(member,io.BytesIO(data))
+    # Docker's stdin mode must unambiguously identify a context archive.
+    # Use gzip magic and a default root Dockerfile instead of -f plus stdin.
+    packed=str(path)+'.gz'
+    with open(path,'rb') as raw, gzip.open(packed,'wb',compresslevel=1) as output:
+        shutil.copyfileobj(raw,output)
+    return packed
+
+def source_image(image):
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}',image),'Unexpected source image ID')
+    info=json.loads(read('docker','image','inspect',image))
+    require(len(info)==1 and info[0]['Id']==image,'Image changed')
+    layers=info[0]['RootFS']['Layers']
+    require(isinstance(layers,list) and layers and all(re.fullmatch(r'sha256:[a-f0-9]{64}',x) for x in layers),
+            'Unexpected image layer inventory')
+    config=info[0]['Config']
+    return layers,{k:config.get(k) for k in ('User','Env','Entrypoint','Cmd','WorkingDir','Healthcheck','ExposedPorts','Volumes','StopSignal')}
+
+def source_capacity(image):
+    layers,_=source_image(image)
+    # One filesystem layer per source release. Leave headroom for the storage
+    # driver's limits; never prune images belonging to this or another project.
+    require(len(layers)<90,'Source layer budget reached; reviewed runtime refresh required')
+
+def source_verify(previous,candidate):
+    old,oldconfig=source_image(previous)
+    new,newconfig=source_image(candidate)
+    require(new[:len(old)]==old and len(new) in (len(old),len(old)+1),'Source candidate replaced runtime layers')
+    require(oldconfig==newconfig,'Source candidate changed runtime configuration')
+
+# Single reviewed staging baseline. Never execute infrastructure from a moving ref.
+CACHE_REV='e2f1b9ff49aa68e35e02166d7b13ba772eee4f4b'
+CACHE_HASH='5c602477087d7cd3b9c2edc8872f58a0b0b0d6a3b2b59a73d5cc6857f540f7b6'
+
+def cache_switch(candidate,previous):
+    marker=BASE/'website-revision'
+    hold=BASE/'cache-v1.attempt'
+    def compose(root):
+        return ['docker','compose','--env-file','/dev/null','-f',root/'stack/compose.yaml']
+    def image(root):
+        cid=read(*compose(root),'ps','-q','cache')
+        require(cid and read('docker','port',cid,'8080/tcp')=='127.0.0.1:18081','Check cache port')
+        return read('docker','inspect','-f','{{.Image}}',cid)
+    def replace(root):
+        extra=[]
+        if tag=='dawn-patch-cache:active':
+            override=BASE/'cache-v1-image.json'
+            write(override,json.dumps({'services':{'cache':{'image':tag}}}))
+            extra=['-f',override]
+        run(*compose(root),*extra,'up','-d','--no-build','--pull','never','--no-deps','--force-recreate',
+            '--wait','--wait-timeout','90','cache')
+        require(image(root)==current,'Unexpected cache image')
+    conf=candidate/'stack/cache.conf'
+    require(hashlib.sha256(conf.read_bytes()).hexdigest()==CACHE_HASH and not conf.is_symlink(),
+            'Unexpected cache config')
+    current=image(previous)
+    tag=read('docker','inspect','-f','{{.Config.Image}}',read(*compose(previous),'ps','-q','cache'))
+    require(tag in ('nginx:1.28-alpine','dawn-patch-cache:active'),'Unknown cache tag')
+    require(re.fullmatch('sha256:[0-9a-f]{64}',current) and
+        read('docker','image','inspect','-f','{{.Id}}',tag)==current,
+        'Cache tag drift. Keep the existing image.')
+    run('docker','run','--rm','--pull','never','--user','101:101','--read-only','--network','none',
+        '--cap-drop','ALL','--security-opt','no-new-privileges','--tmpfs','/tmp:rw,noexec,nosuid,size=80m',
+        '-v',str(conf)+':/etc/nginx/nginx.conf:ro','--entrypoint','nginx',current,'-t')
+    check()
+    require(window_deadline()==(DEV/'release-window').read_text() and marker.read_text().strip()==FPM_REV
+            and not hold.exists(),'Cache change not authorised')
+    write(hold,CACHE_REV)
+    try:
+        replace(candidate)
+        check()
+        for path in ('/','/blog/','/api/articles/latest'):
+            hdr=read('curl','-qfsS','--noproxy','*','--max-time','10','-D','-','-o','/dev/null',
+                'http://127.0.0.1:18081'+path)
+            require('x-dawn-cache-policy: get-only-v1' in hdr.lower().splitlines(),'Cache policy missing')
+        write(marker,CACHE_REV+'\n')
+    except BaseException:
+        replace(previous)
+        check()
+        raise
+    hold.rename(BASE/'cache-v1.done')
+
+def cache_upgrade(git,remote):
+    if REV!=FPM_REV or not (DEV/'release-window').is_file() or (DEV/'worker').exists():return
+    if (BASE/'cache-v1.attempt').exists() or (BASE/'cache-v1.done').exists():return
+    if (DEV/'release-window').read_text()!=window_deadline():return
+    if not (BASE/'staging-active').is_file():return
+    candidate=BASE/CACHE_REV
+    if not candidate.exists():
+        run(*git,'fetch','--quiet','--no-tags','--no-recurse-submodules',remote,'refs/pull/47/head')
+        require(read(*git,'rev-parse','FETCH_HEAD')==CACHE_REV,'Reviewed cache revision changed')
+        run(*git,'worktree','add','--detach',candidate,CACHE_REV,umask=0o022)
+    require(not candidate.is_symlink() and read('git','-C',candidate,'rev-parse','HEAD')==CACHE_REV
+        and not read('git','-C',candidate,'status','--porcelain'),'Check pinned cache worktree')
+    run(*git,'diff','--exit-code',FPM_REV,CACHE_REV,'--','stack',':(exclude)stack/cache.conf',':(exclude)stack/README.md')
+    cache_switch(candidate,SRC)
+
+def source_allowed(git,target):
+    # During rollout staging may still be on the previous reviewed stack.
+    for baseline in ((CACHE_REV,FPM_REV) if REV==CACHE_REV else (REV,)):
+        if allowed(run(*git,'diff','--no-renames','--name-only','-z',baseline,target,capture=True)):
+            return True
+    return False
+
 
 def deploy_promoted():
     require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending website patch recovery')
@@ -206,6 +352,13 @@ def deploy_promoted():
     remote="git@github.com:"+REPO+".git"
     run(*git,"fetch","--quiet","--no-tags","--no-recurse-submodules",remote,"+"+CHANNEL+":refs/dawn/staging")
     target=read(*git,"rev-parse","refs/dawn/staging^{commit}")
+    if REV==FPM_REV and (DEV/'release-window').is_file():
+        try:
+            cache_upgrade(git,remote)
+        except Exception as error:
+            print("Cache upgrade held:",type(error).__name__,file=sys.stderr,flush=True)
+            if (BASE/'cache-v1.attempt').exists():raise
+        if (BASE/'website-revision').read_text().strip()==CACHE_REV:return
     marker=BASE/"staging-active"
     failed=BASE/"staging-failed"
     prior=marker.read_text().strip() if marker.exists() else REV
@@ -214,7 +367,7 @@ def deploy_promoted():
         return
     require(not failed.exists() or failed.read_text().strip()!=target,"Release held after failure")
     run(*git,"merge-base","--is-ancestor",prior,target)
-    require(allowed(run(*git,"diff","--no-renames","--name-only","-z",REV,target,capture=True)),
+    require(source_allowed(git,target),
             "Infrastructure or database changes require a manual upgrade")
     if not run(*git,"diff","--name-only","-z",prior,target,"--","app","views","public",capture=True):
         print("No website runtime changes. Keeping",prior,"for",target)
@@ -226,29 +379,33 @@ def deploy_promoted():
     tag=read("docker","inspect","-f","{{.Config.Image}}",cid)
     require(tag in ("dawn-web-website","dawn-web-website:latest"),"Unexpected image")
     old=read("docker","inspect","-f","{{.Image}}",cid)
+    require(read('docker','image','inspect','-f','{{.Id}}',tag)==old,'Website rollback tag does not match the running container')
+    source_capacity(old)
     candidate="dawn-web-website:candidate"
     development_space()
     print("Building staging website",target,flush=True)
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
-        run(*git,"archive","--format=tar","--output="+tmp+"/build.tar",target,
-            "app","views","public","stack/Dockerfile","stack/Dockerfile.dockerignore","stack/publisher","stack/http.conf")
-        with open(tmp+"/build.tar","rb") as context:
-            sp.run(["docker","build","--target","website","-f","stack/Dockerfile","-t",candidate,"-"],
+        run(*git,"archive","--format=tar","--output="+tmp+"/build.tar",target,"app","views","public")
+        packed=source_archive(tmp+"/build.tar",tag)
+        with open(packed,"rb") as context:
+            sp.run(["docker","build","--builder","default","--pull=false","--network=none","-t",candidate,"-"],
                    stdin=context,check=True)
     development_space()
     candidate_id=read("docker","image","inspect","-f","{{.Id}}",candidate)
     try:
+        source_verify(old,candidate_id)
         website_preflight(old,candidate_id)
     except Exception:
         failed.write_text(target+"\n")
         raise
     require(active(),"Development window closed during website build")
     require(read(*dc,"ps","-q","website")==cid and
-            read("docker","inspect","-f","{{.Image}}",cid)==old,"Website changed during build")
+            read("docker","inspect","-f","{{.Image}}",cid)==old and
+            read('docker','image','inspect','-f','{{.Id}}',tag)==old,"Website changed during build")
     run("docker","tag",old,"dawn-web-website:previous")
     def activate(image):
         run("docker","tag",image,tag)
-        run(*dc,"up","-d","--no-build","--pull","never","--no-deps","--force-recreate","website")
+        run(*dc,"up","-d","--no-build","--pull","never","--no-deps","--force-recreate","--wait","--wait-timeout","90","website")
         running=read(*dc,"ps","-q","website")
         require(running and read("docker","inspect","-f","{{.Image}}",running)==image,
                 "Unexpected website image after switch")
@@ -293,6 +450,15 @@ def api_poll():
     mx_tick()
     policy_tick()
     draft_tick()
+    migration_tick()
+    migration_tick(DRONE_REQUEST)
+    permanent_drone_tick()
+    github_prepare_tick()
+    github_admin_tick()
+    github_admin_recovery_tick()
+    github_admin_form_tick()
+    github_pilot_tick()
+    check_window_update()
 
 def next_slot(names):
     require(len(set(names))==1,'Mixed API releases. Review prior deployment.')
@@ -305,6 +471,204 @@ def development_space():
     import shutil
     disk=shutil.disk_usage(read('docker','info','--format','{{.DockerRootDir}}'))
     require(disk.free>=max(4*1024**3,disk.total//10),'Insufficient Docker disk space')
+
+
+def github_prepare_tick(state=Path('/var/lib/dawn-api'),conf=Path('/etc/dawn-api')):
+    """One fixed, owner-approved Drone1 image preparation; no GitHub credentials or jobs.
+
+    This is not a general remote command mechanism. The permanent-ready standby
+    is the only applicable identity. A prior policy/attempt is never replaced.
+    """
+    import stat
+    name='drone1-github-image-prep-v1'
+    if not (DEV/'drone-permanent-v3.done').is_file():return
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.held')):return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if window_deadline()!=str(WINDOW_END) or (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    base=state/'drone-standby'
+    # The receipt verifier checks the original API source, exact standby sources,
+    # mTLS ingress, identity, approval and active deadline, not just receipt bytes.
+    def record(path):
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            info=os.fstat(f.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid in (os.geteuid(),32001) and 0<info.st_size<=4096,'Unsafe preparation evidence')
+            raw=f.read(4097)
+            require(len(raw)==info.st_size,'Preparation evidence changed')
+            return json.loads(raw)
+    def persist(path,data):
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'w') as f:json.dump(data,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+        fd=os.open(path.parent,os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    try:
+        with (DEV/'agent.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.held')):return
+            require(active() and window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            if drone_recovery_status(DEV,state,conf,read)!='permanent_verified':return
+            fp=(base/'active').read_text().strip()
+            require(re.fullmatch('[a-f0-9]{64}',fp),'Unexpected identity')
+            d=base/'orders'/fp.upper()
+            require(d.is_dir() and not d.is_symlink() and not (d/'held').exists() and not (d/'hold').exists() and not (d/'retired').exists(),'Drone unavailable')
+            now=int(time.time())
+            for kind in ('node','site'):
+                sample=record(d/('last-'+kind))
+                if type(sample.get('seen')) is not int or not 0<=now-sample['seen']<=60:return
+            # Exact existing order state, never silently replace a user's role.
+            policy=d/'policy'
+            old=record(policy) if policy.exists() else dict(revision=0,expires=0,roles=[],apps={},firewall='',migration='')
+            require(old==dict(revision=0,expires=0,roles=[],apps={},firewall='',migration=''),'Existing role, revocation or unrelated order; no automatic replacement')
+            require(read('docker','inspect','--format','{{.State.Running}}','dawn-drone-standby')=='true','Standby stopped')
+            # User selected Drone1 specifically for GitHub compute. Only the exact
+            # pinned preparation CLI receives approval for a one-hour role.
+            receipt=dict(release=name,previous=old['revision'],started=now,until=WINDOW_END)
+            persist(DEV/(name+'.attempt'),receipt)
+            r=sp.run(['docker','exec','-i','dawn-drone-standby','python3','trigger_prepare.py','prepare'],
+                     input='YES\n',text=True,capture_output=True,timeout=30)
+            require(r.returncode==0,'Fixed image preparation approval held')
+            after=record(policy)
+            require(after==dict(revision=old['revision']+1,expires=after.get('expires'),roles=['github'],apps={},firewall='',migration='')
+                    and type(after['expires']) is int and now<after['expires']<=int(time.time())+3600,'Preparation policy postflight failed')
+            persist(DEV/(name+'.done'),dict(receipt,verified=int(time.time()),expires=after['expires']))
+            print('Drone1 approved to prepare its pinned GitHub runner image; no registration or job grant',flush=True)
+    except (FileNotFoundError,BlockingIOError):return
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,sp.SubprocessError):
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists() and not (DEV/(name+'.held')).exists():
+            persist(DEV/(name+'.held'),dict(release=name,held=int(time.time())))
+        print('Drone1 image preparation held; inspect private receipt',flush=True)
+
+
+GITHUB_ADMIN_REV='840729e9b727b7b0703ecc2ca7c9c03db55e30e7fefa00ee1930977c624be258'
+GITHUB_ADMIN_FILES={
+    'github_onboarding.py':'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130',
+    'github_onboarding_wsgi.py':'ff6e0aee8af2fde516b54095a75db680e38eab8ef75ff742962b37596593a5dd',
+    'github_app_issuer.py':'503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739',
+    'nginx-github-admin.inc':'1882258f9ed796a148644c57e485b9df88cd99a8136c348ab20b41bd08e44bcf',
+    'nginx-github-admin-location.inc':'30fb80e764278f98260e0b19dff7d90cf58bd84d74f8672df46eedce10616721',
+    'activate-github-admin.sh':'15f1357781ae8e98f154b0e61a8e1257693c3aa448eb328968b2b13c6288973e',
+}
+
+def github_admin_tick():
+    # One reviewed private admin browser ingress. No App creation, JIT grants,
+    # worker or DB changes; owner completes the provider authorization link.
+    name='github-admin-v1'
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held')):return
+    if not (DEV/'drone-permanent-v3.done').is_file():return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
+    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
+    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='permanent_verified':return
+    try:
+        with (DEV/'agent.lock').open('a') as lock:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:return
+    try:
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
+            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+            try:
+                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/github-admin-release-dec24',
+                    'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
+            except sp.SubprocessError:
+                print('GitHub admin package temporarily unavailable; no activation attempted',flush=True);return
+            git=('git','--no-replace-objects','-C',checkout)
+            require(read(*git,'rev-parse','HEAD')==GITHUB_ADMIN_REV,'Reviewed GitHub admin branch changed')
+            for filename,checksum in GITHUB_ADMIN_FILES.items():
+                data=sp.check_output([*git,'cat-file','blob',GITHUB_ADMIN_REV+':migrations/drone-permanent-v3/broker/'+filename],timeout=10)
+                require(hashlib.sha256(data).hexdigest()==checksum,'GitHub admin package integrity mismatch')
+                write(payload/filename,data)
+            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            r=sp.run(['bash',payload/'activate-github-admin.sh','--approve-github-admin'],capture_output=True,text=True,timeout=150)
+            if r.returncode!=0 and 'Deployment agent busy; try when idle' in r.stderr:return
+            require(r.returncode==0 and (DEV/(name+'.done')).is_file(),'Private GitHub admin activation not verified')
+            print('Private GitHub authorization page ready; no workloads enabled',flush=True)
+    except (RuntimeError,ValueError,OSError,sp.SubprocessError):
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists():
+            write(DEV/(name+'.auto-held'),json.dumps(dict(release=name,held=int(time.time()))))
+        print('Private GitHub admin activation held; inspect receipt',flush=True)
+
+GITHUB_PILOT_REV='143e30cb508d068eddab845b14d418429062deebe97d6072a0379c6e22ecc045'
+GITHUB_PILOT_FILES={'github_reconcile.py': '99c1bd5c3162126eb22adb3b774a94500cc62323d7a46af5f6bc7181280dc21a', 'github_app_issuer.py': '503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739', 'github-pilot-fixture.sql': '651cedf1e114feff510207ad171bc37096c67344ea18ca8af6b206af48106fad', 'github_control_client.py': '4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a', 'github_onboarding.py': 'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130', 'serve_github_control.py': 'f178b5ed723aa8d6d6979259e8c590076409659d3a6f17215993298da3aa4ce5', 'standby_capacity.py': 'a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4', 'fleet-github-pilot.sql': '82e53bb5ad034b13d06f275c5e20bf7ec67cdcb0e6ac67afdafb815d3fef2874', 'github_app_issuer_v2.py': '8b206167144b89fbbc16500a2feaaa6b845007b98b2c438e70b5c90159431083', 'recover-github-admin.sh': '3a5aa45842acba04e2f82644b8d6c61392cb76f0f25ad75ef345db814ced41ed', 'activate-github-pilot.sh': '802396a94c0e38b042328220159cccfbfde5c705579345134ec5c62684ad7b9e', 'github_controller.py': '364accad4bc10f3e1a0d2baa6d85a27d5c7176089134a5718d1696c51f3edd0f'}
+
+def github_reviewed_successor(name,files,helper,action,done,revision=None,branch=None,pins=None):
+    # Exact reviewed private package only. Not a general remote executor.
+    revision=revision or GITHUB_PILOT_REV; branch=branch or 'review/github-admin-recovery-pilot-release-dec24'; pins=pins or GITHUB_PILOT_FILES
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held','.failed')):return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
+    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
+    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='permanent_verified':return
+    try:
+        with (DEV/'agent.lock').open('a') as lock:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:return
+    try:
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
+            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+            try:
+                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch',branch,'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
+            except sp.SubprocessError:
+                print(name,'reviewed package temporarily unavailable',flush=True);return
+            git=('git','--no-replace-objects','-C',checkout)
+            require(read(*git,'rev-parse','HEAD')==revision,'Reviewed private branch changed')
+            for filename in files:
+                path=('migrations/'+filename if filename=='fleet-github-pilot.sql' else 'tests/fleet/'+filename if filename=='github-pilot-fixture.sql' else 'migrations/drone-permanent-v3/broker/'+filename)
+                data=sp.check_output([*git,'cat-file','blob',revision+':'+path],timeout=10)
+                require(hashlib.sha256(data).hexdigest()==pins[filename],'Private candidate hash mismatch')
+                write(payload/filename,data)
+            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            r=sp.run(['bash',payload/helper,action],capture_output=True,text=True,timeout=600 if name=='github-pilot-v1' else 150)
+            if r.returncode!=0 and 'Deployment agent busy; try when idle' in r.stderr:return
+            require(r.returncode==0 and (DEV/done).is_file(),'Reviewed successor failed')
+            print(name,'activation verified',flush=True)
+    except (RuntimeError,ValueError,OSError,sp.SubprocessError):
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/done).exists():write(DEV/(name+'.auto-held'),json.dumps(dict(release=name,held=int(time.time()))))
+        print(name,'held; inspect specific receipt, no automatic replay',flush=True)
+
+
+def github_admin_recovery_tick():
+    if not (DEV/'github-admin-v1.attempt').is_file() or (DEV/'github-admin-v1.done').exists():return
+    if not (DEV/'github-admin-backup.SsjJtP/api.next').is_file():return
+    github_reviewed_successor('github-admin-v1.recovery',('recover-github-admin.sh',),'recover-github-admin.sh','--approve-github-admin-recovery','github-admin-v1.recovery.done')
+
+
+GITHUB_FORM_REV='b32dee6c5b97051b5fede100e385c016923df3c773128f5750e66d1dc5b3a706'
+GITHUB_FORM_FILES={
+ 'github_onboarding.py':'aaf7a062f8ab155cd9cfb661612998ddf4dba05f470540f7b46a078d26dec52b',
+ 'github_onboarding_wsgi.py':'77cacb18c8941b5e4b12f6f4535f16990d2f6184f84d6480e1cde5e8aee1f90c',
+ 'nginx-github-admin-location-v2.inc':'ac8f22b21784c0f3172ed1df409a115e86170ffbb0bbb4472a8dfd83ec6267cb',
+ 'activate-github-admin-form-v2.sh':'17c0552058b48331a931717c66d8bd6cf040a79833f00020f760c03ed5bedf24',
+}
+
+def github_admin_form_tick():
+    if not (DEV/'github-admin-v1.recovery.done').is_file():return
+    github_reviewed_successor('github-admin-form-v2',tuple(GITHUB_FORM_FILES),'activate-github-admin-form-v2.sh','--approve-github-admin-form-v2','github-admin-form-v2.done',revision=GITHUB_FORM_REV,branch='review/github-admin-form-origin-dec24',pins=GITHUB_FORM_FILES)
+
+
+def github_pilot_tick():
+    if not (DEV/'github-admin-form-v2.done').is_file():return
+    if not (DEV/'drone1-github-image-prep-v1.done').is_file():return
+    if not ((DEV/'github-admin-v1.done').is_file() or (DEV/'github-admin-v1.recovery.done').is_file()):return
+    # Owner must have actually completed the existing private App installation
+    # verification. No reading key material, no role demand before authorization.
+    try:
+        import stat
+        root=Path('/var/lib/dawn-api/github-issuer/private')
+        info=(root/'installation-status.json').stat(follow_symlinks=False)
+        if not (stat.S_ISREG(info.st_mode) and info.st_uid==32007 and info.st_size<=1024 and not info.st_mode&0o077):return
+        approval=json.loads((root/'installation-status.json').read_text())
+        if approval.get('status')!='verified' or type(approval.get('checked')) is not int or not 0<=time.time()-approval['checked']<=3600:return
+        if not (root/'app.json').is_file() or (root/'app.json').is_symlink():return
+    except (OSError,ValueError,TypeError):return
+    github_reviewed_successor('github-pilot-v1',tuple(f for f in GITHUB_PILOT_FILES if f!='recover-github-admin.sh'),'activate-github-pilot.sh','--approve-github-pilot','github-pilot-v1.done')
 
 def api_release():
     require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
@@ -343,23 +707,32 @@ def api_release():
     slot=next_slot(list(old.values()))
     require(len(digests)==1 and read('docker','image','inspect','-f','{{.Id}}',name) in digests,
             'API rollback tag does not match the running containers')
+    base='dawn-api-local:'+next(iter(old.values()))
+    previous=next(iter(digests))
+    source_capacity(previous)
     image='dawn-api-local:'+slot
     development_space()
     with tempfile.TemporaryDirectory(dir=DEV) as tmp:
-        import shutil
-        for name in (*API_FILES,'relay.py','worker/enroll.py','enrollment/authority.py','enrollment/server.py',
-                     'debian/tasks.py','debian/Dockerfile','debian/Dockerfile.dockerignore'):
-            dst=Path(tmp)/name
-            dst.parent.mkdir(exist_ok=True)
-            if name in API_FILES:
-                dst.write_bytes(sp.check_output([*git,'show',target+':'+name]))
-            else: shutil.copyfile(src/name,dst)
-        run('docker','build','-t',image,'-f',Path(tmp)/'debian/Dockerfile',tmp)
-    run('docker','run','--rm','--network','none','--read-only','--cap-drop','ALL',image,
-        'python3','-c','import basic,broker,observe,pgstore; assert callable(basic.application) and callable(broker.worker_api)')
+        for filename in API_FILES:
+            (Path(tmp)/filename).write_bytes(sp.check_output([*git,'show',target+':'+filename]))
+        dockerfile=Path(tmp)/'Dockerfile.dawn-source'
+        dockerfile.write_text(source_dockerfile('api',base))
+        run('docker','build','--builder','default','--pull=false','--network=none','-t',image,'-f',dockerfile,tmp)
     development_space()
     candidate_id=read('docker','image','inspect','-f','{{.Id}}',image)
     require(re.fullmatch(r'sha256:[a-f0-9]{64}',candidate_id),'Unexpected candidate image ID')
+    try:
+        source_verify(previous,candidate_id)
+        run('docker','run','--rm','--pull','never','--network','none','--read-only','--cap-drop','ALL',candidate_id,
+            'python3','-c','import basic,broker,observe,pgstore; assert callable(basic.application) and callable(broker.worker_api)')
+    except Exception:
+        write(failed,target)
+        raise
+    require(read('docker','image','inspect','-f','{{.Id}}',base)==previous,'API rollback tag changed during build')
+    for service in services:
+        cid=read(*dc,'ps','-q',service)
+        require(read('docker','inspect','-f','{{.Config.Image}} {{.Image}}',cid)==base+' '+previous,
+                'API changed during build')
     def up(service,revision):
         os.environ['DAWN_REV']=revision
         run(*dc,'up','-d','--wait','--wait-timeout','100','--no-build','--no-deps','--force-recreate',service)
@@ -394,7 +767,10 @@ def api_release():
 
 def active():
     expiry=DEV/'until'
-    return expiry.is_file() and time.time()<int(expiry.read_text())
+    if not expiry.is_file():return False
+    end=int(expiry.read_text())
+    if (DEV/'worker').exists():end=min(end,WINDOW_END)
+    return time.time()<end
 
 def worker_update():
     source=WORKER/'update.sh'
@@ -405,6 +781,8 @@ def worker_update():
 
 def stop():
     (DEV/'until').unlink(missing_ok=True)
+    for key in ('release-window','migration-approval.json'):
+        (DEV/key).unlink(missing_ok=True)
     for role in ('site','api','worker'):
         timer='dawn-dev@'+role+'.timer'
         if (DEV/role).exists():
@@ -458,9 +836,37 @@ WantedBy=timers.target
     print('Development mode expires',time.strftime('%Y-%m-%d %H:%M UTC',time.gmtime(until)))
 
 ORIGINAL_DEV='3602a814e91964c8b8102a689554bf95f1686ac597e9b1737ae4f563caa0cc20'
-PATCH_REV='dfa333726d0344ba003b0adb0e8e95670a0947e311d727457cc47217190baaf2'
-PATCH_SHA='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
+PATCH_REV='58397f6d39da79854ead032adc2c2c4b1f11e0074fa2935db5b9e8f859481d3c'
+PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
 PATCH_PATH=Path('/opt/dawn-patch/patch.py')
+
+def refresh_predecessors():
+    # Accepted only for this one-time server refresh. Never trust host input as a pin.
+    return (
+        ORIGINAL_DEV,
+        '148d359ebb199e05315ccae404a94041e6865fef266e9e691a44e6b46b2dbdde',  # confirmed admin recovery predecessor
+        'b9ade40f5510a1fb2bf47000a974589d7936d7de70f3d9dd506346ad412081d8',  # confirmed admin activation predecessor
+        'b24e049312df327cab6fce5aca8140c726d2b8eb244d48ff6b1db739e5b36209',  # reviewed image preparation predecessor
+        '9db26730662dd8d54ae75ce608441d5c85d1f6865884bdb0ac705040207733e4',  # verified permanent broker predecessor
+        'dbc236a39467863608641f59fe10e9b472ccc163c623a6fb012a0dae19d917cb',  # verified running December predecessor
+        'df221c564e9e05ad62c500bcb08b7abc5e095477de597fbd613be7af7263c476',
+        '98af7c70dfb3b43afcae3255a730c7fc0425fd2862d4aa232e677f1e9889c94a',
+        'ff91464b26aa58ae629d8d629e4d561b39fc29354b60f346a29ad320bbbaef02',
+        '3995451d9a99964098f3e6dcbc65acd7018f200c2203d50e261b85523a510fa6',
+        '009ce2fb944e2c38a0568a638cb80d0a69512f2efdcc1ebb8d0a07a48a500282',
+        'aaf7a0a97af9e83ec5df43dfb20d525c1e97a4ffcfcf55a7aaee82c63dda427b',
+        '320697f668a7c446a76248b2fcd765bbbaaace6ed94ea975448edd5e613e1628',
+        '00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414',
+        '726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116',
+        '4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497',
+        '7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e',
+        '282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a',
+        'fb165f5ee9778bcca39e49e9f8b99f58d51606efb08a9e74cacfefbd5963a6b8',
+        '54ca56b364d942897795fddcf341191723772ded07ee382c2e05f3c83c31a9ff',
+        '1e19797af514a937c9faa20c8ef68cada9857010ce2f101aadc6c990f7c920e1',  # FPM #15
+        '2a6715836125838def66a12d466caf0cc09c39afeeb2989d21669bde8efef8ff',  # FPM #16
+        '0a4a617be42a15b87d38ca6178919d6c8efb45595cbb78341e940f590ea80f5a',  # source-only #23
+    )
 
 def refresh_server():
     # Replace the polling executable only. No timer commands or deadline writes.
@@ -473,11 +879,15 @@ def refresh_server():
     require(live.is_file() and not live.is_symlink(),'Unexpected development executable')
     updated=Path(__file__).read_bytes()
     if live.read_bytes()==updated:return
-    require(hashlib.sha256(live.read_bytes()).hexdigest() in (ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a'),'Unrecognised installed updater')
+    installed=live.read_bytes()
+    fingerprint=hashlib.sha256(installed).hexdigest()
+    require(fingerprint in refresh_predecessors(),
+            'Unrecognised installed updater SHA-256: '+fingerprint)
     if PATCH_PATH.exists():
         require(hashlib.sha256(PATCH_PATH.read_bytes()).hexdigest()==PATCH_SHA,'Update patch.py first')
     require(active(),'Development window has closed')
-    write(DEV/'dev.previous',live.read_bytes())
+    require(live.read_bytes()==installed,'Updater changed during refresh')
+    write(DEV/'dev.previous',installed)
     write(live,updated,0o700)
     print('Updated server polling code. Development deadline unchanged.')
 
@@ -591,6 +1001,497 @@ def policy_tick():
         os.replace(attempt,done)
         print('Policy release verified',rev,flush=True)
 
+# Only literal release IDs cross from the active staging tree. All executable
+# identities and arguments are fixed in the locally installed catalog.
+DRONE_REQUEST='migrations/drone-request.txt'
+MIGRATIONS={
+    'drone-standby-v1': (
+        'faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431',
+        'migrations/drone-standby-v1.sh',
+        'c19b63bb2fcac6e712f788d6ef256f159261a2af0938e8baf866857cd721ad96',
+    ),
+    'history-v1': (
+        '876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a',
+        'migrations/history.sh',
+        '685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53',
+    ),
+}
+MIGRATION_REQUEST='migrations/agent-request.txt'
+
+# This bootstrap is deliberately scoped to the December development window.
+# No new timers, host credentials or writes to the original expiry file.
+WINDOW_END=1798250217
+INSTALLER='AngeliqueDawnbringer/install-scripts'
+WORKFLOW_HASH='62a578d546e4f317c3afc9ea76fa3a99ee209955e22fb077236105e70af3cc24'
+
+WORKER_UPDATERS=(
+    '272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff',
+    '129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1',
+)
+WORKER_PENDING=Path('/var/lib/dawn-manager/pending')
+
+def worker_ready():
+    return not any(p.exists() for p in (PATCH_PATH.parent/'worker.pending',WORKER_PENDING,WORKER/'.refresh-base'))
+
+def arm_worker_window(expected=None):
+    require(DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o077
+            and (DEV/'worker').is_file() and not any((DEV/k).exists() for k in ('site','api','migration-approval.json')),
+            'Existing private worker window required')
+    deadline=window_deadline()
+    require(DROP.is_file() and not DROP.is_symlink() and
+            DROP.read_text().splitlines()==['[Service]','ExecStart=','ExecStart=/usr/bin/python3 -I /opt/dawn-dev/dev.py --worker-update'],
+            'Unexpected worker development override')
+    require(read('systemctl','is-active','dawn-dev@worker.timer')=='active','Worker timer unavailable')
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        live=DEV/'dev.py'
+        source=WORKER/'update.sh'
+        require(all(p.is_file() and not p.is_symlink() and p.stat().st_uid==os.geteuid()
+                    and not p.stat().st_mode&0o022 for p in (live,source)),'Unsafe worker files')
+        require(hashlib.sha256(source.read_bytes()).hexdigest() in WORKER_UPDATERS,
+                'Worker source updater needs review')
+        current=live.read_bytes()
+        candidate=Path(__file__).read_bytes()
+        opt=DEV/'release-window'
+        if expected is not None:
+            require(expected==deadline and opt.read_text()==deadline,'Worker window changed')
+        if current!=candidate:
+            require(hashlib.sha256(current).hexdigest() in refresh_predecessors(),'Unrecognized development agent')
+            write(DEV/'dev.previous',current)
+        require(worker_ready() and window_deadline()==deadline and live.read_bytes()==current,
+                'Worker recovery, deadline or updater changed')
+        if current!=candidate:write(live,candidate,0o700)
+        if expected is None:write(opt,deadline)
+    if expected is None:
+        run('systemctl','start','--no-block','dawn-dev@worker.service')
+    print('Worker agent enabled until',time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(int(deadline))))
+
+def window_deadline():
+    until=(DEV/'until').read_text().strip()
+    if (DEV/'worker').exists() and re.fullmatch('[0-9]{10}',until):
+        until=str(min(int(until),WINDOW_END))
+    require(re.fullmatch('[0-9]{10}',until) and time.time()<int(until)<=WINDOW_END,
+            'Original window expired or changed')
+    return until
+
+def arm_window():
+    deadline=window_deadline()
+    require(read('systemctl','is-active','dawn-dev@api.timer')=='active','API timer unavailable')
+    enable_migrations(deadline)
+    require(window_deadline()==deadline,'Deadline changed during installation')
+    write(DEV/'release-window',deadline)
+    run('systemctl','start','--no-block','dawn-dev@api.service')
+    print('Agent updates and migration checks enabled until',time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(int(deadline))))
+
+def release_fetch(url):
+    return sp.check_output(['curl','-qfsS','--proto','=https','--max-time','12',
+        '--max-filesize','262144','-H','User-Agent: Dawnbringer-agent',url],timeout=16)
+
+def window_update():
+    opt=DEV/'release-window'
+    if not opt.is_file() or not active():return
+    deadline=window_deadline()
+    if opt.read_text()!=deadline:return
+    if (DEV/'worker').exists() and not worker_ready():return
+    if any((PATCH_PATH.parent/(k+'.pending')).exists() for k in ('web','api')):return
+    live=DEV/'dev.py'
+    require(DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid() and not DEV.stat().st_mode&0o077
+            and not live.is_symlink() and live.is_file(),'Unsafe updater location')
+    installed=live.read_bytes()
+    if installed!=Path(__file__).read_bytes():return
+    api='https://api.github.com/repos/'+INSTALLER
+    response=json.loads(release_fetch(api+'/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
+    runs=response['workflow_runs']
+    if not runs:return
+    r=runs[0]
+    if r['status']!='completed' or r['conclusion']!='success':return
+    revision=r['head_sha']
+    require(r['workflow_id']==462593177 and r['path']=='.github/workflows/dawn.yml'
+        and r['head_branch']=='main' and r['event']=='push' and r['actor']['id']==7858578
+        and r['repository']['id']==1505700211 and r['head_repository']['id']==1505700211
+        and re.fullmatch('[a-f0-9]{64}',revision),'Untrusted installer release')
+    number=r['run_number']
+    marker=DEV/'release-number'
+    if type(number)!=int or number<=max(165,int(marker.read_text()) if marker.exists() else 0):return
+    raw='https://raw.githubusercontent.com/'+INSTALLER+'/'+revision+'/'
+    release=json.loads(release_fetch(raw+'agent-release.json'))
+    sha=lambda data:hashlib.sha256(data).hexdigest()
+    if release['to']==sha(installed):return
+    require(release=={'from':sha(installed),'to':release['to'],'until':WINDOW_END}
+            and re.fullmatch('[a-f0-9]{64}',release['to']),'Wrong agent predecessor or window')
+    require(sha(release_fetch(raw+'.github/workflows/dawn.yml'))==WORKFLOW_HASH,'Workflow changed')
+    candidate=release_fetch(raw+'site.py')
+    require(sha(candidate)==release['to'] and
+            (release['to']+'  site.py') in release_fetch(raw+'SHA256SUMS').decode().splitlines(),
+            'Agent checksum mismatch')
+    compile(candidate,'site.py','exec')
+    # The successor verifies the predecessor again before doing its atomic swap.
+    with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+        path=Path(tmp)/'site.py'
+        write(path,candidate)
+        require(window_deadline()==deadline and opt.read_text()==deadline and live.read_bytes()==installed,
+                'Window or installed agent changed during download')
+        run('/usr/bin/python3','-I',str(path),'--accept-window-release',deadline)
+        require(live.read_bytes()==candidate and window_deadline()==deadline,'Agent activation failed')
+        write(marker,str(number))
+        print('Updated deployment agent',revision,'original expiry',deadline)
+
+def check_window_update():
+    try:
+        window_update()
+    except Exception as error:
+        # Temporary release feed errors must not block a verified deployment.
+        print('Agent update held:',type(error).__name__,file=sys.stderr,flush=True)
+
+def migration_approval():
+    deadline=window_deadline()
+    return json.dumps(dict(until=deadline,catalog=MIGRATIONS),sort_keys=True)
+
+def enable_migrations(expected=None):
+    require(active() and DEV.resolve()==DEV and DEV.stat().st_uid==os.geteuid()
+        and not DEV.stat().st_mode&0o077 and not (DEV/'worker').exists(),
+        'Active private API host required')
+    approval=migration_approval()
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if expected is not None:
+            require(window_deadline()==expected,'Original window changed')
+        refresh_server()
+        require(active() and migration_approval()==approval,'Development window changed')
+        write(DEV/'migration-approval.json',approval)
+    print('Migration catalog enabled for the existing API timer. Deadline unchanged.')
+
+# The December recovery is a specific receipt recognizer, not retry authority.
+# Keep this implementation identical in site.py and monitor.py: the installed
+# development agent is standalone and cannot import the diagnostic module.
+DRONE_RECOVERY_ORIGINAL_INC_SHA='77dfff636032e87ecf2d42eb0b8e26f3c5f54bb9814ad151f05dbb59a9e16d2a'
+
+def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_root=Path('/var/backups')):
+    """Match the exact reviewed recovery and current standby runtime, read-only."""
+    import hashlib
+    import stat
+    old_helper='c19b63bb2fcac6e712f788d6ef256f159261a2af0938e8baf866857cd721ad96'
+    new_helper='fa6c07f8d0920cd934b1a3dc902bd30f9c14be832466570a4ced29649e88a6a8'
+    rev='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431'
+    review='8355fa44918ec9406370febecb491e46e18dcae23ef523cdfee1cc0dd507f774'
+    cutoff='1798250217'
+    name='drone-standby-v1'
+    def fixed(path,limit=4096,private=False,owners=(0,)):
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            before=os.fstat(f.fileno())
+            if not (stat.S_ISREG(before.st_mode) and before.st_uid in owners
+                    and not before.st_mode&0o022 and (not private or stat.S_IMODE(before.st_mode)==0o600)
+                    and 0<before.st_size<=limit):
+                raise ValueError('unsafe evidence')
+            data=f.read(limit+1)
+            after=os.fstat(f.fileno())
+            attrs=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_uid,s.st_mode)
+            if attrs(before)!=attrs(after) or attrs(after)!=attrs(os.stat(path,follow_symlinks=False)) or len(data)!=after.st_size:
+                raise ValueError('changed evidence')
+            return data
+    def snapshot():
+        return tuple(fixed(dev/(name+suffix),private=True) for suffix in
+                     ('.attempt','.recovery.attempt','.recovery.done'))
+    def absent(path):
+        return not os.path.lexists(path)
+    try:
+        # Receipt alone cannot suppress a hold or grant any workload.
+        permanent=dev/'drone-permanent-v3.done'
+        permanent_attempt=dev/'drone-permanent-v3.attempt'
+        successor=os.path.lexists(permanent)
+        if os.path.lexists(permanent_attempt) and not successor:return 'permanent_held'
+        pilot_attempt=dev/'github-pilot-v1.attempt';pilot_done=dev/'github-pilot-v1.done';pilot=os.path.lexists(pilot_done)
+        if os.path.lexists(pilot_attempt) and not pilot:return 'pilot_held'
+        if pilot and not successor:return 'pilot_unconfirmed'
+        if not (dev/(name+'.recovery.done')).exists():
+            return 'recovery_held' if os.path.lexists(dev/(name+'.recovery.attempt')) else 'unconfirmed'
+        for directory in (dev,state/'drone-standby'):
+            info=os.stat(directory,follow_symlinks=False)
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022):
+                return 'recovery_unconfirmed'
+        before=snapshot()
+        original,start,done=map(json.loads,before)
+        oldhash=hashlib.sha256(before[0]).hexdigest()
+        archive=dev/(name+'.failed-'+oldhash+'.json')
+        if fixed(archive,private=True)!=before[0]:return 'recovery_unconfirmed'
+        when=int(time.time() if now is None else now)
+        if not (set(original)=={'release','revision','sha256','until','started'} and
+                original['release']==name and original['revision']==rev and
+                original['sha256']==old_helper and original['until']==cutoff and
+                type(original['started']) is int):
+            return 'recovery_unconfirmed'
+        expected=dict(release=name+'-recovery',revision=rev,review=review,sha256=new_helper,
+                      old_attempt_sha256=oldhash,until=cutoff,started=start.get('started'))
+        if start!=expected or type(start['started']) is not int:return 'recovery_unconfirmed'
+        verified=done.get('verified')
+        if not (done==dict(start,verified=verified) and type(verified) is int and
+                0<original['started']<=start['started']<=verified<=when and verified<int(cutoff)):
+            return 'recovery_unconfirmed'
+        if successor:
+            next_before=(fixed(permanent_attempt,private=True),fixed(permanent,private=True))
+            start2,done2=map(json.loads,next_before)
+            expected2=dict(release='drone-permanent-v3',previous=hashlib.sha256(before[2]).hexdigest(),
+                           deadline=int(cutoff),started=start2.get('started'))
+            if (start2!=expected2 or type(start2.get('started')) is not int
+                or done2!=dict(start2,verified=done2.get('verified')) or type(done2.get('verified')) is not int
+                or not verified<=start2['started']<=done2['verified']<=when or done2['verified']>=int(cutoff)):
+                return 'permanent_unconfirmed'
+        if pilot:
+            pilot_before=(fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))
+            pstart,pdone=map(json.loads,pilot_before)
+            backup_path=pstart.get('backup')
+            if not (type(backup_path) is str and Path(backup_path).parent==pilot_backup_root and re.fullmatch(r'dawn-github-pilot\.[a-zA-Z0-9]{8}',Path(backup_path).name)
+                    and pstart==dict(release='github-pilot-v1',started=pstart.get('started'),deadline=int(cutoff),backup=backup_path,
+                      standby_sha256='a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4',client_sha256='4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a')
+                    and type(pstart.get('started')) is int and pdone==dict(pstart,verified=pdone.get('verified'))
+                    and type(pdone.get('verified')) is int and done2['verified']<=pstart['started']<=pdone['verified']<=when
+                    and pdone['verified']<int(cutoff)):
+                return 'pilot_unconfirmed'
+            if hashlib.sha256(fixed(Path(backup_path)/'standby.py',65536)).hexdigest()!='501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71':return 'pilot_unconfirmed'
+        # Match the original host and deadline, never extend the window.
+        if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
+                fixed(dev/'release-window').decode().strip()!=cutoff):
+            return 'recovery_unconfirmed'
+        approval=json.loads(fixed(dev/'migration-approval.json',65536,private=True))
+        expected_catalog={
+            name:[rev,'migrations/drone-standby-v1.sh',old_helper],
+            'history-v1':['876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a',
+                          'migrations/history.sh','685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53']}
+        if approval!=dict(until=cutoff,catalog=expected_catalog):
+            return 'recovery_unconfirmed'
+        if not absent(dev.parent/'dawn-patch/api.pending'):return 'recovery_unconfirmed'
+        if not absent(dev/(name+'.done')):return 'recovery_unconfirmed'
+        if any(not absent(p) for p in (dev/'history-v1.attempt',dev/'policy-v1.attempt',
+                                      dev/'api-failed',dev/'mx.request',dev/'worker')):
+            return 'recovery_unconfirmed'
+        base=state/'drone-standby'
+        fp=fixed(base/'active').decode().strip()
+        if not re.fullmatch('[a-f0-9]{64}',fp) or fixed(state/'decisions'/fp,owners=(0,32003)).decode().strip()!='approve':
+            return 'recovery_unconfirmed'
+        original_config=fixed(base/'original.inc',65536)
+        if hashlib.sha256(original_config).hexdigest()!=DRONE_RECOVERY_ORIGINAL_INC_SHA:
+            return 'recovery_unconfirmed'
+        # Reconstruct the one reviewed route transformation from the original include,
+        # without storing a device identifier or private configuration in this source.
+        src=original_config.decode()
+        first=src.index('location = /exchange {')
+        last=src.index('\n}',first)+2
+        block=src[first:last]
+        match='    if ($ssl_client_verify != SUCCESS) { return 403; }'
+        dest='http://unix:/var/lib/dawn-api/sockets/broker/http.sock:/exchange'
+        if block.count(match)!=1 or block.count(dest)!=1:return 'recovery_unconfirmed'
+        extra=block.replace('location = /exchange','location @dawn_drone').replace(dest,'http://unix:/var/lib/dawn-api/sockets/drone-standby/http.sock')
+        extra=extra.replace('    proxy_cache off;', '    proxy_cache off;\n    proxy_buffering off;\n    proxy_max_temp_file_size 0;')
+        route=match+'\n    error_page 418 = @dawn_drone;\n    if ($ssl_client_s_dn = "CN=dawn-'+fp[:16]+'") { return 418; }'
+        reviewed_config=(src[:first]+block.replace(match,route)+src[last:]+'\n'+extra+'\n').encode()
+        config=fixed(base/'activated.inc',65536)
+        if config!=reviewed_config or config!=fixed(conf/'workers.inc',65536):return 'recovery_unconfirmed'
+        image=fixed(base/'image').decode().strip()
+        if not re.fullmatch('sha256:[a-f0-9]{64}',image):return 'recovery_unconfirmed'
+        core_cmd=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
+                  '--filter','label=com.docker.compose.service=broker')
+        ext_cmd=('docker','ps','--no-trunc','-q','--filter','name=^/dawn-drone-standby$')
+        core,extra=read_cmd(*core_cmd),read_cmd(*ext_cmd)
+        if not (all(re.fullmatch('[a-f0-9]{64}',v) for v in (core,extra)) and core!=extra):
+            return 'recovery_unconfirmed'
+        core_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.Health.Status}} {{.State.StartedAt}}',core)
+        ext_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',extra)
+        core_before,ext_before=read_cmd(*core_inspect),read_cmd(*ext_inspect)
+        if not (re.fullmatch(re.escape(image)+' true healthy [0-9T:Z.+-]+',core_before) and
+                re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ext_before)):
+            return 'recovery_unconfirmed'
+        identity_cmd=('docker','inspect','--format','{{range .Config.Env}}{{if eq (index (split . "=") 0) "DRONE_FP"}}{{println .}}{{end}}{{end}}',extra)
+        if read_cmd(*identity_cmd)!='DRONE_FP='+fp:return 'recovery_unconfirmed'
+        expected_core=dict(zip(('/app/basic.py','/app/broker.py','/app/observe.py','/app/pgstore.py'),
+            ('38ee4303065ea43f385773c3b694892ef6a5e2f8a6c85733586d65ab57fa5d87',
+             'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
+             'd3b966ed8d4e323657cd320521d64711c6268b0858b3f40880327f9184bb48dc',
+             '38c3f495dfb158fb0da85da0f7ff3d2899f311b141796b2f72ad8297c3d4221e')))
+        expected_ext={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aaca33e1e6af5d153c9a458c1b4ee',
+                      '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
+                      '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
+        if successor:expected_ext.update({'/dawn-extension/prepare_order.py': 'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c', '/dawn-extension/github-prep.json': 'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14', '/dawn-extension/trigger_prepare.py': 'd75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f', '/dawn-extension/fleet_control.py': '29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646', '/dawn-extension/fleet_admin.py': '24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd', '/dawn-extension/permanent-prep.json': '19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e', '/dawn-extension/fleet-release-v2.json': 'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6', '/dawn-extension/standby.py': '501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71'})
+        if pilot:
+            expected_ext.update({'/dawn-extension/standby.py':'a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4',
+                                 '/dawn-extension/github_control_client.py':'4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a'})
+            ctl=read_cmd('docker','ps','--no-trunc','-q','--filter','name=^/dawn-github-fleet-control$')
+            if not re.fullmatch('[a-f0-9]{64}',ctl) or ctl in (core,extra):return 'pilot_unconfirmed'
+            ctl_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',ctl)
+            ctl_before=read_cmd(*ctl_inspect)
+            if not re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ctl_before):return 'pilot_unconfirmed'
+            ctl_hashes={'/issuer/github_controller.py':'364accad4bc10f3e1a0d2baa6d85a27d5c7176089134a5718d1696c51f3edd0f',
+                        '/issuer/github_app_issuer.py':'503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739',
+                        '/issuer/github_app_issuer_v2.py':'8b206167144b89fbbc16500a2feaaa6b845007b98b2c438e70b5c90159431083',
+                        '/issuer/github_reconcile.py':'99c1bd5c3162126eb22adb3b774a94500cc62323d7a46af5f6bc7181280dc21a',
+                        '/issuer/github_onboarding.py':'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130',
+                        '/issuer/serve_github_control.py':'f178b5ed723aa8d6d6979259e8c590076409659d3a6f17215993298da3aa4ce5'}
+            if read_cmd('docker','exec',ctl,'sha256sum',*ctl_hashes).splitlines()!=[h+'  '+p for p,h in ctl_hashes.items()]:return 'pilot_unconfirmed'
+        for cid,expected_hashes in ((core,expected_core),(extra,expected_ext)):
+            rows=read_cmd('docker','exec',cid,'sha256sum',*expected_hashes).splitlines()
+            if rows!=[h+'  '+p for p,h in expected_hashes.items()]:return 'recovery_unconfirmed'
+        socket=state/'sockets/drone-standby/http.sock'
+        if not socket.is_socket():return 'recovery_unconfirmed'
+        # This fixed invalid request exercises only the deny path; no credentials.
+        if read_cmd('curl','-qsS','--max-time','5','--unix-socket',str(socket),'-d','{}',
+                    '-o','/dev/null','-w','%{http_code}','http://localhost/exchange')!='403':
+            return 'recovery_unconfirmed'
+        if (snapshot()!=before or fixed(archive,private=True)!=before[0] or
+            fixed(dev/'api-active').decode().strip()!=rev or fixed(dev/'until').decode().strip()!=cutoff or
+            fixed(conf/'workers.inc',65536)!=config or
+            json.loads(fixed(dev/'migration-approval.json',65536,private=True))!=approval or
+            fixed(dev/'release-window').decode().strip()!=cutoff or
+            not absent(dev.parent/'dawn-patch/api.pending') or not absent(dev/(name+'.done')) or
+            fixed(base/'active').decode().strip()!=fp or fixed(base/'original.inc',65536)!=original_config or fixed(base/'activated.inc',65536)!=config or
+            read_cmd(*identity_cmd)!='DRONE_FP='+fp or
+            fixed(state/'decisions'/fp,owners=(0,32003)).decode().strip()!='approve' or
+            (read_cmd(*core_cmd),read_cmd(*ext_cmd))!=(core,extra) or
+            (read_cmd(*core_inspect),read_cmd(*ext_inspect))!=(core_before,ext_before)):
+            return 'recovery_unconfirmed'
+        if successor:
+            if (fixed(permanent_attempt,private=True),fixed(permanent,private=True))!=next_before:return 'permanent_unconfirmed'
+            if pilot and ((fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))!=pilot_before or read_cmd(*ctl_inspect)!=ctl_before):return 'pilot_unconfirmed'
+            return 'permanent_verified'
+        return 'recovery_verified'
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
+        return 'recovery_unconfirmed'
+
+
+
+
+GITHUB_PREP_REV='0f444dadeaebf102b2513d4949d54b1def028f8289edc7f85d5b6030fd3b8774'
+GITHUB_PREP_MONITOR_REV='fb9eb18774f38f53b14c8c7a92c94ef3b07260500504953eb002bceae0bcb712'
+GITHUB_PREP_MONITOR_SHA='f6667289c766772554952e0d9e47b287f8834bd4e657d16520c3b62153234952'
+GITHUB_PREP_FILES={
+    'prepare_order.py':'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c',
+    'github-prep.json':'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14',
+    'trigger_prepare.py':'d75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f',
+    'fleet_control.py':'29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646',
+    'fleet_admin.py':'24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd',
+    'permanent-prep.json':'19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e',
+    'fleet-release-v2.json':'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6',
+    'standby.py':'501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71',
+    'activate-permanent.sh':'fda7def63296d9c1ba7625aeb6839e5ac214ca98e3a2147f4f3d5aef9b5d02ba',
+}
+def permanent_drone_tick():
+    # One reviewed preparation-only successor; not a new general release executor.
+    # This runs only on the already opted-in API host under the original window.
+    name='drone-permanent-v3'
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held')):return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
+    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
+    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='recovery_verified':return
+    # Avoid racing the main deployment lock. The helper takes this lock itself.
+    try:
+        with (DEV/'agent.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:return
+    try:
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
+            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+            try:
+                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/permanent-drone-agent-dec24',
+                    'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
+            except sp.SubprocessError:
+                print('Permanent drone package temporarily unavailable; no activation attempted',flush=True)
+                return
+            git=('git','--no-replace-objects','-C',checkout)
+            require(read(*git,'rev-parse','HEAD')==GITHUB_PREP_REV,'Reviewed preparation branch changed')
+            for filename,checksum in GITHUB_PREP_FILES.items():
+                data=sp.check_output([*git,'cat-file','blob',GITHUB_PREP_REV+':migrations/drone-permanent-v3/broker/'+filename],timeout=10)
+                require(hashlib.sha256(data).hexdigest()==checksum,'Preparation package hash mismatch')
+                write(payload/filename,data)
+            try:
+                monitor=release_fetch('https://raw.githubusercontent.com/'+INSTALLER+'/'+GITHUB_PREP_MONITOR_REV+'/monitor.py')
+            except sp.SubprocessError:
+                print('Reviewed monitor temporarily unavailable; no activation attempted',flush=True)
+                return
+            require(hashlib.sha256(monitor).hexdigest()==GITHUB_PREP_MONITOR_SHA,'Reviewed monitor hash mismatch')
+            write(d/'monitor.py',monitor)
+            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            result=sp.run(['bash',payload/'activate-permanent.sh','--approve-permanent',d/'monitor.py'],
+                          capture_output=True,text=True,timeout=150)
+            if result.returncode!=0 and 'Deployment agent busy; try when idle' in result.stderr:return
+            require(result.returncode==0,'Permanent successor did not finish')
+            require((DEV/(name+'.done')).is_file(),'Preparation activation receipt missing')
+            print('Reviewed permanent drone successor activated; no job grants',flush=True)
+    except (RuntimeError,ValueError,OSError,sp.SubprocessError) as error:
+        # A started helper always retains its independent attempt. For a failed
+        # preflight, hold this candidate rather than looping a failed rollout.
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists():
+            write(DEV/(name+'.auto-held'),json.dumps(dict(time=int(time.time()),review=GITHUB_PREP_REV,reason=type(error).__name__)))
+        print('Permanent drone activation held:',type(error).__name__,file=sys.stderr,flush=True)
+
+def migration_tick(request=MIGRATION_REQUEST):
+    drone=request==DRONE_REQUEST
+    require(drone or request==MIGRATION_REQUEST,'Unknown catalog request')
+    if drone:
+        opt=DEV/'release-window'
+        if (DEV/'worker').exists() or (DEV/'history-v1.attempt').exists():return
+        if not active() or not opt.is_file() or opt.read_text()!=window_deadline():return
+    approval_file=DEV/'migration-approval.json'
+    if not active() or not approval_file.is_file():return
+    with (DEV/'agent.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        approval=migration_approval()
+        if approval_file.read_text()!=approval or not active():return
+        if any((DEV/k).exists() for k in ('mx.request','policy-v1.attempt','api-failed')):return
+        if (PATCH_PATH.parent/'api.pending').exists():return
+        rev=(DEV/'api-active').read_text().strip()
+        require(re.fullmatch('[a-f0-9]{64}',rev),'Unexpected API revision')
+        git=['git','--no-replace-objects','-C',API/'current']
+        if not read(*git,'ls-tree',rev,'--',request):return
+        obj=rev+':'+request
+        require(0<int(read(*git,'cat-file','-s',obj))<=64,'Invalid migration request size')
+        data=sp.check_output([*git,'cat-file','blob',obj])
+        name=next((k for k in MIGRATIONS if data==(k+'\n').encode()),None)
+        require(name==('drone-standby-v1' if drone else 'history-v1'),'Migration outside installed catalog')
+        base,helper,digest=MIGRATIONS[name]
+        done=DEV/(name+'.done')
+        attempt=DEV/(name+'.attempt')
+        if done.exists():
+            receipt=json.loads(done.read_text())
+            # The previous helper used the same SQL. Its completed receipt can
+            # suppress replay only. Never accept its bytes for a new migration.
+            previous=(name=='history-v1' and receipt.get('sha256')=='625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da'
+                      and receipt.get('release')==name and type(receipt.get('verified')) is int
+                      and 0<receipt['verified']<=WINDOW_END)
+            require(receipt.get('sha256')==digest or previous,'Migration receipt mismatch')
+            return
+        if attempt.exists():
+            if drone and drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read) in ('recovery_verified','permanent_verified'):
+                print('Reviewed drone recovery/successor verified; original attempt retained',flush=True)
+                return
+            print('Migration held for review',name,flush=True)
+            return
+        run(*git,'merge-base','--is-ancestor',base,rev)
+        require(not read(*git,'diff','--name-only',base,rev,'--',*API_FILES,helper,'debian/'),
+                'Migration runtime or helper changed')
+        blob=sp.check_output([*git,'cat-file','blob',base+':'+helper])
+        require(hashlib.sha256(blob).hexdigest()==digest,'Migration helper checksum mismatch')
+        deadline=json.loads(approval)['until']
+        require(active() and migration_approval()==approval and approval_file.read_text()==approval
+                and (DEV/'api-active').read_text().strip()==rev,'Deployment changed')
+        if drone:
+            require(opt.read_text()==deadline and not (DEV/'history-v1.attempt').exists(),
+                    'Broker activation held')
+        receipt=dict(release=name,revision=rev,sha256=digest,until=deadline,started=int(time.time()))
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            path=Path(tmp)/'verified.sh'
+            write(path,blob)
+            write(attempt,json.dumps(receipt,sort_keys=True))
+            print('Starting catalog activation',name,rev,flush=True)
+            run('/bin/bash',str(path),'enable',deadline,rev)
+            receipt['verified']=int(time.time())
+            write(attempt,json.dumps(receipt,sort_keys=True))
+            os.replace(attempt,done)
+            print('Catalog activation verified',name,rev,flush=True)
+
 def draft_bytes(git,rev,name,limit):
     obj=rev+':review/'+name
     require(0<int(read(*git,'cat-file','-s',obj))<=limit,'Draft size limit')
@@ -629,23 +1530,250 @@ def draft_tick():
             print('Private review queued',rev)
     write(marker,rev)
 
+def standby_online(base):
+    try:
+        fp=(base/'active').read_text().strip()
+        if not re.fullmatch('[a-f0-9]{64}',fp):return False
+        root=base/'orders'/fp.upper()
+        if (root/'hold').exists() or (root/'retired').exists():return False
+        if not all((root/k).is_file() for k in ('last-unlock','last-bundle')):return False
+        now=time.time()
+        if not all(0<=now-(root/k).stat().st_mtime<45 for k in ('last-node','last-site','receipt')):return False
+        data=json.loads((root/'receipt').read_bytes())
+        return isinstance(data,dict) and data.get('status')=='ok'
+    except (OSError,ValueError):
+        return False
+
 def agent_status():
     for name in ('api-active','api-failed','until'):
         path=DEV/name
         if path.is_file():print(name,path.read_text().strip())
+    print('GET-only cache baseline',REV==CACHE_REV,'release opt-in',(DEV/'release-window').is_file())
     print('Window','active' if active() else 'closed')
     ready=active() and (DEV/'agent.json').exists() and (DEV/'agent.json').read_text()==manifest()
     status='waiting' if ready else 'inactive'
     if (DEV/'policy-v1.attempt').exists():status='in progress or held, check journal'
     elif (DEV/'policy-v1.done').exists():status='verified at activation'
     print('Policy v1',status)
+    print('Migration approval', (DEV/'migration-approval.json').is_file())
+    recovery=None
+    for name in MIGRATIONS:
+        if name=='drone-standby-v1' and any(os.path.lexists(DEV/(name+s)) for s in ('.recovery.done','.recovery.attempt')):
+            recovery=drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)
+            print(name,recovery)
+        else:
+            print(name,'held or running' if (DEV/(name+'.attempt')).exists() else
+                  'activation verified' if (DEV/(name+'.done')).exists() else 'no receipt')
+    if (DEV/'drone-standby-v1.done').is_file() or recovery is not None:
+        receipt_valid=(DEV/'drone-standby-v1.done').is_file() if recovery is None else recovery in ('recovery_verified','permanent_verified')
+        print('Drone standby','online' if receipt_valid and standby_online(Path('/var/lib/dawn-api/drone-standby')) else 'unconfirmed')
+    prep='drone1-github-image-prep-v1'
+    prep_status='not approved'
+    if any((DEV/(prep+s)).is_file() for s in ('.held','.attempt')):prep_status='held or pending'
+    if (DEV/(prep+'.done')).is_file():
+        try:prep_status='approved' if json.loads((DEV/(prep+'.done')).read_text())['expires']>time.time() else 'approval expired'
+        except (OSError,ValueError,TypeError,KeyError):prep_status='unconfirmed'
+    print('Drone1 GitHub image preparation',prep_status)
+    admin='github-admin-v1'
+    admin_state='activation verified' if (DEV/(admin+'.done')).is_file() or (DEV/(admin+'.recovery.done')).is_file() else 'held or pending' if any((DEV/(admin+s)).is_file() for s in ('.attempt','.auto-held','.recovery.attempt','.recovery.auto-held')) else 'not active'
+    if (DEV/(admin+'.recovery.failed')).is_file():
+        stage=(DEV/(admin+'.recovery.failed')).read_text().strip()
+        if stage in ('container','private-denial','private-status','nginx-config','nginx-reload','https-protection'):admin_state='held at '+stage
+    print('Private GitHub authorization page',admin_state)
+    form='github-admin-form-v2'
+    print('GitHub browser form policy','activation verified' if (DEV/(form+'.done')).is_file() else 'held or pending' if any((DEV/(form+s)).is_file() for s in ('.attempt','.failed','.auto-held')) else 'not active')
+    pilot='github-pilot-v1'
+    print('GitHub capacity pilot','activation verified' if (DEV/(pilot+'.done')).is_file() and recovery=='permanent_verified' else 'held or pending' if any((DEV/(pilot+s)).is_file() for s in ('.attempt','.auto-held','.done')) else 'awaiting verified owner App installation')
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
+    saved=DEV/'service-map-active'
+    print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')
+
+SERVICE_MAP_API_REV='ffa4ebd6a26b6e6b2a83f68ff0978d02b69c49f9db7855135bb8eaaf2c8ea21b'
+SERVICE_MAP_SOURCE='d779b745e61754142a61'
+SERVICE_MAP_DOMAIN='dawnbringer.net'
+SERVICE_MAP_FEATURES='addresses,dnssec,nameservers,rdap,tlsa'
+SERVICE_MAP_FIELDS=('addresses','nameservers','tlsa','registrar','expires','dnssec')
+
+def enable_service_map():
+    """Extend the existing Dawnbringer approval and publish its passive DNS facts."""
+    with open('/run/dawn-api-bootstrap.lock','w') as boot, open('/run/dawn-api-admin.lock','w') as admin:
+        for lock in (boot,admin):fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        require(active(),'Development window closed')
+        require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
+        src=(API/'current').resolve(strict=True)
+        require(src.parent==API/'releases' and (API/'.managed').is_file(),
+                'Managed API required')
+        rev=(DEV/'api-active').read_text().strip()
+        require(rev==SERVICE_MAP_API_REV,'Service Map activation requires the reviewed API release')
+        os.environ.update(STATE='/var/lib/dawn-api',
+                          WEB_GID=Path('/etc/dawn-api/web-gid').read_text().strip(),
+                          DAWN_REV=rev)
+        dc=['docker','compose','--env-file','/dev/null','-p','dawn-api','-f',src/'debian/compose.yaml','--profile','signed']
+        running=[]
+        allowed={'dawn-api-local:'+tag for tag in (rev,'dev-blue','dev-green','patch-current')}
+        for service in ('public','broker','observer'):
+            cid=read(*dc,'ps','-q',service)
+            require(re.fullmatch('[0-9a-f]{12,64}',cid or ''),service+' is not running')
+            name,image,state=read('docker','inspect','-f','{{.Config.Image}} {{.Image}} {{.State.Running}}',cid).split()
+            require(name in allowed and re.fullmatch('sha256:[a-f0-9]{64}',image) and state=='true',
+                    service+' does not match a managed running image')
+            running.append((name,image))
+        require(len(set(running))==1,'Mixed API release; review deployment before activation')
+        name,image=running[0]
+        require(read('docker','image','inspect','-f','{{.Id}}',name)==image,
+                'Managed API tag no longer matches the running image')
+        local=json.loads(read('curl','-qfsS','--max-time','10','--unix-socket',
+            '/var/lib/dawn-api/sockets/public/http.sock','http://localhost/v1/basic/amp/status'))
+        status=json.loads(read('curl','-qfsS','--max-time','15',
+            'https://api.dawnbringer.net/v1/basic/amp/status?proof='+str(time.time_ns())))
+        require(local.get('source_id')==status.get('source_id')==SERVICE_MAP_SOURCE,
+                'Local and public API sources must match the reviewed release')
+        require(active(),'Development window closed during preflight')
+        observer=[*dc,'exec','-T','observer','python3','-I','observe.py']
+        run(*observer,'extend',SERVICE_MAP_DOMAIN,SERVICE_MAP_FEATURES)
+        observed=json.loads(read(*observer,'run',SERVICE_MAP_DOMAIN).splitlines()[-1])
+        require(all(isinstance(observed.get(key),str) and observed[key] for key in SERVICE_MAP_FIELDS),
+                'Passive observation did not return every approved field')
+        proof=json.loads(read('curl','-qfsS','--max-time','15',
+            'https://api.dawnbringer.net/v1/basic/amp/reports/'+SERVICE_MAP_DOMAIN+'?proof='+str(time.time_ns())))
+        item=proof.get('items',[{}])[0]
+        published={field.get('label'):field.get('latest') for field in item.get('fields',[])}
+        require(all(published.get(label) for label in
+                    ('Web addresses','Nameservers','TLSA','Registrar','Expiry','DNSSEC')),
+                'Public report did not expose every approved field')
+        write(DEV/'service-map-active',json.dumps(dict(api=rev,source=SERVICE_MAP_SOURCE,image=image,
+              checked=int(time.time())),sort_keys=True)+'\n')
+    print('Service Map observations verified for',SERVICE_MAP_DOMAIN,'. Timer deadlines unchanged.')
+
+FPM_REV='f01bcac289bb8c4f6815af16aace20814d292aa3'
+# SHA256SUMS at install-scripts 159b14f2eb991dacd9bd97c21f11db64c64f44d1ac1cfccfb8e708f079ac827d
+EARLY_PATCH='e4b1eb588911d2ccaa9e19fc26c5df3933b9d4545ab1959ec6d1ff4ade285a56'
+OLD_PATCH='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
+APPROVED_DEV=(ORIGINAL_DEV,'00d3a55035cfeaafbe3e54198c24478fe4d658f93124cd525a7f13db8636b414','726423d3ad583627304d745dbc91bf1330891e492e0138e3897933b34a09f116','4b130733dc5c34f3638e40afe08a38cb1fb36d16d2f93b4443f99f3900f25497','7100c94a45b63f89e9d8d0d36cf111d69241d2452ad6873069a2facac1a0280e','282cd8c8c55581659a9300de98296585f097ba690c572f16b2a4672b238f023a','36929eb158d0333ac3fa6a75bf56540cb7935fef3fb90b440aad16c9b8bd84bc')
+
+def verify_installed_patcher(digest):
+    require(digest in (EARLY_PATCH,OLD_PATCH,PATCH_SHA),'Review installed patcher')
+
+def switch_fpm():
+    """Explicit, pinned staging migration. No database or timer changes."""
+    global REV,SRC
+    import contextlib
+    os.environ.update(WEB_STATE=str(STATE),WEB_PORT='18081',WEB_ORIGIN='https://'+HOST,
+                      COMPOSE_PROJECT_NAME='dawn-web',COMPOSE_DISABLE_ENV_FILE='1')
+    with contextlib.ExitStack() as stack:
+        for name in ('dawn-patch','dawn-new'):
+            lock=stack.enter_context(open('/run/'+name+'.lock','a'))
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        marker=BASE/'website-revision'
+        active_file=BASE/'staging-active'
+        live=DEV/'dev.py'
+        last=PATCH_PATH.parent/'web.last'
+        require(all(p.is_file() and p.resolve()==p and p.stat().st_uid==os.geteuid() for p in
+                    (BASE/'.managed',BASE/'ready',STATE/'.initialized',KEY,marker)),
+                'Existing managed staging install required')
+        require(not (PATCH_PATH.parent/'web.pending').exists(),'Pending patch recovery')
+        if marker.read_text().strip()==FPM_REV:
+            check()
+            return
+        require(marker.read_text().strip()==REV and SRC.is_dir(),'Check staging baseline')
+        old=SRC
+        prior=active_file.read_text().strip() if active_file.exists() else REV
+        require(re.fullmatch('[a-f0-9]{40}',prior),'Invalid staging marker')
+        managed=(marker,active_file,live,PATCH_PATH,last)
+        for p in managed:
+            require(p.resolve()==p and (not p.exists() or (p.is_file() and
+                    p.stat().st_uid==os.geteuid() and not p.stat().st_mode&0o022)), 'Unsafe migration path')
+        snapshot={p:p.read_bytes() if p.exists() else None for p in managed}
+        if live.exists():
+            require(live.resolve()==live and live.stat().st_uid==0 and not live.stat().st_mode&0o022,
+                    'Unsafe development updater')
+            require(hashlib.sha256(snapshot[live]).hexdigest() in APPROVED_DEV,'Review installed development updater')
+        if PATCH_PATH.exists():
+            require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
+            verify_installed_patcher(hashlib.sha256(snapshot[PATCH_PATH]).hexdigest())
+            replacement=pinned('patch.py',PATCH_SHA,PATCH_REV)
+        development_space()
+        REV=FPM_REV
+        SRC=BASE/REV
+        checkout()
+        run('git','-C',SRC,'merge-base','--is-ancestor',prior,REV)
+        def dc(root,*args):
+            return ['docker','compose','--env-file','/dev/null','-f',root/'stack/compose.yaml',*args]
+        def inspect(root,service):
+            cid=read(*dc(root,'ps','-q',service))
+            require(re.fullmatch('[0-9a-f]{12,64}',cid),'Expected running '+service)
+            return read('docker','inspect','-f','{{.Image}}',cid)
+        services=('website','publisher','cache')
+        before={k:inspect(old,k) for k in services}
+        require(read(*dc(old,'port','cache','8080'))=='127.0.0.1:18081','Unexpected host binding')
+        check()
+        save=BASE/('before-fpm-'+str(time.time_ns()))
+        save.mkdir(mode=0o700)
+        for path,data in snapshot.items():
+            if data is not None:write(save/path.name,data)
+        write(save/'images.json',json.dumps(before))
+        print('Rollback files:',save,flush=True)
+        for k,image in before.items():
+            run('docker','tag',image,'dawn-web-'+k+':'+save.name)
+        # Keep the actual cache image, including any previously applied OS patches.
+        override=save/'cache.json'
+        write(override,json.dumps({'services':{'cache':{'image':'dawn-patch-cache:active'}}}))
+        def start(root):
+            run(*dc(root,'-f',override,'up','-d','--wait','--wait-timeout','100','--no-build',
+                    '--no-deps','--pull','never','--force-recreate',*services))
+            check()
+            require(read(*dc(root,'exec','-T','publisher','curl','-qsS','--max-time','5',
+                             '-o','/dev/null','-w','%{http_code}','http://127.0.0.1:8080/v1/settings'))=='401',
+                    'Publisher authentication check failed')
+        switched=False
+        try:
+            run(*dc(SRC,'build','--pull','website','publisher'))
+            website_preflight(before['website'],read('docker','image','inspect','-f','{{.Id}}','dawn-web-website'))
+            require(all(inspect(old,k)==before[k] for k in services),'Running release changed')
+            require(all((p.read_bytes() if p.exists() else None)==data for p,data in snapshot.items()),
+                    'Installer state changed during build')
+            development_space()
+            run('docker','tag',before['cache'],'dawn-patch-cache:active')
+            switched=True
+            start(SRC)
+            if PATCH_PATH.exists():write(PATCH_PATH,replacement,0o700)
+            if live.exists():write(live,Path(__file__).read_bytes(),0o700)
+            last.unlink(missing_ok=True)
+            write(active_file,REV+'\n')
+            write(marker,REV+'\n')
+        except BaseException:
+            for k in ('website','publisher'):run('docker','tag',before[k],'dawn-web-'+k)
+            if switched:
+                for p,data in snapshot.items():
+                    if data is None:p.unlink(missing_ok=True)
+                    else:write(p,data,0o700 if p in (live,PATCH_PATH) else 0o600)
+                start(old)
+            raise
+        print('PHP-FPM staging checks passed. Database and timer deadlines unchanged.')
 
 def dispatch(args):
+    global REV,SRC
     require(os.geteuid()==0,'Run with sudo')
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',GIT_TERMINAL_PROMPT='0')
+    if args==['--migrate-fpm']:return switch_fpm()
+    if args==['--enable-service-map']:return enable_service_map()
+    marker=BASE/'website-revision'
+    if marker.is_file() and marker.read_text().strip() in (FPM_REV,CACHE_REV):
+        REV=marker.read_text().strip()
+        SRC=BASE/REV
+        if not args:
+            check()
+            return
+    if args==['--arm-worker-window']:return arm_worker_window()
+    if args==['--arm-window']:return arm_window()
+    if len(args)==2 and args[0]=='--accept-window-release':
+        require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
+                'Automatic updates disabled')
+        if (DEV/'worker').exists():return arm_worker_window(args[1])
+        return enable_migrations(args[1])
+    if args==['--enable-migrations']:return enable_migrations()
     if args==['--agent-status']:return agent_status()
     if args==['--upgrade-agent']:return upgrade_agent()
     if not args: return main()
@@ -659,7 +1787,9 @@ def dispatch(args):
         if not active():return stop()
         if args[1]=='site': return poll()
         if args[1]=='api': return api_poll()
-        return run('systemctl','start','dawn-worker-update.service')
+        require((DEV/'worker').is_file(),'Worker host required')
+        run('systemctl','start','dawn-worker-update.service')
+        return check_window_update()
     raise SystemExit('Use --dev server, --dev worker, or --stop')
 
 if __name__=='__main__':dispatch(sys.argv[1:])

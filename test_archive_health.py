@@ -65,17 +65,31 @@ class ArchiveHealth(unittest.TestCase):
         cards=[dict(url=f'/blog/{i}/sample/') for i in range(1,52)]
         def body(rows,total=51):
             return json.dumps(dict(items=[dict(cards=rows,total=total)])).encode()
+        def home(rows, later=(), more=None):
+            return json.dumps(dict(items=[dict(cards=rows, additional=list(later),
+              more=(len(rows)+len(later)>3) if more is None else more)])).encode()
         self.assertIsNone(h.response_failure(page,body(cards[:50])))
         self.assertIsNone(h.response_failure(all_posts,body(cards)))
-        self.assertIsNone(h.response_failure(latest,body(cards[:5])))
+        for count in range(1,10):
+            self.assertIsNone(h.response_failure(latest,home(cards[:min(5,count)],cards[5:count])))
         for path,raw in [(page,body(cards)),(page,body(cards[:49])),(all_posts,body(cards[:50])),
-                         (all_posts,body(cards[:1],True)),(latest,body(cards[:1]*2)),
-                         (latest,body([None])),(latest,body([])),(latest,b'{}'),(latest,b'[]'),
-                         (latest,b'private'),(latest,b'\xff'),(latest,b'{"items":[null]}')]:
-            with self.subTest(path=path):
+                         (all_posts,body(cards[:1],True)),(latest,home(cards[:1]*2)),
+                         (latest,home([None])),(latest,home([])),(latest,b'{}'),(latest,b'[]'),
+                         (latest,b'private'),(latest,b'\xff'),(latest,b'{"items":[null]}'),
+                         (latest,home(cards[:6])),(latest,home(cards[:5],cards[5:10])),
+                         (latest,home(cards[:4],cards[4:5])),(latest,home(cards[:5],cards[:1])),
+                         (latest,home(cards[:5],more=False)),(latest,home(cards[:1],more=True)),
+                         (latest,home(cards[:5],more=1)),(latest,body(cards[:5])),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/"}],"total":1,"total":1}]}'),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/","url":"/blog/15/linux/"}],"total":1}]}'),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/","x":NaN}],"total":1}]}'),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/","x":1e309}],"total":1}]}')]:
+            with self.subTest(path=path,raw=raw[:80]):
                 reason=h.response_failure(path,raw)
                 self.assertTrue(reason)
                 self.assertNotIn('private',reason)
+        with self.assertRaises(ValueError):
+            h.response_failure('https://example.test',b'{}')
 
     @patch.object(h.http.client,'HTTPConnection')
     def test_probe_classification(self, factory):

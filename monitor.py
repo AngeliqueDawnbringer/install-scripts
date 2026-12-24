@@ -188,7 +188,53 @@ def timer_state(name,expected):
 
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
-PATCH_SHA='35d8e7a8b65c63aa51f37f80b6515c91217833a55a1497a1b388b4cdf4dcb070'
+PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
+DEV_SHA='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
+
+WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
+ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
+
+def updater_digest(path,mode,owner=0):
+    """Fingerprint a fixed, trusted installer path without running any installer."""
+    import hashlib,stat
+    try:
+        if path.resolve(strict=True)!=path:return None
+        parent=path.parent.stat()
+        if parent.st_uid!=owner or parent.st_mode&0o022:return None
+        info=path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=owner or info.st_nlink!=1
+                or stat.S_IMODE(info.st_mode)!=mode or not 0<info.st_size<=131072):return None
+        with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+            if os.fstat(f.fileno())!=info:return None
+            raw=f.read(131073)
+            end=os.fstat(f.fileno())
+        if len(raw)!=info.st_size or (end.st_mtime_ns,end.st_ctime_ns)!=(info.st_mtime_ns,info.st_ctime_ns):
+            return None
+        if not os.path.samestat(path.lstat(),info):return None
+        return hashlib.sha256(raw).hexdigest()
+    except (OSError,RuntimeError):return None
+
+def updater_report(role,base=Path('/opt'),owner=0):
+    """A compact file identity report. It never asserts deployment or service health."""
+    if role not in ('server','worker'):raise ValueError('Choose server or worker')
+    checks=[('patch.py',base/'dawn-patch/patch.py',0o700,PATCH_SHA)]
+    if role=='server':
+        checks.append(('dev.py',base/'dawn-dev/dev.py',0o700,DEV_SHA))
+    else:
+        checks.extend([('update.sh',base/'dawn-worker/update.sh',0o755,WORKER_SHA),
+                       ('original backup',base/'dawn-worker/update.sh.before-source-refresh',0o600,ORIGINAL_WORKER_SHA)])
+    print(role,'| installed file SHA-256 |',dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
+    matched=True
+    for name,path,mode,expected in checks:
+        value=updater_digest(path,mode,owner)
+        state='MATCH' if value==expected else ('DIFFERENT' if value else 'UNKNOWN')
+        if name=='update.sh' and value==ORIGINAL_WORKER_SHA:state='ORIGINAL'
+        print(name,state)
+        if value:print(value)
+        if state!='MATCH':matched=False
+    print('File evidence only. Check timers, rollback and running images separately.')
+    return matched
+
 
 def patch_version(path=Path('/opt/dawn-patch/patch.py')):
     import hashlib
@@ -199,6 +245,35 @@ def patch_version(path=Path('/opt/dawn-patch/patch.py')):
     except OSError:
         return 'UNKNOWN installer'
     return digest[:12]+(' matches reviewed patch.py' if digest==PATCH_SHA else ' REVIEW different patch.py')
+
+def dev_version(path=Path('/opt/dawn-dev/dev.py')):
+    """Report a fingerprint, never the updater's contents."""
+    import hashlib
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>131072:
+            return 'UNKNOWN installer'
+        digest=hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return 'UNKNOWN installer'
+    return digest+(' matches reviewed server source poller' if digest==DEV_SHA else ' REVIEW different updater')
+
+def source_depth(images):
+    """Read immutable image metadata, without starting or entering a container."""
+    if len(images)!=1:return 'UNKNOWN expected one running source image'
+    image=next(iter(images))
+    if not re.fullmatch('sha256:[a-f0-9]{64}',image):return 'UNKNOWN image ID'
+    raw=command('docker','image','inspect','--format','{{json .RootFS.Layers}}',image)
+    if len(raw)>65536:return 'UNKNOWN layer inventory'
+    try:
+        layers=json.loads(raw)
+        if (not isinstance(layers,list) or not 1<=len(layers)<=256 or
+                not all(isinstance(layer,str) and re.fullmatch('sha256:[a-f0-9]{64}',layer) for layer in layers)):
+            raise ValueError()
+    except (ValueError,TypeError,RecursionError):return 'UNKNOWN layer inventory'
+    n=len(layers)
+    level=('HOLD source build budget reached' if n>=90 else
+           'REVIEW nearing source build budget' if n>=80 else 'within source build budget')
+    return f'{n}/90 layers | {level} | image {image[7:19]}'
 
 def poll_execution(role,deadline,now=None,uptime=None):
     """Report the temporary poll separately from release and runtime evidence."""
@@ -334,6 +409,7 @@ def readiness(server,worker):
           'Compose',command('docker','compose','version','--short') or 'UNKNOWN')
     retention()
     if server or worker:print("Application patcher",patch_version())
+    if server:print("Temporary server source poller",dev_version())
     for role,found in [('server',server),('worker',worker)]:
         if not found:continue
         print(role,'daily image check',patch_execution(role))
@@ -372,8 +448,68 @@ def mx_status(base=Path('/opt/dawn-dev'),now=None):
     if valid(done):return 'completion recorded' if done==until else 'previous completion recorded'
     return 'no readable request or completion marker'
 
+MAP_FIELDS=('Web addresses','Nameservers','TLSA','Registrar','Expiry','DNSSEC')
+MAP_REPORT='/v1/basic/amp/reports/dawnbringer.net'
+
+def map_activation(base=Path('/opt/dawn-dev'),now=None):
+    """The receipt is historical evidence, not proof of the current deployment."""
+    now=time.time() if now is None else now
+    marker=base/'service-map-active'
+    try:
+        if marker.is_symlink() or marker.stat().st_size>4096:return 'UNKNOWN activation receipt'
+        value=json.loads(marker.read_text())
+        if (set(value)!={'api','source','image','checked'} or
+            not re.fullmatch('[a-f0-9]{64}',value['api']) or
+            not re.fullmatch('[a-f0-9]{20}',value['source']) or
+            not re.fullmatch('sha256:[a-f0-9]{64}',value['image']) or
+            type(value['checked']) is not int or not 0<value['checked']<=now):
+            return 'UNKNOWN activation receipt'
+        when=dt.datetime.fromtimestamp(value['checked'],dt.timezone.utc).isoformat(timespec='seconds')
+    except FileNotFoundError:return 'No activation receipt recorded'
+    except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError):return 'UNKNOWN activation receipt'
+    current=read(base/'api-active')
+    release=('recorded API revision matches' if current==value['api'] else 'earlier or unconfirmed API revision')
+    return 'Recorded '+when+' | '+release+' | image '+value['image'][7:19]
+
+def map_coverage(raw,now=None):
+    """Bound the report, distinguish missing/unknown, and print no DNS values."""
+    now=time.time() if now is None else now
+    if not raw or len(raw)>131072:return 'UNKNOWN report unavailable'
+    try:
+        items=json.loads(raw)['items']
+        if not isinstance(items,list) or len(items)!=1 or not isinstance(items[0],dict):raise ValueError()
+        item=items[0]
+        if item.get('empty') is True:return 'No published report'
+        if item.get('domain')!='dawnbringer.net' or not isinstance(item['fields'],list):raise ValueError()
+        stamp=dt.datetime.fromisoformat(item['latest'].replace('Z','+00:00'))
+        if stamp.tzinfo is None or stamp.timestamp()>now:raise ValueError()
+        seen={}
+        for field in item['fields']:
+            name=field['label']
+            if name not in MAP_FIELDS:continue
+            if name in seen or not isinstance(field['latest'],str) or not field['latest'].strip():raise ValueError()
+            seen[name]=field['latest'].strip().lower()=='unknown'
+        missing=[name for name in MAP_FIELDS if name not in seen]
+        unknown=[name for name in MAP_FIELDS if seen.get(name)]
+        age=(now-stamp.timestamp())/3600
+        result=f'{len(seen)}/{len(MAP_FIELDS)} published | age {age:.1f} h | '+stamp.astimezone(dt.timezone.utc).isoformat(timespec='seconds')
+        if age>=30*24:result+=' | REVIEW exceeds 30-day report retention'
+        if missing:result+=' | missing: '+', '.join(missing)
+        if unknown:result+=' | inconclusive: '+', '.join(unknown)
+        return result
+    except (ValueError,TypeError,KeyError,AttributeError,OverflowError,RecursionError):return 'UNKNOWN report format'
+
+def map_evidence():
+    # Read the saved, fixed-scope report; no broker jobs, owner writes or new probes.
+    # Use the normal cached public URL so we measure the same view as visitors.
+    args=('curl','-qfsS','--max-time','5','--max-filesize','131072')
+    local=command(*args,'--unix-socket','/var/lib/dawn-api/sockets/public/http.sock','http://localhost'+MAP_REPORT)
+    public=command(*args,'https://api.dawnbringer.net'+MAP_REPORT)
+    print('Service Map activation',map_activation())
+    print('Service Map local',map_coverage(local))
+    print('Service Map public (cached)',map_coverage(public))
+
 # Files copied by the website stage. Exclude private publisher files and data.
-WEB_ROOT='/opt/dawn-web/fd453edee6ad92dc6bfdaf00a56f3894842a5a5b'
 WEB_FILES=('public/index.php','app/content.php','app/article.php','app/media.php',
            'views/header.php','views/footer.php','views/home.php','views/about.php',
            'views/published.php','views/observation-map.php','views/saved-record.php',
@@ -419,6 +555,9 @@ def worker_source(now=None,root=Path('/opt/dawn-worker')):
 
 def website_source():
     import hashlib
+    base=read('/opt/dawn-web/website-revision')
+    if not re.fullmatch('[a-f0-9]{40}',base):return 'UNKNOWN website baseline'
+    checkout='/opt/dawn-web/'+base
     marker='/opt/dawn-web/staging-active'
     rev=read(marker)
     if not re.fullmatch('[a-f0-9]{40}',rev):return 'UNKNOWN staging revision'
@@ -433,7 +572,7 @@ def website_source():
     for path,name,row in zip(WEB_FILES,names,rows):
         if not re.fullmatch('[a-f0-9]{64}  '+re.escape(name),row):return 'UNKNOWN website checksum'
         try:
-            blob=sp.check_output(['git','-C',WEB_ROOT,'--no-replace-objects','cat-file','blob',rev+':'+path],
+            blob=sp.check_output(['git','-C',checkout,'--no-replace-objects','cat-file','blob',rev+':'+path],
                                  stderr=sp.DEVNULL,timeout=5)
         except (OSError,sp.SubprocessError):return 'UNKNOWN recorded website files'
         if hashlib.sha256(blob).hexdigest()!=row[:64]:changed.append(path)
@@ -443,6 +582,249 @@ def website_source():
 
 
 API_FILES=('basic.py','broker.py','observe.py','pgstore.py')
+
+def container_build(filters,paths):
+    import hashlib
+    query=['docker','ps','--no-trunc','-q']
+    for value in filters:query.extend(['--filter',value])
+    cid=command(*query)
+    if not re.fullmatch('[a-f0-9]{64}',cid):return None
+    inspect=['docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',cid]
+    before=command(*inspect)
+    if not re.fullmatch('sha256:[a-f0-9]{64} true [0-9T:Z.+-]+',before):return None
+    rows=command('docker','exec',cid,'sha256sum',*paths).splitlines()
+    if len(rows)!=len(paths) or command(*query)!=cid or command(*inspect)!=before:return None
+    hashes=[]
+    for path,row in zip(paths,rows):
+        if not re.fullmatch('[a-f0-9]{64}  '+re.escape(path),row):return None
+        hashes.append(row[:64])
+    image,_,started=before.split()
+    return dict(image=image,started=started,source_id=hashlib.sha256(bytes.fromhex(''.join(hashes))).hexdigest()[:20],
+                files=dict(zip(paths,hashes)))
+
+# The December recovery is a specific receipt recognizer, not retry authority.
+# Keep this implementation identical in site.py and monitor.py: the installed
+# development agent is standalone and cannot import the diagnostic module.
+DRONE_RECOVERY_ORIGINAL_INC_SHA='77dfff636032e87ecf2d42eb0b8e26f3c5f54bb9814ad151f05dbb59a9e16d2a'
+
+def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_root=Path('/var/backups')):
+    """Match the exact reviewed recovery and current standby runtime, read-only."""
+    import hashlib
+    import stat
+    old_helper='c19b63bb2fcac6e712f788d6ef256f159261a2af0938e8baf866857cd721ad96'
+    new_helper='fa6c07f8d0920cd934b1a3dc902bd30f9c14be832466570a4ced29649e88a6a8'
+    rev='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431'
+    review='8355fa44918ec9406370febecb491e46e18dcae23ef523cdfee1cc0dd507f774'
+    cutoff='1798250217'
+    name='drone-standby-v1'
+    def fixed(path,limit=4096,private=False,owners=(0,)):
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            before=os.fstat(f.fileno())
+            if not (stat.S_ISREG(before.st_mode) and before.st_uid in owners
+                    and not before.st_mode&0o022 and (not private or stat.S_IMODE(before.st_mode)==0o600)
+                    and 0<before.st_size<=limit):
+                raise ValueError('unsafe evidence')
+            data=f.read(limit+1)
+            after=os.fstat(f.fileno())
+            attrs=lambda s:(s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_uid,s.st_mode)
+            if attrs(before)!=attrs(after) or attrs(after)!=attrs(os.stat(path,follow_symlinks=False)) or len(data)!=after.st_size:
+                raise ValueError('changed evidence')
+            return data
+    def snapshot():
+        return tuple(fixed(dev/(name+suffix),private=True) for suffix in
+                     ('.attempt','.recovery.attempt','.recovery.done'))
+    def absent(path):
+        return not os.path.lexists(path)
+    try:
+        # Receipt alone cannot suppress a hold or grant any workload.
+        permanent=dev/'drone-permanent-v3.done'
+        permanent_attempt=dev/'drone-permanent-v3.attempt'
+        successor=os.path.lexists(permanent)
+        if os.path.lexists(permanent_attempt) and not successor:return 'permanent_held'
+        pilot_attempt=dev/'github-pilot-v1.attempt';pilot_done=dev/'github-pilot-v1.done';pilot=os.path.lexists(pilot_done)
+        if os.path.lexists(pilot_attempt) and not pilot:return 'pilot_held'
+        if pilot and not successor:return 'pilot_unconfirmed'
+        if not (dev/(name+'.recovery.done')).exists():
+            return 'recovery_held' if os.path.lexists(dev/(name+'.recovery.attempt')) else 'unconfirmed'
+        for directory in (dev,state/'drone-standby'):
+            info=os.stat(directory,follow_symlinks=False)
+            if not (stat.S_ISDIR(info.st_mode) and info.st_uid==0 and not info.st_mode&0o022):
+                return 'recovery_unconfirmed'
+        before=snapshot()
+        original,start,done=map(json.loads,before)
+        oldhash=hashlib.sha256(before[0]).hexdigest()
+        archive=dev/(name+'.failed-'+oldhash+'.json')
+        if fixed(archive,private=True)!=before[0]:return 'recovery_unconfirmed'
+        when=int(time.time() if now is None else now)
+        if not (set(original)=={'release','revision','sha256','until','started'} and
+                original['release']==name and original['revision']==rev and
+                original['sha256']==old_helper and original['until']==cutoff and
+                type(original['started']) is int):
+            return 'recovery_unconfirmed'
+        expected=dict(release=name+'-recovery',revision=rev,review=review,sha256=new_helper,
+                      old_attempt_sha256=oldhash,until=cutoff,started=start.get('started'))
+        if start!=expected or type(start['started']) is not int:return 'recovery_unconfirmed'
+        verified=done.get('verified')
+        if not (done==dict(start,verified=verified) and type(verified) is int and
+                0<original['started']<=start['started']<=verified<=when and verified<int(cutoff)):
+            return 'recovery_unconfirmed'
+        if successor:
+            next_before=(fixed(permanent_attempt,private=True),fixed(permanent,private=True))
+            start2,done2=map(json.loads,next_before)
+            expected2=dict(release='drone-permanent-v3',previous=hashlib.sha256(before[2]).hexdigest(),
+                           deadline=int(cutoff),started=start2.get('started'))
+            if (start2!=expected2 or type(start2.get('started')) is not int
+                or done2!=dict(start2,verified=done2.get('verified')) or type(done2.get('verified')) is not int
+                or not verified<=start2['started']<=done2['verified']<=when or done2['verified']>=int(cutoff)):
+                return 'permanent_unconfirmed'
+        if pilot:
+            pilot_before=(fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))
+            pstart,pdone=map(json.loads,pilot_before)
+            backup_path=pstart.get('backup')
+            if not (type(backup_path) is str and Path(backup_path).parent==pilot_backup_root and re.fullmatch(r'dawn-github-pilot\.[a-zA-Z0-9]{8}',Path(backup_path).name)
+                    and pstart==dict(release='github-pilot-v1',started=pstart.get('started'),deadline=int(cutoff),backup=backup_path,
+                      standby_sha256='a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4',client_sha256='4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a')
+                    and type(pstart.get('started')) is int and pdone==dict(pstart,verified=pdone.get('verified'))
+                    and type(pdone.get('verified')) is int and done2['verified']<=pstart['started']<=pdone['verified']<=when
+                    and pdone['verified']<int(cutoff)):
+                return 'pilot_unconfirmed'
+            if hashlib.sha256(fixed(Path(backup_path)/'standby.py',65536)).hexdigest()!='501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71':return 'pilot_unconfirmed'
+        # Match the original host and deadline, never extend the window.
+        if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
+                fixed(dev/'release-window').decode().strip()!=cutoff):
+            return 'recovery_unconfirmed'
+        approval=json.loads(fixed(dev/'migration-approval.json',65536,private=True))
+        expected_catalog={
+            name:[rev,'migrations/drone-standby-v1.sh',old_helper],
+            'history-v1':['876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a',
+                          'migrations/history.sh','685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53']}
+        if approval!=dict(until=cutoff,catalog=expected_catalog):
+            return 'recovery_unconfirmed'
+        if not absent(dev.parent/'dawn-patch/api.pending'):return 'recovery_unconfirmed'
+        if not absent(dev/(name+'.done')):return 'recovery_unconfirmed'
+        if any(not absent(p) for p in (dev/'history-v1.attempt',dev/'policy-v1.attempt',
+                                      dev/'api-failed',dev/'mx.request',dev/'worker')):
+            return 'recovery_unconfirmed'
+        base=state/'drone-standby'
+        fp=fixed(base/'active').decode().strip()
+        if not re.fullmatch('[a-f0-9]{64}',fp) or fixed(state/'decisions'/fp,owners=(0,32003)).decode().strip()!='approve':
+            return 'recovery_unconfirmed'
+        original_config=fixed(base/'original.inc',65536)
+        if hashlib.sha256(original_config).hexdigest()!=DRONE_RECOVERY_ORIGINAL_INC_SHA:
+            return 'recovery_unconfirmed'
+        # Reconstruct the one reviewed route transformation from the original include,
+        # without storing a device identifier or private configuration in this source.
+        src=original_config.decode()
+        first=src.index('location = /exchange {')
+        last=src.index('\n}',first)+2
+        block=src[first:last]
+        match='    if ($ssl_client_verify != SUCCESS) { return 403; }'
+        dest='http://unix:/var/lib/dawn-api/sockets/broker/http.sock:/exchange'
+        if block.count(match)!=1 or block.count(dest)!=1:return 'recovery_unconfirmed'
+        extra=block.replace('location = /exchange','location @dawn_drone').replace(dest,'http://unix:/var/lib/dawn-api/sockets/drone-standby/http.sock')
+        extra=extra.replace('    proxy_cache off;', '    proxy_cache off;\n    proxy_buffering off;\n    proxy_max_temp_file_size 0;')
+        route=match+'\n    error_page 418 = @dawn_drone;\n    if ($ssl_client_s_dn = "CN=dawn-'+fp[:16]+'") { return 418; }'
+        reviewed_config=(src[:first]+block.replace(match,route)+src[last:]+'\n'+extra+'\n').encode()
+        config=fixed(base/'activated.inc',65536)
+        if config!=reviewed_config or config!=fixed(conf/'workers.inc',65536):return 'recovery_unconfirmed'
+        image=fixed(base/'image').decode().strip()
+        if not re.fullmatch('sha256:[a-f0-9]{64}',image):return 'recovery_unconfirmed'
+        core_cmd=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
+                  '--filter','label=com.docker.compose.service=broker')
+        ext_cmd=('docker','ps','--no-trunc','-q','--filter','name=^/dawn-drone-standby$')
+        core,extra=read_cmd(*core_cmd),read_cmd(*ext_cmd)
+        if not (all(re.fullmatch('[a-f0-9]{64}',v) for v in (core,extra)) and core!=extra):
+            return 'recovery_unconfirmed'
+        core_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.Health.Status}} {{.State.StartedAt}}',core)
+        ext_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',extra)
+        core_before,ext_before=read_cmd(*core_inspect),read_cmd(*ext_inspect)
+        if not (re.fullmatch(re.escape(image)+' true healthy [0-9T:Z.+-]+',core_before) and
+                re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ext_before)):
+            return 'recovery_unconfirmed'
+        identity_cmd=('docker','inspect','--format','{{range .Config.Env}}{{if eq (index (split . "=") 0) "DRONE_FP"}}{{println .}}{{end}}{{end}}',extra)
+        if read_cmd(*identity_cmd)!='DRONE_FP='+fp:return 'recovery_unconfirmed'
+        expected_core=dict(zip(('/app/basic.py','/app/broker.py','/app/observe.py','/app/pgstore.py'),
+            ('38ee4303065ea43f385773c3b694892ef6a5e2f8a6c85733586d65ab57fa5d87',
+             'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
+             'd3b966ed8d4e323657cd320521d64711c6268b0858b3f40880327f9184bb48dc',
+             '38c3f495dfb158fb0da85da0f7ff3d2899f311b141796b2f72ad8297c3d4221e')))
+        expected_ext={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aaca33e1e6af5d153c9a458c1b4ee',
+                      '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
+                      '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
+        if successor:expected_ext.update({'/dawn-extension/prepare_order.py': 'bfe85a0719228c2e38775de9b9d96bd7433845a84250eaab3fcf9067fed3699c', '/dawn-extension/github-prep.json': 'e65d68d010675ce1285b68f42a900312488d141375df3045d610e700663ffb14', '/dawn-extension/trigger_prepare.py': 'd75f6a3ce33cf7438753c755e26ed75dbe9915d52c085266f7826e55e784cb9f', '/dawn-extension/fleet_control.py': '29b56fc7b57c681c179f29a757ba9983b8089280bc3425006d8440dd8b4ae646', '/dawn-extension/fleet_admin.py': '24224b3cd4aa67a473aeb1c815ae0dd70eb6e50888ea0e6413910bd4d1ff42fd', '/dawn-extension/permanent-prep.json': '19d58f7ba8beae7d874519a68499c867a5afd95705bcbdc84da0f536bc22d84e', '/dawn-extension/fleet-release-v2.json': 'c65956f7fee9f194077177a9b77874a75fcadea3b10d242062b808ae44c118c6', '/dawn-extension/standby.py': '501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71'})
+        if pilot:
+            expected_ext.update({'/dawn-extension/standby.py':'a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4',
+                                 '/dawn-extension/github_control_client.py':'4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a'})
+            ctl=read_cmd('docker','ps','--no-trunc','-q','--filter','name=^/dawn-github-fleet-control$')
+            if not re.fullmatch('[a-f0-9]{64}',ctl) or ctl in (core,extra):return 'pilot_unconfirmed'
+            ctl_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',ctl)
+            ctl_before=read_cmd(*ctl_inspect)
+            if not re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ctl_before):return 'pilot_unconfirmed'
+            ctl_hashes={'/issuer/github_controller.py':'364accad4bc10f3e1a0d2baa6d85a27d5c7176089134a5718d1696c51f3edd0f',
+                        '/issuer/github_app_issuer.py':'503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739',
+                        '/issuer/github_app_issuer_v2.py':'8b206167144b89fbbc16500a2feaaa6b845007b98b2c438e70b5c90159431083',
+                        '/issuer/github_reconcile.py':'99c1bd5c3162126eb22adb3b774a94500cc62323d7a46af5f6bc7181280dc21a',
+                        '/issuer/github_onboarding.py':'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130',
+                        '/issuer/serve_github_control.py':'f178b5ed723aa8d6d6979259e8c590076409659d3a6f17215993298da3aa4ce5'}
+            if read_cmd('docker','exec',ctl,'sha256sum',*ctl_hashes).splitlines()!=[h+'  '+p for p,h in ctl_hashes.items()]:return 'pilot_unconfirmed'
+        for cid,expected_hashes in ((core,expected_core),(extra,expected_ext)):
+            rows=read_cmd('docker','exec',cid,'sha256sum',*expected_hashes).splitlines()
+            if rows!=[h+'  '+p for p,h in expected_hashes.items()]:return 'recovery_unconfirmed'
+        socket=state/'sockets/drone-standby/http.sock'
+        if not socket.is_socket():return 'recovery_unconfirmed'
+        # This fixed invalid request exercises only the deny path; no credentials.
+        if read_cmd('curl','-qsS','--max-time','5','--unix-socket',str(socket),'-d','{}',
+                    '-o','/dev/null','-w','%{http_code}','http://localhost/exchange')!='403':
+            return 'recovery_unconfirmed'
+        if (snapshot()!=before or fixed(archive,private=True)!=before[0] or
+            fixed(dev/'api-active').decode().strip()!=rev or fixed(dev/'until').decode().strip()!=cutoff or
+            fixed(conf/'workers.inc',65536)!=config or
+            json.loads(fixed(dev/'migration-approval.json',65536,private=True))!=approval or
+            fixed(dev/'release-window').decode().strip()!=cutoff or
+            not absent(dev.parent/'dawn-patch/api.pending') or not absent(dev/(name+'.done')) or
+            fixed(base/'active').decode().strip()!=fp or fixed(base/'original.inc',65536)!=original_config or fixed(base/'activated.inc',65536)!=config or
+            read_cmd(*identity_cmd)!='DRONE_FP='+fp or
+            fixed(state/'decisions'/fp,owners=(0,32003)).decode().strip()!='approve' or
+            (read_cmd(*core_cmd),read_cmd(*ext_cmd))!=(core,extra) or
+            (read_cmd(*core_inspect),read_cmd(*ext_inspect))!=(core_before,ext_before)):
+            return 'recovery_unconfirmed'
+        if successor:
+            if (fixed(permanent_attempt,private=True),fixed(permanent,private=True))!=next_before:return 'permanent_unconfirmed'
+            if pilot and ((fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))!=pilot_before or read_cmd(*ctl_inspect)!=ctl_before):return 'pilot_unconfirmed'
+            return 'permanent_verified'
+        return 'recovery_verified'
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
+        return 'recovery_unconfirmed'
+
+
+
+def broker_status(dev=Path('/opt/dawn-dev')):
+    rev=read(dev/'api-active')
+    valid=bool(re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?',rev))
+    core=container_build(['label=com.docker.compose.project=dawn-api','label=com.docker.compose.service=broker'],
+                         ['/app/'+p for p in API_FILES])
+    extra=container_build(['name=^/dawn-drone-standby$'],
+                          ['/dawn-extension/'+p for p in ('standby.py','dawn_orders.py','release.json')])
+    receipt='unconfirmed'
+    if os.path.lexists(dev/'drone-standby-v1.recovery.done') or os.path.lexists(dev/'drone-standby-v1.recovery.attempt'):
+        receipt=drone_recovery_status(dev,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),command)
+    elif (dev/'drone-standby-v1.attempt').exists():receipt='running_or_held'
+    elif (dev/'drone-standby-v1.done').is_file():receipt='recorded'
+    if read(dev/'api-active')!=rev:
+        valid=False
+        if receipt in ('recovery_verified','permanent_verified'):receipt='recovery_unconfirmed'
+    return dict(observed_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+                recorded_revision=rev if valid else None,broker=core,standby=extra,standby_receipt=receipt)
+
+def broker_watch(watch):
+    try:
+        while True:
+            data=broker_status()
+            print(json.dumps(data,sort_keys=True),flush=True)
+            if not watch:return 0 if data['broker'] else 2
+            time.sleep(15)
+    except KeyboardInterrupt:return 0
 
 def api_runtime(expected):
     """Match the updater's four files in all three managed services."""
@@ -537,6 +919,104 @@ MARKERS={'site':'/opt/dawn-web/staging-active','api':'/opt/dawn-dev/api-active',
 
 REVISION_FORMAT={'site':r'[a-f0-9]{40}','api':r'[a-f0-9]{64}','worker':r'[a-f0-9]{40}(?:[a-f0-9]{24})?'}
 
+# A receipt proves a past event. Check the live runtime and schema independently.
+HISTORY_PIN='876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a'
+HISTORY_HELPER='685851089e658c1ca93bef3525bae164ed6f9a003b95d6138930242d013afb53'
+HISTORY_SOURCE='8e6aeef16643da2b738e'
+HISTORY_SQL="""BEGIN READ ONLY;
+SET LOCAL statement_timeout='3s';
+SET LOCAL lock_timeout='1s';
+SET LOCAL search_path=pg_catalog;
+SELECT current_setting('server_version_num')::int/10000,
+ to_regclass('api.observation_runs') IS NOT NULL,
+ to_regprocedure('api.publish_tracked(text,jsonb,jsonb)') IS NOT NULL,
+ (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgenabled='O'
+ AND ((tgrelid=to_regclass('api.jobs') AND tgname='history_job')
+      OR (tgrelid=to_regclass('api.reports') AND tgname='history_report'
+          AND tgfoid=to_regprocedure('api.track_report()'))))=2,
+ NOT EXISTS (SELECT FROM pg_trigger WHERE tgrelid=to_regclass('api.reports')
+             AND tgname='confirmation_sets'),
+ to_regclass('api.confirmation_days') IS NOT NULL,
+ to_regprocedure('api.published_days(text)') IS NOT NULL,
+ EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('api.observation_runs')
+        AND tgname='confirmation_day' AND tgenabled='O'),
+ EXISTS (SELECT FROM pg_proc WHERE oid=to_regprocedure('api.track_report()')
+         AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='e0afe04dfd6394c3a4583661de9f413737a2ac34c5501ee68b8ae4e4e0b82f87'),
+ to_regprocedure('api.queue_observations(text)') IS NOT NULL;
+COMMIT;"""
+
+def history_schema():
+    def container():
+        return command('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api-db',
+                       '--filter','label=com.docker.compose.service=db-api')
+    cid=container()
+    if not re.fullmatch('[a-f0-9]{64}',cid):return 'UNKNOWN database container'
+    result=command('docker','exec',cid,'sh','-ec',
+        'export PGPASSWORD=$(cat /pg-admin); exec psql -XAtqw -v ON_ERROR_STOP=1 -U postgres -d dawnbringer_api -c "$1"',
+        'history-check',HISTORY_SQL)
+    if container()!=cid:return 'UNKNOWN database changed'
+    if not re.fullmatch(r'17(?:\|[tf]){9}',result):return 'UNKNOWN PostgreSQL 17 schema'
+    _,runs,publish,triggers,clean,days,projection,stamp,sets,queue=result.split('|')
+    if clean!='t':return 'HOLD legacy DNS capture trigger'
+    if queue=='t':return 'REVIEW queue already installed'
+    if (runs,publish,triggers)!=('t','t','t'):return 'HOLD history missing, incomplete or stopped'
+    if days==projection==stamp==sets=='f':return 'HOLD history active, daily migration missing'
+    if days==projection==stamp==sets=='t':return 'MATCH history and daily capture structure'
+    return 'HOLD inconsistent daily migration'
+
+def history_receipt(base,rev,now):
+    path=base/'history-v1.done'
+    try:
+        if updater_digest(path,0o600) is None:return 'UNKNOWN missing or unsafe receipt'
+        data=json.loads(path.read_text())
+        if not isinstance(data,dict):return 'UNKNOWN receipt format'
+        if data.get('release')!='history-v1' or data.get('sha256')!=HISTORY_HELPER:
+            return 'REVIEW different history release or helper'
+        approved=data['revision']
+        deadline=data['until']
+        if not (isinstance(approved,str) and re.fullmatch('[a-f0-9]{64}',approved)
+                and isinstance(deadline,str) and re.fullmatch('[0-9]{10}',deadline)
+                and deadline==read(base/'until') and int(deadline)<=SPRINT_END
+                and type(data['started']) is int and type(data['verified']) is int
+                and 0<data['started']<=data['verified']<=now and data['started']<int(deadline)):
+            return 'REVIEW receipt timing or revision'
+        for first,last in ((HISTORY_PIN,approved),(approved,rev)):
+            sp.run(['git','--no-replace-objects','-C','/opt/dawn-api/current','merge-base',
+                    '--is-ancestor',first,last],check=True,capture_output=True,timeout=5)
+        return 'MATCH verified activation'
+    except (OSError,ValueError,TypeError,KeyError,RecursionError,sp.SubprocessError):
+        return 'UNKNOWN receipt or ancestry'
+
+def history_report(root=Path('/opt')):
+    base=root/'dawn-dev'
+    def snapshot():
+        return (read(base/'api-active'),updater_digest(base/'dev.py',0o700),
+                read(base/'until'),updater_digest(base/'history-v1.done',0o600))
+    def holds():
+        return any(os.path.lexists(root/name) for name in
+                   ('dawn-dev/history-v1.attempt','dawn-dev/api-failed','dawn-patch/api.pending',
+                    'dawn-dev/mx.request','dawn-dev/policy-v1.attempt'))
+    before=snapshot()
+    rev,digest,end,_=before
+    held=holds()
+    valid=bool(re.fullmatch('[0-9a-f]{64}',rev))
+    now=int(time.time())
+    source=api_source() if valid else ''
+    expected=HISTORY_SOURCE+' matches recorded API code '+rev[:12]+' | public, broker and observer files match'
+    facts={
+        'Server agent':'MATCH' if digest==DEV_SHA else 'UNKNOWN or different agent',
+        'API runtime':'MATCH' if source==expected else 'UNKNOWN or different runtime',
+        'History receipt':history_receipt(base,rev,now) if valid else 'UNKNOWN active revision',
+        'Database':history_schema(),
+        'Deployment holds':'HOLD present' if held or holds() else 'MATCH none detected',
+        'Stable snapshot':'MATCH' if before==snapshot() else 'UNKNOWN changed during check',
+    }
+    for key,value in facts.items():print(key,'|',value)
+    print('Temporary window |','active' if re.fullmatch('[0-9]{10}',end) and now<int(end)<=SPRINT_END else 'closed or unknown')
+    print('Read-only evidence. Verify fresh backups, worker readiness and scheduler coordination separately.')
+    return all(v.startswith('MATCH') for v in facts.values())
+
+
 def options(args):
     watch=False
     expected={}
@@ -548,7 +1028,7 @@ def options(args):
         role=flag.removeprefix('--expect-')
         if (role not in MARKERS or flag!='--expect-'+role or role in expected or not args or
                 not re.fullmatch(REVISION_FORMAT[role],args[0])):
-            raise SystemExit('Use [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
+            raise SystemExit('Use --updaters server|worker or [--watch] [--expect-site FULL_SHA] [--expect-api FULL_SHA] [--expect-worker FULL_SHA]')
         expected[role]=args.pop(0)
     return watch,expected
 
@@ -598,9 +1078,11 @@ def report(full=True):
                 # Public, broker and observer share the same tested API image.
                 images=set().union(*running.values()) if all(running.values()) else set()
                 print('api last tested candidate',runtime_check('api',images))
+                print('api source layers',source_depth(images))
             else:
                 for kind,images in running.items():
                     print(kind,'last tested candidate',runtime_check(kind,images))
+                    if kind=='website':print('website source layers',source_depth(images))
     if full and 'worker' in detected:print('Worker source',worker_source())
     if full and 'site' in detected:
         print('Website source',website_source())
@@ -608,8 +1090,12 @@ def report(full=True):
     if 'api' in detected:
         print('MX migration',mx_status())
         print('SPF and DMARC migration',policy_status())
+        print('Observation history', 'running or held' if Path('/opt/dawn-dev/history-v1.attempt').exists()
+              else 'activation verified' if Path('/opt/dawn-dev/history-v1.done').exists() else 'no receipt')
         if full:
+            print('Broker build',json.dumps(broker_status(),sort_keys=True))
             print('Public API source',api_source())
+            map_evidence()
             if not shutil.which('restic'):print('Restic unavailable to monitor. Recurring local backups unverified.')
     if full:
         handover(detected,end)
@@ -625,6 +1111,12 @@ if __name__=='__main__':
     os.environ.clear()
     os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root' if os.geteuid()==0 else '/nonexistent',
                       LANG='C.UTF-8',DOCKER_HOST='unix:///var/run/docker.sock')
+    if sys.argv[1:] in (['--broker-status'],['--broker-status','--watch']):
+        sys.exit(broker_watch(len(sys.argv)==3))
+    if sys.argv[1:]==['--history-status']:
+        sys.exit(0 if history_report() else 2)
+    if len(sys.argv)==3 and sys.argv[1]=='--updaters' and sys.argv[2] in ('server','worker'):
+        sys.exit(0 if updater_report(sys.argv[2]) else 2)
     watch,expected=options(sys.argv[1:])
     try:
         next_check=0

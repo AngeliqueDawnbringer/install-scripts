@@ -164,6 +164,19 @@ class Portal:
              '409 Conflict','Withdrawn or unexpected edition. No changes allowed.')
         return row
 
+    def checked_cover(self,data):
+        """Read media metadata only. Never fetch picture bytes or trust a stale preview."""
+        cover=data.get('cover')
+        need(isinstance(cover,str),'409 Conflict','Missing cover reference.')
+        key=cover.removesuffix('.webp')
+        need(re.fullmatch('[a-z0-9-]{1,80}',key),'409 Conflict','Unexpected cover reference.')
+        expected=data.get('cover_version')
+        need(type(expected) is int and expected>0,'409 Conflict','Missing cover version.')
+        media=self.backend('media/'+key)
+        need(isinstance(media,dict) and type(media.get('version')) is int and media['version']==expected,
+             '409 Conflict','Cover changed. Review the media separately.')
+        return key,media
+
     def cover_only(self):
         return self.dot is not None and not self.dot['summary'].strip()
 
@@ -262,10 +275,7 @@ class Portal:
             if self.dot and not selected:
                 doc=self.dot
                 need(doc['title']==data['title'],'409 Conflict','Article title changed. Recheck the proposal.')
-                key=data['cover'].removesuffix('.webp')
-                need(re.fullmatch('[a-z0-9-]{1,80}',key))
-                media=self.backend('media/'+key)
-                need(media['version']==data['cover_version'],'409 Conflict','Review the current cover separately.')
+                key,media=self.checked_cover(data)
                 panel=f'<section><h2>Dot suggestion · unapproved</h2><p>{e(doc["rationale"])}</p>'
                 if 'expected' in doc:
                     panel+=f'<p>Proposal prepared for edition {version}.</p>'
@@ -310,9 +320,16 @@ class Portal:
                     text='<em>Empty</em>' if value in ('',None) else e(value)
                     panels.append(f'<div><h4>{name}</h4><pre tabindex="0" aria-label="{name} · {e(field)}">{text}</pre></div>')
                 differences.append(f'<h3>{e(field)}</h3><div class="comparison">{"".join(panels)}</div>')
-            revise='' if restoring else '<button class="revise" name="action" value="revise">Edit draft</button>'
             need(differences,'422 Unprocessable Entity','These editions have identical content.')
+            key,media=self.checked_cover(data)
+            cover_note=f'Cover reference: {e(key)}, version {media["version"]}.'
+            if restoring:
+                cover_note+=' Restoring this edition does not replace image files.'
+            elif self.dot and not selected and self.dot['cover'].strip():
+                cover_note+=' The cover idea and suggested alt text stay private. Only the summary will change.'
+            revise='' if restoring else '<button class="revise" name="action" value="revise">Edit draft</button>'
             return head+nav+f'''<section><small>REVIEW BEFORE PUBLISHING</small><h2>{label}</h2>{''.join(differences)}
+<p>{cover_note}</p>
 <p>Approval publishes a new edition immediately. Earlier editions remain in history.</p>
 <form method="post"><input type="hidden" name="source" value="{source}">
 <input type="hidden" name="proof" value="{proof}"><textarea hidden name="summary">{e(summary)}</textarea>
@@ -322,9 +339,7 @@ class Portal:
             need(not restoring)
             return editing(summary,'<p>Changes are still private. Preview your edits before approval.</p>',' · '.join(map(e,propose(edition)['notes'])))
         need(form['action']=='approve')
-        key=data['cover'].removesuffix('.webp')
-        need(re.fullmatch('[a-z0-9-]{1,80}',key))
-        need(self.backend('media/'+key)['version']==data['cover_version'],'409 Conflict','Cover changed. Review the media separately.')
+        self.checked_cover(data)
         try:
             result=self.backend(self.path,payload)
         except Rejected as err:

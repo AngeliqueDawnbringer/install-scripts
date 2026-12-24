@@ -247,6 +247,54 @@ def failed_worker_switch(root,cfg,old):
     p.health('worker',cfg)
     print('Stalled worker rejected and original heartbeat verified')
 
+def source_release(k,root,base):
+    """Rebuild fixture source on a tested runtime, not an upstream image."""
+    import runpy
+    import subprocess
+    import tarfile
+    agent=runpy.run_path(str(Path(__file__).with_name('site.py')))
+    tag='dawn-web-website:latest' if k=='website' else 'dawn-api-local:dev-blue'
+    candidate='dawn-source-fixture:'+k
+    p.docker('tag',base,tag)
+    context=root/('source-'+k)
+    context.mkdir()
+    before=p.probe(base,"dpkg-query -W | LC_ALL=C sort | sha256sum")
+    if k=='website':
+        for directory in ('app','views','public/assets'):
+            (context/directory).mkdir(parents=True)
+        for filename in ('content.php','article.php','media.php','network.php','BetaGate.php'):
+            (context/'app'/filename).write_text('<?php // source fixture')
+        (context/'views/new.php').write_text('<?php echo "new fixture";')
+        (context/'public/index.php').write_text('<?php http_response_code(204);')
+        (context/'public/assets/font.woff').write_text('fixture')
+        (context/'public/assets/mark.svg').write_text('<svg/>')
+        stale='FROM '+tag+'\nUSER root\nRUN touch /srv/web/views/removed.php\nUSER www-data\n'
+        p.docker('build','--pull=false','--network=none','-t',tag,'-',body=stale)
+        previous=p.docker('image','inspect','-f','{{.Id}}',tag)
+        archive=root/'source.tar'
+        with tarfile.open(archive,'w') as f:
+            for name in ('app','views','public'):f.add(context/name,arcname=name)
+        packed=agent['source_archive'](archive,tag)
+        with open(packed,'rb') as f:
+            subprocess.run(['docker','build','--builder','default','--pull=false','--network=none',
+                            '-t',candidate,'-'],stdin=f,check=True)
+        check="test -f /srv/web/views/new.php && test ! -e /srv/web/views/removed.php && php -l /srv/web/public/index.php"
+    else:
+        previous=base
+        for filename,data in {'basic.py':'application=lambda: True\nSOURCE="new fixture"\n',
+                              'broker.py':'worker_api=lambda: True\n','observe.py':'',
+                              'pgstore.py':'import psycopg\n'}.items():
+            (context/filename).write_text(data)
+        recipe=context/'Dockerfile.dawn-source'
+        recipe.write_text(agent['source_dockerfile'](k,tag))
+        p.docker('build','--builder','default','--pull=false','--network=none','-f',str(recipe),'-t',candidate,str(context))
+        check="python3 -B -c 'import basic, broker, pgstore; assert basic.SOURCE == \"new fixture\"'"
+    actual=p.docker('image','inspect','-f','{{.Id}}',candidate)
+    agent['source_verify'](previous,actual)
+    assert before==p.probe(actual,"dpkg-query -W | LC_ALL=C sort | sha256sum")
+    p.probe(actual,check)
+    print('Source-only release retained package inventory, runtime configuration and prior layers',k)
+
 def exercise(k,root):
     # All fixtures contain public dummy files. No live mounts or applications.
     cfg=root/'compose.yaml'
@@ -265,6 +313,8 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     p.docker('build','-t',tag,'-',body='FROM '+p.BASE[k]+'\n'+stub[k]+'\n',timeout=300)
     old=p.docker('image','inspect','--format','{{.Id}}',tag)
     new=p.build(k,old,cfg)
+    if k in ('website','api'):
+        source_release(k,root,p.docker('image','inspect','-f','{{.Id}}','dawn-patch-'+k+':tested'))
     if k in ('website','publisher'):return web_switch(root,cfg,old,k)
     if k=='api':return api_switch(root,cfg,old)
     if k!='mail':return
@@ -314,6 +364,55 @@ SQL
         test "$(docker exec "$src" psql -XAtq -U postgres -d dawnbringer_api -c "SELECT to_regclass('api.mx_observations') IS NULL")" = t
         """
         subprocess.run(['bash','-ec',checks+fixture],check=True)
+        # Check the monitor against an isolated synthetic PostgreSQL 17 schema.
+        # These fixture objects only exist in the disposable source container.
+        import monitor
+        probe=r"""
+        sql(){ docker exec -i "$src" psql -XAtqw -v ON_ERROR_STOP=1 -U postgres -d dawnbringer_api -c "$1"; }
+        check_history(){
+            observed=$(sql "$query")
+            [[ "$observed" = "$1" ]] || { echo "unexpected history state $observed"; exit 1; }
+        }
+        check_history '17|f|f|f|t|f|f|f|f|f'
+        sql 'CREATE TABLE api.jobs(id int);
+             CREATE TABLE api.reports(id int);
+             CREATE TABLE api.observation_runs(id int);
+             CREATE FUNCTION api.publish_tracked(text,jsonb,jsonb) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+             CREATE FUNCTION api.track_report() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+             CREATE TRIGGER history_job AFTER INSERT ON api.jobs FOR EACH ROW EXECUTE FUNCTION api.track_report();
+             CREATE TRIGGER history_report AFTER INSERT ON api.reports FOR EACH ROW EXECUTE FUNCTION api.track_report();'
+        check_history '17|t|t|t|t|f|f|f|f|f'
+        sql 'CREATE TABLE api.confirmation_days(id int);
+             CREATE FUNCTION api.published_days(text) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+             CREATE TRIGGER confirmation_day AFTER INSERT ON api.observation_runs FOR EACH ROW EXECUTE FUNCTION api.track_report();
+             CREATE TRIGGER confirmation_sets AFTER INSERT ON api.reports FOR EACH ROW EXECUTE FUNCTION api.track_report();'
+        check_history '17|t|t|t|f|t|t|t|f|f'
+        sql 'DROP TRIGGER confirmation_sets ON api.reports;'
+        # Exact body from the reviewed API history-days migration.
+        sql "$(cat <<'SQL'
+CREATE OR REPLACE FUNCTION api.track_report() RETURNS trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE kv record;
+BEGIN
+ PERFORM api.record_report(NEW.domain,NEW.payload,NEW.checked);
+ FOR kv IN SELECT * FROM jsonb_each(coalesce(NEW.payload->'rrsets','{}'::jsonb)) LOOP
+  IF kv.key IN ('a','aaaa','nameservers','mx','spf','dmarc','tlsa','tls_rpt','mta_sts',
+                'caa','cname','soa','ds','dnskey','https','svcb','srv')
+     AND jsonb_typeof(kv.value)='string' AND length(kv.value::text)<=4096 THEN
+   PERFORM api.record_run(NEW.domain,'scheduled_set_'||kv.key,
+     CASE WHEN kv.key IN ('a','aaaa') THEN 'addresses' ELSE kv.key END,kv.value,NEW.checked);
+  END IF;
+ END LOOP;
+ RETURN NEW;
+END $$;
+SQL
+)"
+        check_history '17|t|t|t|t|t|t|t|t|f'
+        sql 'DROP TRIGGER history_report ON api.reports; DROP FUNCTION api.publish_tracked(text,jsonb,jsonb);'
+        check_history '17|t|f|f|t|t|t|t|t|f'
+        """
+        subprocess.run(['bash','-ec',checks+fixture.split('        docker exec "$src" pg_dump')[0]+probe],
+                       env=dict(os.environ,query=monitor.HISTORY_SQL),check=True)
         checks=Path('policies.sh').read_text().split('[[ $EUID = 0 ]]')[0]
         subprocess.run(['bash','-ec',checks+fixture.replace('mx_observations','policy_observations')],check=True)
         # Exercise the actual transport restore and state guards, using synthetic
@@ -353,3 +452,37 @@ SQL
             trial=checks+setup+baseline+states+"\ncat >\"$folder/mx.sql\" <<'SQL'\n"+forward+"\nSQL\n"
             trial+="cat >\"$folder/rollback.sql\" <<'SQL'\n"+back+"\nSQL\n"+teardown
             subprocess.run(['bash','-ec',trial],check=True)
+
+if __name__=='__main__' and sys.argv[1] in ('website','publisher'):
+    # Build both private socket targets using only synthetic data and runtime files.
+    k=sys.argv[1]
+    with tempfile.TemporaryDirectory() as folder:
+        root=Path(folder)
+        (root/'fpm.conf').write_text("[global]\nerror_log = /proc/self/fd/2\ndaemonize = no\n[www]\nlisten = /run/dawn/php.sock\nlisten.mode = 0660\npm = dynamic\npm.max_children = 8\npm.start_servers = 2\npm.min_spare_servers = 1\npm.max_spare_servers = 3\npm.max_requests = 500\ncatch_workers_output = yes\nclear_env = yes\nenv[WEB_POSTGRES] = $WEB_POSTGRES\nenv[WEB_ORIGIN] = $WEB_ORIGIN\nsecurity.limit_extensions = .php\nphp_admin_flag[expose_php] = off\n")
+        (root/'http.conf').write_text("worker_processes 1;\npid /tmp/nginx.pid;\nerror_log /dev/stderr warn;\nevents { worker_connections 128; }\nhttp {\n    access_log off;\n    server_tokens off;\n    client_body_temp_path /tmp/body;\n    proxy_temp_path /tmp/proxy;\n    fastcgi_temp_path /tmp/fcgi;\n    uwsgi_temp_path /tmp/uwsgi;\n    scgi_temp_path /tmp/scgi;\n    server {\n        listen 127.0.0.1:8080;\n        client_max_body_size 5m;\n        location / {\n            include /etc/nginx/fastcgi_params;\n            fastcgi_param SCRIPT_FILENAME /srv/web/public/index.php;\n            fastcgi_param HTTP_AUTHORIZATION $http_authorization;\n            fastcgi_pass unix:/run/dawn/php.sock;\n        }\n    }\n}\n")
+        (root/'start.sh').write_text("#!/bin/bash\nset -eu\nphp-fpm -F -y /usr/local/etc/dawn-fpm.conf &\npool=$!\nnginx -c /etc/dawn.conf -g 'daemon off;' &\nhttp=$!\nstop() {\n  kill -QUIT \"$http\" \"$pool\" 2>/dev/null || true\n  wait || true\n}\ntrap stop EXIT\ntrap 'exit 0' TERM INT QUIT\nwait -n \"$pool\" \"$http\" || exit 1\nexit 1\n")
+        (root/'index.php').write_text('<?php http_response_code('+('204' if k=='website' else '401')+');')
+        (root/'Dockerfile').write_text('''FROM php:8.4-fpm-bookworm
+COPY fpm.conf /usr/local/etc/dawn-fpm.conf
+COPY http.conf /etc/dawn.conf
+COPY start.sh /srv/start.sh
+COPY index.php /srv/web/public/index.php
+RUN mkdir -p /seed /srv/web/views /srv/web/app && touch /seed/example.webp
+''')
+        p.docker('build','-t','fpm-fixture',str(root),timeout=300)
+        old=p.docker('image','inspect','--format','{{.Id}}','fpm-fixture')
+        new=p.build(k,old,root/'compose.yaml')
+        assert new!=old
+        if k=='website':source_release(k,root,new)
+        name='fpm-check-'+k
+        p.docker('run','--name',name,'--network','none','--read-only','--cap-drop','ALL',
+                 '--tmpfs','/tmp:mode=1777,size=16m','--tmpfs','/run/dawn:uid=33,gid=33,mode=0750,size=1m','-d',new)
+        try:
+            for _ in range(25):
+                if k=='website':
+                    if p.docker('inspect','-f','{{.State.Health.Status}}',name)=='healthy':break
+                else:
+                    if p.docker('exec',name,'sh','-c','curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/v1/settings || true')=='401':break
+                time.sleep(1)
+            else:raise AssertionError('FPM fixture did not become ready')
+        finally:p.docker('rm','-f',name)
