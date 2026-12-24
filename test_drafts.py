@@ -217,7 +217,8 @@ class DraftTests(unittest.TestCase):
         envelope=prepare(**self.args)
         pending=dict(draft='f'*32,version=4,state='pending_review',envelope=envelope)
         request=dict(draft='f'*32,version=4,digest=envelope['digest'],action='approve')
-        args=dict(session=object(),reviewer_identity=lambda session:'human_1',pending=pending,
+        args=dict(session=object(),reviewer_identity=lambda session:'human_1',
+                  article_owner=lambda article:'human_1',pending=pending,
                   current=lambda _:self.source,private_cover=lambda *_:self.asset,
                   now=datetime(2026,12,23,tzinfo=timezone.utc))
         for action,state in [('approve','approved'),('reject','rejected')]:
@@ -243,5 +244,35 @@ class DraftTests(unittest.TestCase):
         self.source=(2,4)
         with self.assertRaises(ValueError):
             decision(request,**args)
+
+    def test_decision_requires_current_article_owner_before_private_lookups(self):
+        from datetime import datetime, timezone
+        from proposal import decision
+        envelope = prepare(**self.args)
+        pending = dict(draft='f'*32,version=4,state='pending_review',envelope=envelope)
+        request = dict(draft='f'*32,version=4,digest=envelope['digest'],action='approve')
+        lookups=[]
+        def unavailable(*_):
+            self.fail('Unauthorized human must not reach source or private media')
+        def owner_lookup(article):
+            lookups.append(article)
+            return owner
+        base=dict(session=object(),reviewer_identity=lambda session:'human_1',
+                  article_owner=owner_lookup,pending=pending,current=unavailable,
+                  private_cover=unavailable,now=datetime(2026,12,23,tzinfo=timezone.utc))
+        for owner in (None,'','human_2',True,'Human_1','x'*65):
+            # Reject is an owner decision too. A changed assignment cannot reuse
+            # a comparison from before the ownership transfer.
+            for action in ('approve','reject'):
+                with self.subTest(owner=owner,action=action):
+                    with self.assertRaises(PermissionError):
+                        decision(dict(request,action=action),**base)
+        self.assertEqual(lookups,[self.args['article_id']]*12)
+        owner='human_1'
+        detail=decision(request,**dict(base,current=lambda _:self.source,
+                        private_cover=lambda *_:self.asset))
+        self.assertEqual(detail['reviewer'],'human_1')
+        self.assertEqual(pending['state'],'pending_review')
+        self.assertNotIn('owner',detail)
 
 if __name__=='__main__':unittest.main()

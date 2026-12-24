@@ -6,6 +6,12 @@ import runpy
 poll=runpy.run_path(str(Path(__file__).with_name('site.py')))['poll']
 g=poll.__globals__
 
+from test_permanent_activation import AutoPermanent
+from test_github_prepare_auto import AutoGitHubPrepare
+from test_github_admin_auto import AutoGitHubAdmin
+from test_github_recovery_pilot_auto import AutoRecoveryPilot
+from test_github_form_auto import AutoGitHubForm
+
 class Stage(unittest.TestCase):
     def test_supply_ci_metadata_is_not_a_runtime_path(self):
         allowed=g['allowed']
@@ -1132,6 +1138,31 @@ class WorkerRefresh(unittest.TestCase):
             self.live.chmod(0o755)
         self.assertEqual(self.deadline.read_text(),'1798250217')
 
+    def test_access_time_can_advance_on_read(self):
+        # Force relatime mounts to update atime on the installer's first read.
+        stamp=self.live.stat()
+        os.utime(self.live,ns=(1000000000,stamp.st_mtime_ns))
+        self.assertEqual(self.worker.refresh('install',self.candidate),'Installed')
+        self.assertEqual(self.backup.read_bytes(),self.original)
+
+    def test_same_bytes_replacement_and_permission_drift(self):
+        w=self.worker
+        original=w.atomic
+        for change in ('replace','permissions'):
+            def mutate(path,data,mode):
+                original(path,data,mode)
+                if path==self.backup:
+                    if change=='replace':
+                        original(self.live,self.original,0o755)
+                    else:
+                        self.live.chmod(0o700)
+            with self.subTest(change=change),patch.object(w,'atomic',side_effect=mutate):
+                with self.assertRaisesRegex(RuntimeError,'changed during refresh'):
+                    w.refresh('install',self.candidate)
+                self.assertEqual(self.live.read_bytes(),self.original)
+                self.assertEqual(self.backup.read_bytes(),self.original)
+                self.backup.unlink()
+
     def test_backup_drift(self):
         w = self.worker
         w.refresh('install',self.candidate)
@@ -1172,7 +1203,7 @@ class MigrationAgent(unittest.TestCase):
         d=self.d=Path(tmp.name)
         for k in ('site','api'):(d/k).touch()
         (d/'dev.py').write_bytes(Path(g['__file__']).read_bytes())
-        (d/'until').write_text('1900000000')
+        (d/'until').write_text('1798250200')
         (d/'api-active').write_text('b'*64)
         self.blob=b'local fixture'
         self.request=b'history-v1\n'
@@ -1183,7 +1214,7 @@ class MigrationAgent(unittest.TestCase):
             if 'diff' in args:return self.changes
             raise AssertionError(args)
         def output(args):
-            return self.request if args[-1].endswith('agent-request.txt') else self.blob
+            return self.request if args[-1].endswith(('agent-request.txt','drone-request.txt')) else self.blob
         self.calls=[]
         def execute(*args):
             if args[0]=='/bin/bash':
@@ -1193,20 +1224,57 @@ class MigrationAgent(unittest.TestCase):
         self.fail=False
         for ctx in (patch.dict(g,DEV=d,API=d,PATCH_PATH=d/'unused',read=read,run=execute,
                         MIGRATIONS={'history-v1':('a'*64,'migrations/history.sh',hashlib.sha256(self.blob).hexdigest())}),
-                    patch('time.time',return_value=1800000000),patch('subprocess.check_output',side_effect=output)):
+                    patch('time.time',return_value=1798250000),patch('subprocess.check_output',side_effect=output)):
             ctx.start()
             self.addCleanup(ctx.stop)
         g['migration_tick']()
         self.assertFalse(self.calls)
         g['enable_migrations']()
 
+    def test_standby_catalog_isolation(self):
+        name='drone-standby-v1'
+        request=g['DRONE_REQUEST']
+        g['MIGRATIONS'][name]=g['MIGRATIONS']['history-v1']
+        g['enable_migrations']()
+        self.request=(name+'\n').encode()
+        with self.assertRaisesRegex(RuntimeError,'outside'):g['migration_tick']()
+        g['migration_tick'](request)
+        opt=self.d/'release-window'
+        opt.write_text('1798250201')
+        g['migration_tick'](request)
+        opt.write_text('1798250200')
+        for hold in ('history-v1.attempt','worker','api-failed','api.pending'):
+            (self.d/hold).touch()
+            g['migration_tick'](request)
+            (self.d/hold).unlink()
+        self.assertFalse(self.calls)
+        g['migration_tick'](request)
+        g['migration_tick'](request)
+        self.assertEqual(len(self.calls),1)
+        self.assertTrue((self.d/(name+'.done')).is_file())
+        self.assertFalse((self.d/'history-v1.done').exists())
+
+    def test_standby_requires_recent_receipts(self):
+        check=g['standby_online']
+        (self.d/'active').write_text('b'*64)
+        root=self.d/'orders'/('B'*64)
+        root.mkdir(parents=True)
+        for k in ('last-node','last-site','last-unlock','last-bundle','receipt'):
+            self.assertFalse(check(self.d))
+            (root/k).write_text(json.dumps(dict(status='ok')))
+            os.utime(root/k,(1798250000,1798250000))
+        self.assertTrue(check(self.d))
+        with patch('time.time',return_value=1798250046):self.assertFalse(check(self.d))
+        (root/'hold').touch()
+        self.assertFalse(check(self.d))
+
     def test_receipt_prevents_replay(self):
         g['migration_tick']()
         g['enable_migrations']()
         g['migration_tick']()
-        self.assertEqual(self.calls,[('enable','1900000000','b'*64)])
-        self.assertEqual(json.loads((self.d/'history-v1.done').read_text())['verified'],1800000000)
-        self.assertEqual((self.d/'until').read_text(),'1900000000')
+        self.assertEqual(self.calls,[('enable','1798250200','b'*64)])
+        self.assertEqual(json.loads((self.d/'history-v1.done').read_text())['verified'],1798250000)
+        self.assertEqual((self.d/'until').read_text(),'1798250200')
 
     def test_held_on_failure(self):
         self.fail=True
@@ -1216,13 +1284,44 @@ class MigrationAgent(unittest.TestCase):
         self.assertTrue((self.d/'history-v1.attempt').exists())
         self.assertFalse((self.d/'history-v1.done').exists())
 
+    def test_catalogue_expiry_is_bounded_even_for_manual_approval(self):
+        (self.d/'until').write_text(str(g['WINDOW_END']+1))
+        with self.assertRaisesRegex(RuntimeError,'window'):
+            g['enable_migrations']()
+        with self.assertRaisesRegex(RuntimeError,'window'):
+            g['migration_tick']()
+        self.assertFalse(self.calls)
+
+    def test_previous_history_receipt_only_suppresses_replay(self):
+        done=self.d/'history-v1.done'
+        receipt=dict(release='history-v1',sha256='625dbba40a2eb860e1dc03d29c5a84caf58869dd741d4a1d2d76e44bffdcb3da')
+        done.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(RuntimeError,'receipt'):g['migration_tick']()
+        receipt['verified']=1798250000
+        done.write_text(json.dumps(receipt))
+        g['migration_tick']()
+        self.assertFalse(self.calls)
+        self.assertEqual(json.loads(done.read_text()),receipt)
+        receipt['sha256']='0'*64
+        done.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(RuntimeError,'receipt'):g['migration_tick']()
+
+    def test_changed_catalogue_needs_matching_approval(self):
+        _,helper,digest=g['MIGRATIONS']['history-v1']
+        with patch.dict(g['MIGRATIONS'],{'history-v1':('c'*64,helper,digest)}):
+            g['migration_tick']()
+            self.assertFalse(self.calls)
+            g['enable_migrations']()
+            g['migration_tick']()
+            self.assertEqual(len(self.calls),1)
+
     def test_pins(self):
         for req in (b'../outside\n',b'history-v1\nenable',b'x'*65,b'history-v2\n'):
             self.request=req
             with self.assertRaises(RuntimeError):g['migration_tick']()
         self.request=b'history-v1\n'
-        self.changes='pgstore.py'
-        with self.assertRaisesRegex(RuntimeError,'runtime'):g['migration_tick']()
+        for self.changes in (*g['API_FILES'],'debian/README.md','migrations/history.sh'):
+            with self.assertRaisesRegex(RuntimeError,'runtime'):g['migration_tick']()
         self.changes=''
         self.blob=b'changed'
         with self.assertRaisesRegex(RuntimeError,'checksum'):g['migration_tick']()
@@ -1234,7 +1333,7 @@ class MigrationAgent(unittest.TestCase):
             g['migration_tick']()
             (self.d/key).unlink()
         with patch('time.time',return_value=1900000001):g['migration_tick']()
-        (self.d/'until').write_text('1900000001')
+        (self.d/'until').write_text('1798250201')
         g['migration_tick']()
         self.assertFalse(self.calls)
 
@@ -1363,3 +1462,55 @@ class WorkerAgentWindow(unittest.TestCase):
         with self.assertRaises(RuntimeError):g['arm_worker_window']()
         self.assertEqual((self.d/'dev.py').read_bytes(),b'previous')
         self.commands.assert_not_called()
+
+class CacheBaseline(unittest.TestCase):
+    def test_only_reviewed_stacks(self):
+        for changes,expected in [(['views/home.php','stack/compose.yaml'],True),
+                (['stack/cache.conf','stack/feed.sql'],False),(['stack/cache.conf','docs/test.md'],True)]:
+            with patch.dict(g,REV=g['CACHE_REV'],run=Mock(side_effect=changes)):
+                self.assertEqual(g['source_allowed'](['git'],'candidate'),expected)
+
+    def test_skip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            with patch.dict(g,REV=g['FPM_REV'],BASE=d,DEV=d,run=Mock(),window_deadline=lambda:'123'):
+                g['cache_upgrade']([],None)
+                (d/'release-window').write_text('999')
+                g['cache_upgrade']([],None)
+                (d/'release-window').write_text('123')
+                (d/'staging-active').touch()
+                (d/'cache-v1.attempt').touch()
+                g['cache_upgrade']([],None)
+                g['run'].assert_not_called()
+
+    def test_switch(self):
+        for case in ('ok','patch','expired','hash','rollback','drift','preflight'):
+            with self.subTest(case=case),tempfile.TemporaryDirectory() as tmp:
+                d=Path(tmp)
+                marker=d/'website-revision'
+                marker.write_text(g['FPM_REV'])
+                (d/'release-window').write_text('123')
+                candidate=d/'new'
+                (candidate/'stack').mkdir(parents=True)
+                (candidate/'stack/cache.conf').write_bytes(b'test')
+                ident='sha256:'+'1'*64
+                def read(*a):
+                    if 'ps' in a:return 'id'
+                    if 'port' in a:return '127.0.0.1:18081'
+                    if '{{.Config.Image}}' in a:return 'dawn-patch-cache:active' if case=='patch' else 'nginx:1.28-alpine'
+                    if 'inspect' in a:return 'other' if case=='drift' and 'image' in a else ident
+                    return 'missing' if case=='rollback' else 'X-Dawn-Cache-Policy: get-only-v1'
+                run=Mock(side_effect=RuntimeError if case=='preflight' else None)
+                with patch.dict(g,BASE=d,DEV=d,check=Mock(),run=run,read=read,
+                        window_deadline=lambda:'124' if case=='expired' else '123',
+                        CACHE_HASH='' if case=='hash' else g['hashlib'].sha256(b'test').hexdigest()):
+                    ok=case in ('ok','patch')
+                    if ok:g['cache_switch'](candidate,d/'old')
+                    else:
+                        with self.assertRaises(RuntimeError):g['cache_switch'](candidate,d/'old')
+                    self.assertEqual(marker.read_text().strip(),g['CACHE_REV' if ok else 'FPM_REV'])
+                    switches=[c.args for c in run.call_args_list if 'up' in c.args]
+                    self.assertEqual(len(switches),1 if ok else 2 if case=='rollback' else 0)
+                    self.assertTrue(all(a[-1]=='cache' and '--no-deps' in a for a in switches))
+                    if case=='rollback':self.assertIn(d/'old/stack/compose.yaml',switches[-1])
+                    if case=='patch':self.assertIn(d/'cache-v1-image.json',switches[0])

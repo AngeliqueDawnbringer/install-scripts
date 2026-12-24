@@ -364,6 +364,55 @@ SQL
         test "$(docker exec "$src" psql -XAtq -U postgres -d dawnbringer_api -c "SELECT to_regclass('api.mx_observations') IS NULL")" = t
         """
         subprocess.run(['bash','-ec',checks+fixture],check=True)
+        # Check the monitor against an isolated synthetic PostgreSQL 17 schema.
+        # These fixture objects only exist in the disposable source container.
+        import monitor
+        probe=r"""
+        sql(){ docker exec -i "$src" psql -XAtqw -v ON_ERROR_STOP=1 -U postgres -d dawnbringer_api -c "$1"; }
+        check_history(){
+            observed=$(sql "$query")
+            [[ "$observed" = "$1" ]] || { echo "unexpected history state $observed"; exit 1; }
+        }
+        check_history '17|f|f|f|t|f|f|f|f|f'
+        sql 'CREATE TABLE api.jobs(id int);
+             CREATE TABLE api.reports(id int);
+             CREATE TABLE api.observation_runs(id int);
+             CREATE FUNCTION api.publish_tracked(text,jsonb,jsonb) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+             CREATE FUNCTION api.track_report() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+             CREATE TRIGGER history_job AFTER INSERT ON api.jobs FOR EACH ROW EXECUTE FUNCTION api.track_report();
+             CREATE TRIGGER history_report AFTER INSERT ON api.reports FOR EACH ROW EXECUTE FUNCTION api.track_report();'
+        check_history '17|t|t|t|t|f|f|f|f|f'
+        sql 'CREATE TABLE api.confirmation_days(id int);
+             CREATE FUNCTION api.published_days(text) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+             CREATE TRIGGER confirmation_day AFTER INSERT ON api.observation_runs FOR EACH ROW EXECUTE FUNCTION api.track_report();
+             CREATE TRIGGER confirmation_sets AFTER INSERT ON api.reports FOR EACH ROW EXECUTE FUNCTION api.track_report();'
+        check_history '17|t|t|t|f|t|t|t|f|f'
+        sql 'DROP TRIGGER confirmation_sets ON api.reports;'
+        # Exact body from the reviewed API history-days migration.
+        sql "$(cat <<'SQL'
+CREATE OR REPLACE FUNCTION api.track_report() RETURNS trigger
+ LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+DECLARE kv record;
+BEGIN
+ PERFORM api.record_report(NEW.domain,NEW.payload,NEW.checked);
+ FOR kv IN SELECT * FROM jsonb_each(coalesce(NEW.payload->'rrsets','{}'::jsonb)) LOOP
+  IF kv.key IN ('a','aaaa','nameservers','mx','spf','dmarc','tlsa','tls_rpt','mta_sts',
+                'caa','cname','soa','ds','dnskey','https','svcb','srv')
+     AND jsonb_typeof(kv.value)='string' AND length(kv.value::text)<=4096 THEN
+   PERFORM api.record_run(NEW.domain,'scheduled_set_'||kv.key,
+     CASE WHEN kv.key IN ('a','aaaa') THEN 'addresses' ELSE kv.key END,kv.value,NEW.checked);
+  END IF;
+ END LOOP;
+ RETURN NEW;
+END $$;
+SQL
+)"
+        check_history '17|t|t|t|t|t|t|t|t|f'
+        sql 'DROP TRIGGER history_report ON api.reports; DROP FUNCTION api.publish_tracked(text,jsonb,jsonb);'
+        check_history '17|t|f|f|t|t|t|t|t|f'
+        """
+        subprocess.run(['bash','-ec',checks+fixture.split('        docker exec "$src" pg_dump')[0]+probe],
+                       env=dict(os.environ,query=monitor.HISTORY_SQL),check=True)
         checks=Path('policies.sh').read_text().split('[[ $EUID = 0 ]]')[0]
         subprocess.run(['bash','-ec',checks+fixture.replace('mx_observations','policy_observations')],check=True)
         # Exercise the actual transport restore and state guards, using synthetic

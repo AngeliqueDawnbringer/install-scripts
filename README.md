@@ -512,7 +512,21 @@ The Debian API poll can consume one approved release ID from
 `migrations/agent-request.txt` at the active API revision. The first release
 is `history-v1` followed by a single LF. The request is in API staging commit
 `baab4cc4484b267bfa3a148611df802134b4958cccd5a3d6660035df0388958b`.
-The reviewed helper comes from `db161c413da0a6fc0c69760810e3d1a492cb6b83ef3cba92456a8d33bff04c02`. It covers the API database only.
+The catalogue pins API staging `876dfefe7dc19aea32c7e56e45e2a8a7551155d9bfc066612e08cb166d93283a`.
+The helper expects API source ID `8e6aeef16643da2b738e` and uses the same pinned
+SQL. A verified previous receipt still prevents replay. A prior
+`history-v1.attempt` remains a hold, including a failure of the previous
+source check. Inspect the journal, database and backup state before recovery.
+The automatic upgrade requires the exact agent from installer PR 35.
+The agent verifies its digest and rejects subsequent changes to protected paths.
+Both manual approval and automatic execution must fall before the earlier of
+the host deadline and 26 December 2026 at 01:56:57 UTC.
+
+This release applies history-v1 only. Daily confirmations require a separate
+reviewed migration. Before enabling days, rehearse the history disable path
+on a restored PostgreSQL 17 database. Confirm that publishing a report after
+disable stores no new answer history. See [API PR 42](https://github.com/AngeliqueDawnbringer/dawnbringer-api/pull/42)
+for fresh and existing installations.
 Requests carry no commands, arguments, URLs, credentials or SQL.
 
 The trusted host installer must first provision the updated poller using
@@ -579,3 +593,54 @@ timers. The existing worker poll checks releases following source updates.
 The earlier of the original worker deadline and 2026-12-26 01:56:57 UTC
 applies. There is no new development window. On expiry the ordinary worker
 update path resumes. Never use the API migration command on a worker.
+
+### Staging cache release for website PR 47
+
+The existing opted-in Debian site poll can switch from the FPM baseline to
+the pinned PR 47 worktree during the original window. It checks the complete
+stack diff, reviewed config digest, running image and nginx syntax. Only
+the cache container is recreated. The site lock excludes web patching.
+The existing source poll accepts application changes against either reviewed
+stack during the transition. No general infrastructure path is enabled.
+
+Verify X-Dawn-Cache-Policy get-only-v1 on /, /blog/ and /api/articles/latest,
+meaningful content and a subsequent cache HIT. Check --agent-status and
+the next site poll. If the postflight fails the poll restores the previous
+cache using the same image and leaves cache-v1.attempt for investigation.
+If interrupted, compare website-revision and the running config mount with
+the old and new worktrees under /opt/dawn-web before recovery. Preserve the
+worktrees, attempt marker and logs. A successful release leaves cache-v1.done.
+No database restore, new timer, window extension or worker changes are needed.
+
+### History status before the queue rollout
+
+On the managed API host, run the verified installer checkout's
+`sudo /usr/bin/python3 -I monitor.py --history-status`. The command does
+not install the poller, change timers, clear markers, migrate data or start
+containers. It reads a fixed set of PostgreSQL 17 catalogue flags in a
+read-only transaction. Credentials stay in the database container. Output
+does not include customer records or raw command errors.
+
+Exit 2 means missing, conflicting or incomplete evidence. Preserve any
+attempt marker. A previous helper receipt needs review even when it prevents
+replay. A missing daily migration is expected on history-v1 alone.
+Exit 0 covers the reviewed agent, runtime, receipt ancestry, absence of the
+listed holds and expected schema structure. It does not confirm recent
+collection, backup quality, release eligibility or readiness to cut over.
+Check the separately reported temporary window and follow API ADR-005
+before switching the observer. Never extend the deadline to clear a hold.
+
+## Broker build reporting
+
+On the API host, use a verified checkout and run `sudo python3 -I monitor.py --broker-status`.
+Add `--watch` for JSON lines every 15 seconds. The normal full monitor also prints this report.
+The command reads Docker state locally. It installs nothing and sends nothing externally.
+
+Compare `broker.source_id` with `source_id` at https://api.dawnbringer.net/v1/basic/amp/status.
+The monitor hashes the same four files in the broker container independently.
+Each container report gives its immutable image ID, start time, individual file hashes
+and combined source ID. The separate standby ID covers standby.py, dawn_orders.py and
+release.json in that order. A null result means no stable measurement. A receipt records
+an earlier deployment step and cannot establish current health, routing or worker activity.
+The recorded revision may advance without a change to the running image.
+Single checks exit 2 if the core broker cannot be measured.

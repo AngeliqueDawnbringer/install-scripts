@@ -138,12 +138,15 @@ def comparison(envelope, *, source, private_cover):
             '</p><p>Source — ' + escape(body['provenance']) + '</p>')
 
 
-def decision(request, *, session, reviewer_identity, pending, current, private_cover, now):
+def decision(request, *, session, reviewer_identity, article_owner, pending, current, private_cover, now):
     """Build a decision for a locked pending row. No persistence or publication.
 
     The caller owns the protected session and transaction. reviewer_identity
     must reject all non-human principals and return an opaque reviewer ID.
-    Store the returned metadata exactly once with the state transition.
+    article_owner must resolve the locked article's current owner from trusted
+    assignment data, never from the request or the pending author's claims.
+    Hold this assignment and the pending row through the state transition.
+    Store the returned metadata exactly once; this helper does not publish.
     """
     from datetime import datetime, timezone
     reviewer = reviewer_identity(session)
@@ -158,7 +161,18 @@ def decision(request, *, session, reviewer_identity, pending, current, private_c
     if (pending['state'] != 'pending_review' or pending['draft'] != draft
             or _number(pending['version']) != version or request['action'] not in ('approve','reject')):
         raise ValueError('review unavailable')
-    checked = validate(pending['envelope'],current=current,private_cover=private_cover)
+    # The pending row is selected by the caller, but human identity alone is
+    # not ownership. Reject an unassigned article or another human before any
+    # source or private media lookup.
+    envelope = pending['envelope']
+    if type(envelope) is not dict or type(envelope.get('body')) is not dict:
+        raise ValueError('invalid pending envelope')
+    article = _article(envelope['body'].get('article_id'))
+    owner = article_owner(article)
+    if (type(owner) is not str or not re.fullmatch('[a-z0-9_-]{1,64}', owner)
+            or not hmac.compare_digest(reviewer, owner)):
+        raise PermissionError('article owner required')
+    checked = validate(envelope,current=current,private_cover=private_cover)
     if not hmac.compare_digest(_hex(request['digest'],64),checked['digest']):
         raise ValueError('reviewed revision changed')
     body = checked['body']
