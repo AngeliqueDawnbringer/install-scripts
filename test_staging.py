@@ -2595,10 +2595,10 @@ class SixthApiObservation(unittest.TestCase):
                 return 'a'*64
             scope=dict(core_observe=core_observe,core_container=core_container,core_read=read,core_capture_reason=lambda e:'observation-command',core_config_list=ignored,core_version=ignored,core_storage=ignored,core_digest_exec=ignored)
             result=diagnose(scope,'api');self.assertEqual(result['phase'],phase);self.assertEqual(result['status'],'held');self.assertEqual(result['reason'],'observation-command');self.assertFalse(result['deployment']);self.assertNotIn('PRIVATE',str(result))
-    def test_site_timer_stages_only_on_existing_cohost_before_capture(self):
+    def test_site_timer_keeps_completed_package_inert_before_capture(self):
         module=runpy.run_path(str(Path(__file__).with_name('site.py')));gg=module['core_site_tick'].__globals__;seen=[]
-        with patch.dict(gg,core_local_roles=lambda:('website','api','broker'),p0_private_stage_once=lambda _:seen.append('stage-only'),website_reobserve_once=lambda _:self.fail('sixth re-observation repeated'),core_tick_capture=lambda role:seen.append(role),poll=lambda:seen.append('poll'),check_window_update=lambda:seen.append('update')):gg['core_site_tick']()
-        self.assertEqual(seen,['stage-only','website','poll','update'])
+        with patch.dict(gg,core_local_roles=lambda:('website','api','broker'),p0_private_stage_once=lambda _:self.fail('seventh source staging repeated'),website_reobserve_once=lambda _:self.fail('sixth re-observation repeated'),core_tick_capture=lambda role:seen.append(role),poll=lambda:seen.append('poll'),check_window_update=lambda:seen.append('update')):gg['core_site_tick']()
+        self.assertEqual(seen,['website','poll','update'])
 
 
 class SeventhReceiverChain(unittest.TestCase):
@@ -2654,6 +2654,91 @@ class SeventhReceiverChain(unittest.TestCase):
         self.files[self.live]=b'unrelated'
         with self.assertRaises(RuntimeError):self.activate()
         self.assertNotIn(self.root/'private-stage-next.json',self.files)
+
+class EighthReceiverChain(unittest.TestCase):
+    def setUp(self):
+        module=runpy.run_path(str(FIFTH_CHAIN_ROOT/'site.py'))
+        self.g=module['core_eighth_receipt'].__globals__
+        self.dev=pathlib.Path('/synthetic-dev');self.root=self.dev/'core-receiver'
+        self.live=self.dev/'dev.py';self.candidate=pathlib.Path('/synthetic-candidate.py')
+        self.old=b'old exact review receiver';self.new=b'new exact Blue receiver';self.deadline=1798250217
+        self.orig=dict(revision='7af09b11963eddc3dbc06b7f00976cb842165ef3e7466ec730cacaddc9136a24',run_number=231,predecessor_sha256='b'*64,receiver_sha256=self.h(self.old),deadline=self.deadline,origin_sha256='c'*64)
+        self.files={self.live:self.old,self.candidate:self.new,self.dev/'release-window':str(self.deadline).encode(),self.root/'private-stage-next.json':self.enc(self.orig)}
+        self.roles=('api','broker');self.fail_swap=False
+        @contextlib.contextmanager
+        def lock(_):yield
+        def fixed(path,*_):return self.files[path]
+        def write(path,data,*_):
+            if path==self.live and self.fail_swap:raise RuntimeError('synthetic pre-swap outage')
+            self.files[path]=data
+        def source(root,installed,deadline):
+            if root!=self.root or installed!=self.old or deadline!=self.deadline:raise RuntimeError('old source receipt mismatch')
+            return self.orig
+        def feed(candidate,installed,deadline,fetch,number,predecessor):
+            self.assertEqual((candidate,installed,deadline,number,predecessor),(self.new,self.old,self.deadline,231,self.h(self.old)))
+            return dict(revision='d'*64,run_number=232,predecessor_sha256=predecessor,receiver_sha256=self.h(candidate),deadline=deadline)
+        overrides=dict(DEV=self.dev,PATCH_PATH=self.dev/'patch.py',__file__=str(self.candidate),
+            CORE_EIGHTH_PREVIOUS=self.h(self.old),core_fixed=fixed,core_write=write,core_seventh_receipt=source,
+            core_bootstrap_feed=feed,core_lock=lock,core_dir=lambda p:p,core_local_roles=lambda:self.roles,
+            core_deadline=lambda:self.deadline,core_source_installed_roles=lambda roles:roles)
+        for ctx in (patch.dict(self.g,overrides),patch('os.geteuid',return_value=0),patch('os.path.lexists',side_effect=lambda p:p in self.files),patch('pathlib.Path.exists',lambda p:p in self.files)):
+            ctx.start();self.addCleanup(ctx.stop)
+    def h(self,v):return hashlib.sha256(v).hexdigest()
+    def enc(self,v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+    def activate(self):return self.g['core_eighth_bootstrap'](str(self.deadline))
+    def test_api_only_eighth_chain_preserves_previous(self):
+        v=self.activate();self.assertEqual(self.files[self.live],self.new)
+        self.assertEqual(self.files[self.root/'private-stage-next.json'],self.enc(self.orig))
+        self.assertEqual(self.files[self.root/'health-next.previous'],self.old)
+        self.assertEqual(v['origin_sha256'],self.h(self.enc(self.orig)))
+        self.assertEqual(self.activate(),v)
+    def test_website_only_inert_install_does_not_assign_api(self):
+        self.roles=('website',);self.activate();self.assertEqual(self.roles,('website',))
+        self.assertEqual(set(self.files),{self.live,self.candidate,self.dev/'release-window',self.root/'health-next.json',self.root/'private-stage-next.json',self.root/'health-next.previous',self.root/'health-next.json'})
+    def test_interrupted_swap_cannot_claim_new_installed(self):
+        self.fail_swap=True
+        with self.assertRaises(RuntimeError):self.activate()
+        self.assertEqual(self.files[self.live],self.old)
+        with self.assertRaises(RuntimeError):self.g['core_eighth_receipt'](self.root,self.old,self.deadline)
+        self.fail_swap=False;self.activate();self.assertEqual(self.files[self.live],self.new)
+    def test_origin_drift_held(self):
+        self.activate();self.files[self.root/'private-stage-next.json']+=b' '
+        with self.assertRaises(RuntimeError):self.g['core_eighth_receipt'](self.root,self.new,self.deadline)
+    def test_wrong_predecessor_held(self):
+        self.files[self.live]=b'unrelated'
+        with self.assertRaises(RuntimeError):self.activate()
+        self.assertNotIn(self.root/'health-next.json',self.files)
+
+    def test_completed_stage_and_baseline_immutable(self):
+        stage=self.root/'private-p0-source-stage.done';baseline=self.root/'website.baseline.json'
+        self.files[stage]=b'preserved inert seventh completion';self.files[baseline]=b'preserved verified baseline'
+        self.activate()
+        self.assertEqual(self.files[stage],b'preserved inert seventh completion')
+        self.assertEqual(self.files[baseline],b'preserved verified baseline')
+    def test_exact_seventh_main_mandatory(self):
+        self.orig['revision']='e'*64
+        with self.assertRaises(RuntimeError):self.activate()
+        self.assertNotIn(self.root/'health-next.json',self.files)
+
+class EighthOptionalHealth(unittest.TestCase):
+    def test_only_exact_optional_roles_use_null_safe_health(self):
+        g=runpy.run_path(str(Path(__file__).with_name('site.py')))
+        template='{{$h := index .State "Health"}}{{if eq $h nil}}none{{else}}{{if eq $h.Status "healthy"}}healthy{{else}}invalid{{end}}{{end}}'
+        for role,service,optional in (('api','observer',True),('broker','issuer',True),('api','public',False),('broker','intake',False),('website','cache',False)):
+            cid='1'*64;image='sha256:'+'2'*64;project=g['CORE_PROJECTS'][role];tag='nginx:1.28-alpine' if service=='cache' else 'dawn-api-local:'+'3'*64
+            for status,accepted in (('none',True),('healthy',True),('invalid',False),('unhealthy',False),('starting',False),('',False)):
+                def read(*args):
+                    if args[1]=='ps':return cid
+                    if args[1]=='inspect':
+                        f=args[args.index('--format')+1]
+                        self.assertEqual(template in f,optional)
+                        self.assertEqual('{{if .State.Health}}' in f,not optional)
+                        return '|'.join((cid,image,tag,'true','2026-12-24T20:00:00Z',project,service,'4'*64,'/fixture/compose.yaml',status))
+                    if args[1:3]==('image','inspect'):return image
+                    raise AssertionError(args)
+                if accepted:self.assertEqual(g['core_container'](role,service,project,read)['health'],status)
+                else:
+                    with self.assertRaises(RuntimeError):g['core_container'](role,service,project,read)
 
 class SeventhPrivateSourceDelivery(unittest.TestCase):
     """Use only synthetic bytes in public CI; real private package stays private."""

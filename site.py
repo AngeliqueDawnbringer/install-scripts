@@ -1994,6 +1994,7 @@ CORE_BLUE_PREVIOUS='1b0dddf13647a48bf4aa91490a8c088293c6041c033f0b249d819d4378d6
 CORE_FIFTH_PREVIOUS='6eb29211b65436883abb679e84e173988999cf45ccb5e6b3fc4936e9315c8112'
 CORE_SIXTH_PREVIOUS='05978c044eb041a6881f130c9cb1025a8defbcd2f506251cc6f34443946b9c21'
 CORE_SEVENTH_PREVIOUS='a9f5d687d85bedd4f108b0b452272446df39330988a5b35b1aed74f278a60b2d'
+CORE_EIGHTH_PREVIOUS='d32b5ebb3cfa187a922227c1172f4cdc56698a655406aa9f857534edc3a6bee1'
 CORE_SCHEMA='dawn-core-release-v1'
 CORE_ROLES=('website','api','broker')
 CORE_DEPLOY_ALLOWED=False
@@ -2075,7 +2076,7 @@ def core_bootstrap_feed(candidate,installed,deadline,fetch=None,current_number=1
     """
     fetch=fetch or release_fetch
     predecessor=CORE_PREVIOUS if predecessor is None else predecessor
-    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS,CORE_BLUE_PREVIOUS,CORE_FIFTH_PREVIOUS,CORE_SIXTH_PREVIOUS,CORE_SEVENTH_PREVIOUS),'Unreviewed predecessor')
+    require(predecessor in (CORE_PREVIOUS,CORE_DIAGNOSTIC_PREVIOUS,CORE_SOURCE_PREVIOUS,CORE_BLUE_PREVIOUS,CORE_FIFTH_PREVIOUS,CORE_SIXTH_PREVIOUS,CORE_SEVENTH_PREVIOUS,CORE_EIGHTH_PREVIOUS),'Unreviewed predecessor')
     response=json.loads(fetch('https://api.github.com/repos/'+INSTALLER+
         '/actions/workflows/462593177/runs?branch=main&event=push&per_page=1'))
     runs=response['workflow_runs'];require(type(runs) is list and len(runs)==1,'No exact trusted installer run')
@@ -2177,6 +2178,8 @@ def core_container(role,service,project,observe=core_read):
                 '--filter','label=com.docker.compose.service='+service)
     require(core_hex(cid),'Expected exactly one running fixed service')
     f='{{.Id}}|{{.Image}}|{{.Config.Image}}|{{.State.Running}}|{{.State.StartedAt}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.config-hash"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'
+    optional=(role,service) in (('api','observer'),('broker','issuer'))
+    if optional:f=f.replace('{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}','{{$h := index .State "Health"}}{{if eq $h nil}}none{{else}}{{if eq $h.Status "healthy"}}healthy{{else}}invalid{{end}}{{end}}')
     row=observe('/usr/bin/docker','inspect','--type','container','--format',f,cid).split('|')
     require(len(row)==10 and row[0]==cid and CORE_IMAGE.fullmatch(row[1]) and row[3]=='true'
          and re.fullmatch(r'\d{4}-\d{2}-\d{2}T[0-9:.]+Z',row[4]) and row[5:7]==[project,service]
@@ -2617,6 +2620,59 @@ def core_seventh_bootstrap(expected,fetch=None):
                 'Seventh receiver swap verification failed')
         return r
 
+def core_eighth_origin(root,deadline):
+    previous=core_fixed(root/'health-next.previous',262144,0o600)
+    require(core_hash(previous)==CORE_EIGHTH_PREVIOUS,'Exact seventh receiver predecessor differs')
+    original=core_seventh_receipt(root,previous,deadline)
+    require(original['revision']=='7af09b11963eddc3dbc06b7f00976cb842165ef3e7466ec730cacaddc9136a24' and original['run_number']==231,'Exact trusted seventh main receipt required')
+    return original,core_hash(core_fixed(root/'private-stage-next.json',4096,0o600))
+
+def core_eighth_receipt(root,installed,deadline):
+    original,origin=core_eighth_origin(root,deadline)
+    r=core_json(core_fixed(root/'health-next.json',4096,0o600))
+    require(core_exact(r,('revision','run_number','predecessor_sha256','receiver_sha256','deadline','origin_sha256'))
+        and core_hex(r['revision']) and core_num(r['run_number']) and r['run_number']>original['run_number']
+        and r['predecessor_sha256']==CORE_EIGHTH_PREVIOUS and r['receiver_sha256']==core_hash(installed)
+        and r['deadline']==deadline and r['origin_sha256']==origin,'Eighth receiver chain differs')
+    return r
+
+def core_eighth_bootstrap(expected,fetch=None):
+    # One exact eighth transition, no general chain or new trust. Prior original, diagnostics
+    # source-review fourth, fifth sixth and seventh receipts/bytes remain immutable, independently verified.
+    require(os.geteuid()==0,'Core bootstrap requires root')
+    roles=core_local_roles();deadline=core_deadline()
+    require(expected==str(deadline) and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected,
+            'Existing server automatic window approval required')
+    require(not any(os.path.lexists(PATCH_PATH.parent/(r+'.pending')) for r in ('web','api')),'Interrupted runtime switch held')
+    live=DEV/'dev.py';candidate=core_fixed(Path(__file__).resolve(),262144)
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(core_lock(DEV/'agent.lock'))
+        for name in ('dawn-patch',*(('dawn-new',) if 'website' in roles else ()),*(('dawn-api-bootstrap','dawn-api-admin') if 'api' in roles else ())):
+            locks.enter_context(core_lock(Path('/run')/(name+'.lock')))
+        role_baseline=core_source_installed_roles(roles)
+        installed=core_fixed(live,262144,0o700);root=core_dir(DEV/'core-receiver')
+        if installed==candidate:return core_eighth_receipt(root,installed,deadline)
+        require(core_hash(installed)==CORE_EIGHTH_PREVIOUS,'Exact eighth receiver predecessor not verified')
+        diag=core_seventh_receipt(root,installed,deadline);origin=core_hash(core_fixed(root/'private-stage-next.json',4096,0o600))
+        require(diag['revision']=='7af09b11963eddc3dbc06b7f00976cb842165ef3e7466ec730cacaddc9136a24' and diag['run_number']==231,'Exact trusted seventh main receipt required')
+        marker=DEV/'release-number';number=int(core_fixed(marker,32,0o600)) if marker.exists() else diag['run_number']
+        r=core_bootstrap_feed(candidate,installed,deadline,fetch,max(number,diag['run_number']),CORE_EIGHTH_PREVIOUS)
+        r['origin_sha256']=origin;pre=root/'health-next.previous';done=root/'health-next.json'
+        if os.path.lexists(pre):require(core_fixed(pre,262144,0o600)==installed,'Preserved source predecessor changed')
+        else:core_write(pre,installed)
+        if os.path.lexists(done):require(core_json(core_fixed(done,4096,0o600))==r,'Unknown interrupted source transition')
+        else:core_write(done,core_encode(r)+b'\n')
+        require(core_deadline()==deadline and core_local_roles()==roles and core_source_installed_roles(roles)==role_baseline
+                and core_fixed(live,262144,0o700)==installed and core_fixed(DEV/'release-window',32,0o600).decode().strip()==expected
+                and core_eighth_origin(root,deadline)==(diag,origin) and core_fixed(pre,262144,0o600)==installed
+                and core_json(core_fixed(done,4096,0o600))==r
+                and not any(os.path.lexists(PATCH_PATH.parent/(k+'.pending')) for k in ('web','api')),'Original core host/window changed')
+        core_write(live,candidate,0o700)
+        require(core_fixed(live,262144,0o700)==candidate and core_deadline()==deadline and core_eighth_receipt(root,candidate,deadline)==r,
+                'Eighth receiver swap verification failed')
+        return r
+
 def core_root():
     root=core_dir(DEV/'core-receiver');installed=core_fixed(DEV/'dev.py',262144,0o700);deadline=core_deadline()
     if core_hash(installed)==CORE_SOURCE_PREVIOUS:core_diagnostic_receipt(root,installed,deadline)
@@ -2624,7 +2680,8 @@ def core_root():
     elif core_hash(installed)==CORE_FIFTH_PREVIOUS:core_blue_receipt(root,installed,deadline)
     elif core_hash(installed)==CORE_SIXTH_PREVIOUS:core_fifth_receipt(root,installed,deadline)
     elif core_hash(installed)==CORE_SEVENTH_PREVIOUS:core_sixth_receipt(root,installed,deadline)
-    else:core_seventh_receipt(root,installed,deadline)
+    elif core_hash(installed)==CORE_EIGHTH_PREVIOUS:core_seventh_receipt(root,installed,deadline)
+    else:core_eighth_receipt(root,installed,deadline)
     return root
 def core_record(role,*,replace=False,refresh_same=False,observe=core_observe):
     import contextlib
@@ -3031,11 +3088,8 @@ def core_site_tick():
     # adding this call cannot retroactively update a receiver already running.
     require('website' in core_local_roles(),'Website tick requires installed role')
     try:
-        # The completed sixth re-observation is not repeated or rebound.
-        # Only the existing exact cohost can stage the private source files.
-        if core_local_roles()==('website','api','broker'):
-            try:p0_private_stage_once(globals())
-            except Exception:print('Private P0 source stage held',flush=True)
+        # Completed sixth observation and seventh staged source stay immutable.
+        # Do not repeat, rebind or execute the earlier private package.
         core_tick_capture('website')
         return poll()
     finally:check_window_update()
@@ -3573,7 +3627,7 @@ def dispatch(args):
         require(window_deadline()==args[1] and (DEV/'release-window').read_text()==args[1],
                 'Automatic updates disabled')
         require(not (DEV/'worker').exists(),'Core release is server-only; keep worker predecessor')
-        return core_seventh_bootstrap(args[1])
+        return core_eighth_bootstrap(args[1])
     if args==['--bootstrap-core-receiver']:
         require(False,'Diagnostic successor requires the existing opted-in automatic release')
     if args==['--core-capture-status']:
