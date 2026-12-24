@@ -1887,7 +1887,7 @@ class WebsiteSourceActualBinding(unittest.TestCase):
         self.file=self.root/'website.baseline.json';self.file.write_bytes(g['core_encode'](self.baseline));(self.d/'staging-active').write_text(self.prior);(self.d/'release-window').write_text(str(g['WINDOW_END']));(self.d/'dev.py').write_bytes(b'current fixture')
         @contextlib.contextmanager
         def lock(_):yield
-        for ctx in (patch.dict(g,DEV=self.d,BASE=self.d,REV=g['CACHE_REV'],PATCH_PATH=self.d/'patch.py',core_fixed=lambda p,*_:p.read_bytes(),core_root=lambda:self.root,core_fifth_receipt=lambda *a:{},core_local_roles=lambda:('website',),core_node=lambda:self.node,core_observe=lambda _:json.loads(json.dumps(self.state)),core_deadline=lambda:g['WINDOW_END'],core_lock=lock),patch('time.time',side_effect=lambda:self.now)):
+        for ctx in (patch.dict(g,DEV=self.d,BASE=self.d,REV=g['CACHE_REV'],PATCH_PATH=self.d/'patch.py',core_fixed=lambda p,*_:p.read_bytes(),core_root=lambda:self.root,core_sixth_receipt=lambda *a:{},core_local_roles=lambda:('website',),core_node=lambda:self.node,core_observe=lambda _:json.loads(json.dumps(self.state)),core_deadline=lambda:g['WINDOW_END'],core_lock=lock),patch('time.time',side_effect=lambda:self.now)):
             ctx.start();self.addCleanup(ctx.stop)
     def test_exact_fresh_local_state_then_same_after_long_build(self):
         root,binding=g['source_review_precondition'](self.prior)
@@ -1980,7 +1980,7 @@ class WebsiteSourcePostflight(unittest.TestCase):
             d=Path(td);before=dict(role='website',repository=g['REPO'],reviewed_stack=g['CACHE_REV'],source_revision='a'*40,services={'website':{'image':'sha256:'+'1'*64,'container_sha256':'1'*64,'started':'old','health':'healthy'},'cache':{'image':'sha256:'+'2'*64}})
             raw=g['core_encode']({'state':before});(d/'website.baseline.json').write_bytes(raw);binding=(before['source_revision'],g['core_hash'](g['core_encode'](before)),g['core_hash'](raw));a=json.loads(json.dumps(before));a['source_revision']=g['SOURCE_REVIEW_TARGET'];a['services']['website'].update(image='sha256:'+'3'*64,container_sha256='3'*64,started='new')
             (d/'dev.py').write_bytes(b'current fourth fixture')
-            with patch.dict(g,DEV=d,core_root=lambda:d,core_fifth_receipt=lambda *a:{},core_fixed=lambda p,*_:p.read_bytes(),core_observe=lambda _:a,core_deadline=lambda:g['WINDOW_END']),patch('time.time',return_value=g['WINDOW_END']-50):
+            with patch.dict(g,DEV=d,core_root=lambda:d,core_sixth_receipt=lambda *a:{},core_fixed=lambda p,*_:p.read_bytes(),core_observe=lambda _:a,core_deadline=lambda:g['WINDOW_END']),patch('time.time',return_value=g['WINDOW_END']-50):
                 a['services']['cache']['image']='sha256:'+'4'*64
                 with self.assertRaises(RuntimeError):g['source_review_postflight'](d,binding,'sha256:'+'3'*64)
                 self.assertFalse((d/'website-source-review.post.json').exists());a['services']['cache']['image']='sha256:'+'2'*64
@@ -2282,16 +2282,16 @@ class BlueIntegratedTransaction(unittest.TestCase):
 
 
 
-class FifthWebsiteSourceChain(unittest.TestCase):
+class SixthWebsiteSourceChain(unittest.TestCase):
     def setUp(self):
         self.dev=Path('/synthetic-fourth-dev');self.root=self.dev/'core-receiver';self.base=Path('/synthetic-fourth-web')
         self.prior='a'*40;self.node='b'*64;self.deadline=g['WINDOW_END'];self.now=self.deadline-1000
-        self.original=b'first updater';self.first=b'first inert';self.second=b'diagnostic receiver';self.third=b'source receiver';self.fourth=b'fourth receiver';self.fifth=b'fifth receiver'
-        h=g['core_hash'];enc=g['core_encode'];self.files={self.dev/'dev.py':self.fifth,self.dev/'release-window':str(self.deadline).encode(),self.base/'staging-active':self.prior.encode()}
+        self.original=b'first updater';self.first=b'first inert';self.second=b'diagnostic receiver';self.third=b'source receiver';self.fourth=b'fourth receiver';self.fifth=b'fifth receiver';self.sixth=b'sixth receiver'
+        h=g['core_hash'];enc=g['core_encode'];self.files={self.dev/'dev.py':self.sixth,self.dev/'release-window':str(self.deadline).encode(),self.base/'staging-active':self.prior.encode()}
         parent=None
         for name,old,new,number,revision in (('bootstrap',self.original,self.first,218,'1'*64),
                 ('diagnostics',self.first,self.second,220,'2'*64),('source-review',self.second,self.third,223,'3'*64),
-                ('blue-api',self.third,self.fourth,224,'4'*64),('capture-next',self.fourth,self.fifth,225,'5'*64)):
+                ('blue-api',self.third,self.fourth,224,'4'*64),('capture-next',self.fourth,self.fifth,225,'5'*64),('capture-api-next',self.fifth,self.sixth,226,'6'*64)):
             record=dict(revision=revision,run_number=number,predecessor_sha256=h(old),receiver_sha256=h(new),deadline=self.deadline)
             if parent is not None:record['origin_sha256']=h(parent)
             raw=enc(record)+b'\n';self.files[self.root/(name+'.previous')]=old;self.files[self.root/(name+'.json')]=raw;parent=raw
@@ -2304,7 +2304,7 @@ class FifthWebsiteSourceChain(unittest.TestCase):
         def fixed(path,*_):return self.files[path]
         def write(path,raw,*_):self.files[path]=raw
         for ctx in (patch.dict(g,DEV=self.dev,BASE=self.base,REV=g['CACHE_REV'],PATCH_PATH=self.dev/'patch.py',
-                  CORE_PREVIOUS=h(self.original),CORE_DIAGNOSTIC_PREVIOUS=h(self.first),CORE_SOURCE_PREVIOUS=h(self.second),CORE_BLUE_PREVIOUS=h(self.third),CORE_FIFTH_PREVIOUS=h(self.fourth),
+                  CORE_PREVIOUS=h(self.original),CORE_DIAGNOSTIC_PREVIOUS=h(self.first),CORE_SOURCE_PREVIOUS=h(self.second),CORE_BLUE_PREVIOUS=h(self.third),CORE_FIFTH_PREVIOUS=h(self.fourth),CORE_SIXTH_PREVIOUS=h(self.fifth),
                   core_dir=lambda p,*a,**kw:p,core_fixed=fixed,core_write=write,core_local_roles=lambda:('website',),
                   core_deadline=lambda:self.deadline,core_node=lambda:self.node,core_observe=lambda _:json.loads(json.dumps(self.state))),
                   patch('os.path.lexists',side_effect=lambda p:p in self.files),patch('time.time',return_value=self.now)):
@@ -2313,7 +2313,7 @@ class FifthWebsiteSourceChain(unittest.TestCase):
         self.state['source_revision']=g['SOURCE_REVIEW_TARGET'];self.state['services']['website'].update(
             image='sha256:'+'3'*64,container_sha256='3'*64,started='new')
         self.files[self.base/'staging-active']=g['SOURCE_REVIEW_TARGET'].encode()
-    def test_exact_fifth_chain_website_precondition_and_source_only_postflight(self):
+    def test_exact_sixth_chain_website_precondition_and_source_only_postflight(self):
         original=self.files[self.root/'website.baseline.json']
         root,binding=g['source_review_precondition'](self.prior)
         self.assertEqual(root,self.root);self.assertEqual(g['source_review_precondition'](self.prior,expected=binding),(root,binding))
@@ -2326,8 +2326,8 @@ class FifthWebsiteSourceChain(unittest.TestCase):
         self.switched()
         with self.assertRaises(RuntimeError):g['source_review_postflight'](root,binding,'sha256:'+'3'*64)
         self.assertNotIn(root/'website-source-review.post.json',self.files)
-    def test_fourth_receiver_not_fifth_denied(self):
-        self.files[self.dev/'dev.py']=self.fourth
+    def test_fifth_receiver_not_sixth_denied(self):
+        self.files[self.dev/'dev.py']=self.fifth
         with self.assertRaises(RuntimeError):g['source_review_precondition'](self.prior)
 
 """Synthetic fourth receiver chain tests. No real filesystem/network/host."""
@@ -2465,3 +2465,137 @@ class ObservedWebsiteComposeCompatibility(unittest.TestCase):
         self.files[self.patch/'cache.json']=b'{"services":{"website":{"image":"evil"}}}'
         with self.assertRaises(RuntimeError):self.check('cache',self.cache,self.patch/'cache.json')
         with self.assertRaises(RuntimeError):self.check('cache',self.cache,self.patch/'cache.json',tag='nginx:1.28-alpine')
+
+
+class SixthReceiverChain(unittest.TestCase):
+    def setUp(self):
+        module=runpy.run_path(str(FIFTH_CHAIN_ROOT/'site.py'))
+        self.g=module['core_sixth_receipt'].__globals__
+        self.dev=pathlib.Path('/synthetic-dev');self.root=self.dev/'core-receiver'
+        self.live=self.dev/'dev.py';self.candidate=pathlib.Path('/synthetic-candidate.py')
+        self.old=b'old exact review receiver';self.new=b'new exact Blue receiver';self.deadline=1798250217
+        self.orig=dict(revision='a'*64,run_number=222,predecessor_sha256='b'*64,receiver_sha256=self.h(self.old),deadline=self.deadline,origin_sha256='c'*64)
+        self.files={self.live:self.old,self.candidate:self.new,self.dev/'release-window':str(self.deadline).encode(),self.root/'capture-next.json':self.enc(self.orig)}
+        self.roles=('api','broker');self.fail_swap=False
+        @contextlib.contextmanager
+        def lock(_):yield
+        def fixed(path,*_):return self.files[path]
+        def write(path,data,*_):
+            if path==self.live and self.fail_swap:raise RuntimeError('synthetic pre-swap outage')
+            self.files[path]=data
+        def source(root,installed,deadline):
+            if root!=self.root or installed!=self.old or deadline!=self.deadline:raise RuntimeError('old source receipt mismatch')
+            return self.orig
+        def feed(candidate,installed,deadline,fetch,number,predecessor):
+            self.assertEqual((candidate,installed,deadline,number,predecessor),(self.new,self.old,self.deadline,222,self.h(self.old)))
+            return dict(revision='d'*64,run_number=223,predecessor_sha256=predecessor,receiver_sha256=self.h(candidate),deadline=deadline)
+        overrides=dict(DEV=self.dev,PATCH_PATH=self.dev/'patch.py',__file__=str(self.candidate),
+            CORE_SIXTH_PREVIOUS=self.h(self.old),core_fixed=fixed,core_write=write,core_fifth_receipt=source,
+            core_bootstrap_feed=feed,core_lock=lock,core_dir=lambda p:p,core_local_roles=lambda:self.roles,
+            core_deadline=lambda:self.deadline,core_source_installed_roles=lambda roles:roles)
+        for ctx in (patch.dict(self.g,overrides),patch('os.geteuid',return_value=0),patch('os.path.lexists',side_effect=lambda p:p in self.files),patch('pathlib.Path.exists',lambda p:p in self.files)):
+            ctx.start();self.addCleanup(ctx.stop)
+    def h(self,v):return hashlib.sha256(v).hexdigest()
+    def enc(self,v):return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+    def activate(self):return self.g['core_sixth_bootstrap'](str(self.deadline))
+    def test_api_only_sixth_chain_preserves_previous(self):
+        v=self.activate();self.assertEqual(self.files[self.live],self.new)
+        self.assertEqual(self.files[self.root/'capture-next.json'],self.enc(self.orig))
+        self.assertEqual(self.files[self.root/'capture-api-next.previous'],self.old)
+        self.assertEqual(v['origin_sha256'],self.h(self.enc(self.orig)))
+        self.assertEqual(self.activate(),v)
+    def test_website_only_inert_install_does_not_assign_api(self):
+        self.roles=('website',);self.activate();self.assertEqual(self.roles,('website',))
+        self.assertEqual(set(self.files),{self.live,self.candidate,self.dev/'release-window',self.root/'capture-api-next.json',self.root/'capture-next.json',self.root/'capture-api-next.previous',self.root/'capture-api-next.json'})
+    def test_interrupted_swap_cannot_claim_new_installed(self):
+        self.fail_swap=True
+        with self.assertRaises(RuntimeError):self.activate()
+        self.assertEqual(self.files[self.live],self.old)
+        with self.assertRaises(RuntimeError):self.g['core_sixth_receipt'](self.root,self.old,self.deadline)
+        self.fail_swap=False;self.activate();self.assertEqual(self.files[self.live],self.new)
+    def test_origin_drift_held(self):
+        self.activate();self.files[self.root/'capture-next.json']+=b' '
+        with self.assertRaises(RuntimeError):self.g['core_sixth_receipt'](self.root,self.new,self.deadline)
+    def test_wrong_predecessor_held(self):
+        self.files[self.live]=b'unrelated'
+        with self.assertRaises(RuntimeError):self.activate()
+        self.assertNotIn(self.root/'capture-api-next.json',self.files)
+
+
+import copy,json,hashlib,unittest,contextlib,tempfile,os,types
+from pathlib import Path
+from unittest.mock import patch
+m=types.SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name("site.py"))))
+# Patch the actual embedded function globals, not a separate source copy.
+sha=lambda x:hashlib.sha256(x).hexdigest();enc=lambda x:json.dumps(x,sort_keys=True,separators=(',',':')).encode();DEADLINE=1798250217;NOW=DEADLINE-1000
+def req(ok,msg):
+ if not ok:raise RuntimeError(msg)
+class SixthWebsiteReobservation(unittest.TestCase):
+ def setUp(self):
+    self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.dev=Path(self.tmp.name);self.root=self.dev/'core-receiver';self.root.mkdir()
+    self.installed=b'sixth';self.fifth=b'fifth';self.previous=sha(self.fifth);self.p=patch.dict(m.website_reobserve_once.__globals__,WEB_REOBSERVE_PRIOR=self.previous);self.p.start();self.addCleanup(self.p.stop)
+    self.old=dict(role='website',repository='AngeliqueDawnbringer/dawnbringer.net',reviewed_stack='e2f1b9ff49aa68e35e02166d7b13ba772eee4f4b',source_revision='a'*40,services={k:dict(image='sha256:'+'1'*64,container_sha256='2'*64,started='old',version='v') for k in ('website','cache','publisher','db-web')})
+    self.new=copy.deepcopy(self.old);self.new['source_revision']=m.WEB_REOBSERVE_TARGET;self.new['services']['website'].update(image='sha256:'+'3'*64,container_sha256='4'*64,started='new')
+    self.baseline=dict(schema='dawn-core-baseline-v1',role='website',node_sha256='a'*64,checked=NOW-30,state=self.old,state_sha256=sha(enc(self.old)),deployment=False)
+    self.before=enc(self.baseline)+b'\n';self.source=dict(target=m.WEB_REOBSERVE_TARGET,prior=self.old['source_revision'],baseline_sha256=self.baseline['state_sha256'],baseline_receipt_sha256=sha(self.before),old_image=self.old['services']['website']['image'],candidate_image=self.new['services']['website']['image'],deadline=DEADLINE)
+    self.post=dict(target=m.WEB_REOBSERVE_TARGET,role='website',prior_binding_sha256=self.baseline['state_sha256'],state_sha256=sha(enc(self.new)),checked=NOW-10,state=self.new,source_deployed=True,release_authority=False)
+    for path,raw in ((self.dev/'dev.py',self.installed),(self.dev/'release-window',str(DEADLINE).encode()),(self.root/'capture-api-next.previous',self.fifth),(self.root/'website.baseline.json',self.before),(self.root/'website-source-review.done',enc(self.source)+b'\n'),(self.root/'website-source-review.post.json',enc(self.post)+b'\n')):path.write_bytes(raw)
+    self.writes=[]
+    self.g=dict(require=req,core_fixed=lambda p,*x:p.read_bytes(),core_json=json.loads,core_hash=sha,core_encode=enc,core_write=self.write,DEV=self.dev,Path=Path,__file__=str(self.dev/'dev.py'),time=types.SimpleNamespace(time=lambda:NOW),os=os,WINDOW_END=DEADLINE,CORE_SIXTH_PREVIOUS=self.previous,core_lock=lambda path:contextlib.nullcontext(),core_deadline=lambda:DEADLINE,core_local_roles=lambda:('website','api','broker'),core_sixth_receipt=lambda *a:dict(predecessor_sha256=self.previous,receiver_sha256=sha(self.installed),deadline=DEADLINE),core_fifth_receipt=lambda *a:dict(revision='9117b86d4c586a83863755489b552486f611a035de005728649efb0705ff5bd1',run_number=227),PATCH_PATH=self.dev/'patch.py',CACHE_REV=self.old['reviewed_stack'],REPO=self.old['repository'],core_node=lambda:'a'*64,core_observe=lambda role:self.new)
+ def write(self,path,raw):self.writes.append(path.name);path.write_bytes(raw)
+ def call(self):return m.website_reobserve_once(self.g)
+ def test_exact_once(self):
+    self.assertEqual(self.call(),'reobserved-website-only');self.assertEqual(self.writes,['website-source-review.baseline.previous','website-source-reobserve.pending','website.baseline.json']);self.assertEqual((self.root/'website-source-review.baseline.previous').read_bytes(),self.before);self.assertEqual(json.loads((self.root/'website.baseline.json').read_bytes())['state'],self.new)
+    self.assertEqual(self.call(),'already-reobserved');self.assertEqual(len(self.writes),3)
+ def test_unrelated_drift(self):
+    self.new['services']['cache']['version']='bad'
+    with self.assertRaises(RuntimeError):self.call()
+    self.assertEqual(self.writes,[])
+ def test_unauthorized_or_missing(self):
+    with patch.dict(m.website_reobserve_once.__globals__,WEB_REOBSERVE_AUTHORIZED=False):self.assertEqual(self.call(),'held-not-authorized')
+    (self.root/'website-source-review.post.json').unlink();self.assertEqual(self.call(),'held-no-exact-source-postflight');self.assertEqual(self.writes,[])
+ def test_wrong_immutable_binding(self):
+    p=self.root/'website-source-review.done';d=json.loads(p.read_bytes());d['baseline_receipt_sha256']='f'*64;p.write_bytes(enc(d)+b'\n')
+    with self.assertRaises(RuntimeError):self.call()
+    self.assertEqual(self.writes,[])
+ def test_crash_after_baseline_then_exact_recovery(self):
+    original=self.g['core_observe'];n=[0]
+    def fail_after(role):
+     n[0]+=1
+     if n[0]==5:raise RuntimeError('synthetic interrupted readback')
+     return self.new
+    self.g['core_observe']=fail_after
+    with self.assertRaises(RuntimeError):self.call()
+    self.assertTrue((self.root/'website-source-reobserve.pending').exists());self.assertEqual(json.loads((self.root/'website.baseline.json').read_bytes())['state'],self.new)
+    self.g['core_observe']=original;self.assertEqual(self.call(),'reobserved-website-only');self.assertEqual(len(self.writes),3)
+
+
+
+class SixthApiObservation(unittest.TestCase):
+    def test_exact_broker_historical_revision_and_no_broad_matching(self):
+        module=runpy.run_path(str(Path(__file__).with_name('site.py')));check=module['_capture_checked_api_compose'];base=Path('/opt/dawn-api/releases/faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431/debian/compose.yaml');actual=Path('/opt/dawn-api/releases/d8a9da7f88b72ace6f9ea2b543e285b32262fa557913390a3a06ed5951a21c16/debian/compose.yaml');pin='3d7c9ca18caa7df7a68d231ff561ce4bfb3bcd9f304f2d32d5e1606dc6323d28';seen=[]
+        def read(p,*a):seen.append(p);return b'exact byte fixture'
+        self.assertEqual(check('broker','intake',{'config_files':str(actual)},base,read,lambda _:pin),[pin]);self.assertEqual(seen,[base,actual])
+        for path,read in ((actual,lambda p,*a:b'other' if p==actual else b'correct'),(actual,lambda *a:b'wrong')):
+            with self.assertRaises(RuntimeError):check('broker','intake',{'config_files':str(path)},base,read,lambda _:'0'*64)
+        with self.assertRaises(RuntimeError):check('broker','intake',{'config_files':str(Path('/opt/dawn-api/releases')/('f'*64)/'debian/compose.yaml')},base,read,lambda _:pin)
+    def test_precise_observer_phase_no_private_command_output(self):
+        import subprocess
+        module=runpy.run_path(str(Path(__file__).with_name('site.py')));diagnose=module['_capture_diagnostic']
+        scope_code={}
+        exec("def core_observe(role,observe): return core_container(role,'observer','dawn-api',observe)",scope_code)
+        core_observe=scope_code['core_observe']
+        def core_container(role,service,project,observe):
+            c=observe('/usr/bin/docker','ps');observe('/usr/bin/docker','inspect','--type','container',c);observe('/usr/bin/docker','image','inspect','--format','{{.Id}}','sha256:'+'1'*64)
+        def ignored(*a):raise AssertionError('unexpected command')
+        for phase in ('container-list','container-inspect','image-inspect'):
+            def read(*a):
+                p='container-list' if a[1]=='ps' else 'container-inspect' if a[1]=='inspect' else 'image-inspect'
+                if p==phase:raise subprocess.CalledProcessError(1,a,output='PRIVATE STDOUT',stderr='PRIVATE STDERR')
+                return 'a'*64
+            scope=dict(core_observe=core_observe,core_container=core_container,core_read=read,core_capture_reason=lambda e:'observation-command',core_config_list=ignored,core_version=ignored,core_storage=ignored,core_digest_exec=ignored)
+            result=diagnose(scope,'api');self.assertEqual(result['phase'],phase);self.assertEqual(result['status'],'held');self.assertEqual(result['reason'],'observation-command');self.assertFalse(result['deployment']);self.assertNotIn('PRIVATE',str(result))
+    def test_site_timer_reobserves_only_before_capture(self):
+        module=runpy.run_path(str(Path(__file__).with_name('site.py')));gg=module['core_site_tick'].__globals__;seen=[]
+        with patch.dict(gg,core_local_roles=lambda:('website',),website_reobserve_once=lambda _:seen.append('scope-only'),core_tick_capture=lambda role:seen.append(role),poll=lambda:seen.append('poll'),check_window_update=lambda:seen.append('update')):gg['core_site_tick']()
+        self.assertEqual(seen,['scope-only','website','poll','update'])
