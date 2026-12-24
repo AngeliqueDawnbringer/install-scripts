@@ -1,0 +1,48 @@
+name: Dawn checks
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dawn-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate
+        shell: bash
+        run: |
+          sha256sum --strict -c SHA256SUMS
+          for script in *.sh; do bash -n "$script"; done
+          if grep -Eq 'BEGIN .*PRIVATE KEY|hooks[.]office[.]com/|github_pat_[a-zA-Z0-9_]{20,}' *.sh README.md; then exit 1; fi
+  runtimes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [website, publisher, cache, api, mail]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest test_patch test_new test_staging test_drafts
+      - run: python3 test_patch_docker.py "${{ matrix.runtime }}"
+  private-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest test_editor test_drafts test_monitor test_archive_health
+      - run: python3 test_editor.py
