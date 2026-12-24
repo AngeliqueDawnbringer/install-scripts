@@ -453,6 +453,7 @@ def api_poll():
     migration_tick()
     migration_tick(DRONE_REQUEST)
     permanent_drone_tick()
+    github_prepare_tick()
     check_window_update()
 
 def next_slot(names):
@@ -466,6 +467,74 @@ def development_space():
     import shutil
     disk=shutil.disk_usage(read('docker','info','--format','{{.DockerRootDir}}'))
     require(disk.free>=max(4*1024**3,disk.total//10),'Insufficient Docker disk space')
+
+
+def github_prepare_tick(state=Path('/var/lib/dawn-api'),conf=Path('/etc/dawn-api')):
+    """One fixed, owner-approved Drone1 image preparation; no GitHub credentials or jobs.
+
+    This is not a general remote command mechanism. The permanent-ready standby
+    is the only applicable identity. A prior policy/attempt is never replaced.
+    """
+    import stat
+    name='drone1-github-image-prep-v1'
+    if not (DEV/'drone-permanent-v3.done').is_file():return
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.held')):return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if window_deadline()!=str(WINDOW_END) or (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    base=state/'drone-standby'
+    # The receipt verifier checks the original API source, exact standby sources,
+    # mTLS ingress, identity, approval and active deadline, not just receipt bytes.
+    def record(path):
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as f:
+            info=os.fstat(f.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid in (os.geteuid(),32001) and 0<info.st_size<=4096,'Unsafe preparation evidence')
+            raw=f.read(4097)
+            require(len(raw)==info.st_size,'Preparation evidence changed')
+            return json.loads(raw)
+    def persist(path,data):
+        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'w') as f:json.dump(data,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+        fd=os.open(path.parent,os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    try:
+        with (DEV/'agent.lock').open('a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.held')):return
+            require(active() and window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            if drone_recovery_status(DEV,state,conf,read)!='permanent_verified':return
+            fp=(base/'active').read_text().strip()
+            require(re.fullmatch('[a-f0-9]{64}',fp),'Unexpected identity')
+            d=base/'orders'/fp.upper()
+            require(d.is_dir() and not d.is_symlink() and not (d/'held').exists() and not (d/'hold').exists() and not (d/'retired').exists(),'Drone unavailable')
+            now=int(time.time())
+            for kind in ('node','site'):
+                sample=record(d/('last-'+kind))
+                if type(sample.get('seen')) is not int or not 0<=now-sample['seen']<=60:return
+            # Exact existing order state, never silently replace a user's role.
+            policy=d/'policy'
+            old=record(policy) if policy.exists() else dict(revision=0,expires=0,roles=[],apps={},firewall='',migration='')
+            require(old==dict(revision=0,expires=0,roles=[],apps={},firewall='',migration=''),'Existing role, revocation or unrelated order; no automatic replacement')
+            require(read('docker','inspect','--format','{{.State.Running}}','dawn-drone-standby')=='true','Standby stopped')
+            # User selected Drone1 specifically for GitHub compute. Only the exact
+            # pinned preparation CLI receives approval for a one-hour role.
+            receipt=dict(release=name,previous=old['revision'],started=now,until=WINDOW_END)
+            persist(DEV/(name+'.attempt'),receipt)
+            r=sp.run(['docker','exec','-i','dawn-drone-standby','python3','trigger_prepare.py','prepare'],
+                     input='YES\n',text=True,capture_output=True,timeout=30)
+            require(r.returncode==0,'Fixed image preparation approval held')
+            after=record(policy)
+            require(after==dict(revision=old['revision']+1,expires=after.get('expires'),roles=['github'],apps={},firewall='',migration='')
+                    and type(after['expires']) is int and now<after['expires']<=int(time.time())+3600,'Preparation policy postflight failed')
+            persist(DEV/(name+'.done'),dict(receipt,verified=int(time.time()),expires=after['expires']))
+            print('Drone1 approved to prepare its pinned GitHub runner image; no registration or job grant',flush=True)
+    except (FileNotFoundError,BlockingIOError):return
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,sp.SubprocessError):
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists() and not (DEV/(name+'.held')).exists():
+            persist(DEV/(name+'.held'),dict(release=name,held=int(time.time())))
+        print('Drone1 image preparation held; inspect private receipt',flush=True)
 
 def api_release():
     require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
@@ -641,6 +710,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        '9db26730662dd8d54ae75ce608441d5c85d1f6865884bdb0ac705040207733e4',  # verified permanent broker predecessor
         'dbc236a39467863608641f59fe10e9b472ccc163c623a6fb012a0dae19d917cb',  # verified running December predecessor
         'df221c564e9e05ad62c500bcb08b7abc5e095477de597fbd613be7af7263c476',
         '98af7c70dfb3b43afcae3255a730c7fc0425fd2862d4aa232e677f1e9889c94a',
@@ -1329,6 +1399,13 @@ def agent_status():
     if (DEV/'drone-standby-v1.done').is_file() or recovery is not None:
         receipt_valid=(DEV/'drone-standby-v1.done').is_file() if recovery is None else recovery in ('recovery_verified','permanent_verified')
         print('Drone standby','online' if receipt_valid and standby_online(Path('/var/lib/dawn-api/drone-standby')) else 'unconfirmed')
+    prep='drone1-github-image-prep-v1'
+    prep_status='not approved'
+    if any((DEV/(prep+s)).is_file() for s in ('.held','.attempt')):prep_status='held or pending'
+    if (DEV/(prep+'.done')).is_file():
+        try:prep_status='approved' if json.loads((DEV/(prep+'.done')).read_text())['expires']>time.time() else 'approval expired'
+        except (OSError,ValueError,TypeError,KeyError):prep_status='unconfirmed'
+    print('Drone1 GitHub image preparation',prep_status)
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
     saved=DEV/'service-map-active'
     print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')
