@@ -454,6 +454,7 @@ def api_poll():
     migration_tick(DRONE_REQUEST)
     permanent_drone_tick()
     github_prepare_tick()
+    github_admin_tick()
     check_window_update()
 
 def next_slot(names):
@@ -535,6 +536,58 @@ def github_prepare_tick(state=Path('/var/lib/dawn-api'),conf=Path('/etc/dawn-api
         if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists() and not (DEV/(name+'.held')).exists():
             persist(DEV/(name+'.held'),dict(release=name,held=int(time.time())))
         print('Drone1 image preparation held; inspect private receipt',flush=True)
+
+
+GITHUB_ADMIN_REV='840729e9b727b7b0703ecc2ca7c9c03db55e30e7fefa00ee1930977c624be258'
+GITHUB_ADMIN_FILES={
+    'github_onboarding.py':'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130',
+    'github_onboarding_wsgi.py':'ff6e0aee8af2fde516b54095a75db680e38eab8ef75ff742962b37596593a5dd',
+    'github_app_issuer.py':'503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739',
+    'nginx-github-admin.inc':'1882258f9ed796a148644c57e485b9df88cd99a8136c348ab20b41bd08e44bcf',
+    'nginx-github-admin-location.inc':'30fb80e764278f98260e0b19dff7d90cf58bd84d74f8672df46eedce10616721',
+    'activate-github-admin.sh':'15f1357781ae8e98f154b0e61a8e1257693c3aa448eb328968b2b13c6288973e',
+}
+
+def github_admin_tick():
+    # One reviewed private admin browser ingress. No App creation, JIT grants,
+    # worker or DB changes; owner completes the provider authorization link.
+    name='github-admin-v1'
+    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held')):return
+    if not (DEV/'drone-permanent-v3.done').is_file():return
+    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
+    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
+    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
+    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
+    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
+    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
+    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='permanent_verified':return
+    try:
+        with (DEV/'agent.lock').open('a') as lock:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:return
+    try:
+        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
+            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
+            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
+            try:
+                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/github-admin-release-dec24',
+                    'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
+            except sp.SubprocessError:
+                print('GitHub admin package temporarily unavailable; no activation attempted',flush=True);return
+            git=('git','--no-replace-objects','-C',checkout)
+            require(read(*git,'rev-parse','HEAD')==GITHUB_ADMIN_REV,'Reviewed GitHub admin branch changed')
+            for filename,checksum in GITHUB_ADMIN_FILES.items():
+                data=sp.check_output([*git,'cat-file','blob',GITHUB_ADMIN_REV+':migrations/drone-permanent-v3/broker/'+filename],timeout=10)
+                require(hashlib.sha256(data).hexdigest()==checksum,'GitHub admin package integrity mismatch')
+                write(payload/filename,data)
+            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
+            r=sp.run(['bash',payload/'activate-github-admin.sh','--approve-github-admin'],capture_output=True,text=True,timeout=150)
+            if r.returncode!=0 and 'Deployment agent busy; try when idle' in r.stderr:return
+            require(r.returncode==0 and (DEV/(name+'.done')).is_file(),'Private GitHub admin activation not verified')
+            print('Private GitHub authorization page ready; no workloads enabled',flush=True)
+    except (RuntimeError,ValueError,OSError,sp.SubprocessError):
+        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists():
+            write(DEV/(name+'.auto-held'),json.dumps(dict(release=name,held=int(time.time()))))
+        print('Private GitHub admin activation held; inspect receipt',flush=True)
 
 def api_release():
     require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
@@ -710,6 +763,7 @@ def refresh_predecessors():
     # Accepted only for this one-time server refresh. Never trust host input as a pin.
     return (
         ORIGINAL_DEV,
+        'b24e049312df327cab6fce5aca8140c726d2b8eb244d48ff6b1db739e5b36209',  # reviewed image preparation predecessor
         '9db26730662dd8d54ae75ce608441d5c85d1f6865884bdb0ac705040207733e4',  # verified permanent broker predecessor
         'dbc236a39467863608641f59fe10e9b472ccc163c623a6fb012a0dae19d917cb',  # verified running December predecessor
         'df221c564e9e05ad62c500bcb08b7abc5e095477de597fbd613be7af7263c476',
@@ -1406,6 +1460,8 @@ def agent_status():
         try:prep_status='approved' if json.loads((DEV/(prep+'.done')).read_text())['expires']>time.time() else 'approval expired'
         except (OSError,ValueError,TypeError,KeyError):prep_status='unconfirmed'
     print('Drone1 GitHub image preparation',prep_status)
+    admin='github-admin-v1'
+    print('Private GitHub authorization page','activation verified' if (DEV/(admin+'.done')).is_file() else 'held or pending' if any((DEV/(admin+s)).is_file() for s in ('.attempt','.auto-held')) else 'not active')
     print('Private drafts',len(list((DEV/'review').glob('*/draft.json'))))
     saved=DEV/'service-map-active'
     print('Saved Service Map',saved.read_text().strip() if saved.is_file() else 'not verified')

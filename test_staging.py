@@ -8,6 +8,7 @@ g=poll.__globals__
 
 from test_permanent_activation import AutoPermanent
 from test_github_prepare_auto import AutoGitHubPrepare
+from test_github_admin_auto import AutoGitHubAdmin
 
 class Stage(unittest.TestCase):
     def test_supply_ci_metadata_is_not_a_runtime_path(self):
