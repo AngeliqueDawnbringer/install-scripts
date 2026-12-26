@@ -264,6 +264,11 @@ def recover(state):
             need(not docker('ps','-q','--filter','volume='+state['old']),'Cannot restart original safely')
             docker('start',cid)
         wait(state['role'],cid)
+        for i in range(120):
+            if inspect(cid)['State']['Health']['Status']=='healthy':break
+            time.sleep(1)
+        else: raise RuntimeError('Original restarted but Docker health still pending')
+        need(live(state['role'])[1]['Id']==cid,'Wrong primary after recovery')
         save(D/'pg-transaction.json',dict(state,phase='recovered'))
         raise RuntimeError('Original restarted, inspect failed migration')
     need(state['phase'] in ('committed','recovered'),'Check primary after exposure, no automatic rewind')
