@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Run as the SSH-enabled operator. Only install the dormant TechShift updater.
+# Run as the console operator. Only install the dormant TechShift updater.
 # Reviewed against AngeliqueDawnbringer/techshiftab 715a75a723c259d9d866377ec41d81a2a309106b1766bf5345231d48443e4bd5
 set +x
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 die() { echo "$*" >&2; exit 1; }
-(( EUID != 0 )) || die "Run as your GitHub SSH user. Installation requests sudo."
-[[ $# -le 1 ]] || die 'Usage: bash install-techshift-web.sh [public.pem|--verify-only]'
-for tool in git ssh openssl sha256sum; do command -v "$tool" >/dev/null || die "Missing $tool"; done
+(( EUID != 0 )) || die "Run as your normal user. Installation requests sudo."
+[[ $# -le 1 || ( $# == 2 && $1 == --der ) ]] || die 'Usage: bash install-techshift-web.sh [public.pem|--verify-only|--der BASE64]'
+for tool in git openssl sha256sum; do command -v "$tool" >/dev/null || die "Missing $tool"; done
+work=$(mktemp -d /tmp/techshift-web.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
 key=${1:-}
+if [[ $key == --der ]]; then
+    [[ ${2:-} =~ ^[A-Za-z0-9+/]{59}=$ ]] || die 'Invalid public key'
+    key="$work/public.pem"
+    printf '%s' "$2" | base64 -d | openssl pkey -pubin -inform DER -out "$key"
+fi
 if [[ $key != --verify-only ]]; then
     command -v sudo >/dev/null || die 'sudo required'
     [[ -n $key ]] || read -r -p 'Path to trusted TechShift Ed25519 PUBLIC key (PEM): ' key </dev/tty
@@ -20,8 +27,6 @@ if [[ $key != --verify-only ]]; then
     read -r -p 'Matches the independently verified TechShift signing key fingerprint? [yes/no] ' answer </dev/tty
     [[ $answer == yes ]] || die 'Cancelled.'
 fi
-work=$(mktemp -d /tmp/techshift-web.XXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir deploy stack
 cat >SHA256SUMS <<'PINS'
@@ -37,9 +42,18 @@ ff8c5945d3bf1df4e1ba2a90496976629a12d99d0f62cf6c2eb0bed2d75d7531  stack/feed.sql
 ecf715d9e3676718b55cb0c2192f265e5036d660d64331e512fa3854a856de0d  stack/media.sql
 22e432c5d929c442f9f033c7567149fbd076af81213af950f20443ef76d928c9  stack/schema.sql
 PINS
-export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=yes -o BatchMode=yes'
-git clone --quiet --filter=blob:none --depth 1 --no-checkout --single-branch --branch main \
-    git@github.com:AngeliqueDawnbringer/techshiftab.git src
+clone=(git clone --quiet --filter=blob:none --depth 1 --no-checkout --single-branch --branch main)
+url=https://github.com/AngeliqueDawnbringer/techshiftab.git
+if [[ ${TS_GIT_SSH:-0} == 1 ]]; then
+    export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=yes -o BatchMode=yes'
+    url=git@github.com:AngeliqueDawnbringer/techshiftab.git
+else
+    echo 'GitHub HTTPS requires read access to techshiftab. If prompted use your GitHub username and a read-only token.'
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=''
+    export GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1="cache --socket=$work/auth.sock --timeout=180"
+    trap '[[ ! -S "$work/auth.sock" ]] || git credential-cache --socket="$work/auth.sock" exit || true; rm -rf -- "$work"' EXIT
+fi
+"${clone[@]}" "$url" src
 while read -r digest file; do
     git -C src show "HEAD:$file" > "$file" </dev/null
 done < SHA256SUMS
