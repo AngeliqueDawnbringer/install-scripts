@@ -1,8 +1,10 @@
-# Operator instructions for Dawnbringer and TechShift
+# Dawnbringer and TechShift operator instructions
 
-Follow [builder ADR 011](https://github.com/AngeliqueDawnbringer/dawnbringer-builder-setup/blob/main/docs/adr/011-operator-access.md) for commissioning scripts and instructions.
+Read [builder ADR 011](https://github.com/AngeliqueDawnbringer/dawnbringer-builder-setup/blob/main/docs/adr/011-operator-access.md) before changing commissioning, credentials or deployment. This applies to scripts and answers.
 
-- WSL accepts full copy-paste blocks. Use Python or the browser without requiring GitHub CLI.
-- Drone1 is the Debian Hyper-V builder.
-- Production is a separate Debian server behind nginx, outside Hyper-V. Use console commands under 120 characters per paste. Never require inbound SSH or SCP. Use outbound HTTPS.
-- Pin and verify downloads. Keep private signing keys off production. Separate installation from activation.
+- Never require GitHub CLI, its login state or extensions on WSL, Drone1 or production.
+- WSL accepts full blocks. Use Python and HTTPS or browser setup. Reprint commands with ts-key.py --console from the existing public key. Never regenerate keys as a retry.
+- Drone1 is the Debian Hyper-V builder. Use customer-specific runners, workflow tokens and separate signing identities.
+- Production is the shared Debian server behind nginx, outside Hyper-V. Use the console, each paste under 120 characters. No inbound SSH, SCP, manual archive transfer, source builds or private checkout.
+- For TechShift production use the pinned public installer, verified public key and a dedicated classic PAT with read:packages only. No repository token. Do not reuse Dawnbringer credentials or put secrets in commands.
+- Verify build, signed publication, installation and live activation independently. Preserve existing traffic during commissioning.
