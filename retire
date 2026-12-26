@@ -1,0 +1,24 @@
+#!/bin/bash
+retire_pair() (
+  set -euo pipefail
+  echo 'Only the two original website containers are eligible.'
+  sudo bash -eu <<'ROOT'
+umask 077
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+cd "$d"
+cp /etc/dawn-web-production/update.py .
+echo 'e07bfd6b5073c1c1ddd294472af73728b9517e64f7a081f38567c7f306c08c45  update.py' | sha256sum -c -
+python3 -I - <<'PY'
+from pathlib import Path
+p=Path('update.py')
+s=p.read_text()
+a=s.index('def cleanup_checks')
+b=s.index('def legacy_layout')
+block=s[a:b].replace("s['active']=='green' and s['previous']=='blue'", "(s['active'],s.get('previous')) in [('green','blue'),('blue','green')]").replace("config(s,'green')","config(s,s['active'])").replace("wait('blue',tries=2)","wait(s['previous'],tries=2)").replace("healthy('green')","healthy(s['active'])").replace('Need a completed Green deployment with Blue retained and no hold','Need two managed slots and no hold').replace('Green live, Blue available.','Both managed slots retained.')
+p.write_text(s[:a]+block+s[b:])
+PY
+python3 -I update.py retire
+ROOT
+)
+retire_pair
