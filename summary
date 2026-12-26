@@ -40,6 +40,12 @@ for task in ('inventory','retirement','publisher','postgres'):
     unit='dawn-lifecycle-'+task
     print(task,timer(unit),run('systemctl','is-active',unit+'.service'))
 base=Path('/var/lib/dawn-rollout')
+import hashlib
+pg=base/'recovery-cfea181f1abcd37c/pg.py'
+unit='dawn-lifecycle-postgres'
+cmd=run('systemctl','show',unit+'.service','-p','ExecStart','--value')
+verified=(str(pg)+' apply' in cmd and pg.is_file() and hashlib.sha256(pg.read_bytes()).hexdigest()=='164517e43178a3a12aa6c0d86926766bf1f1b3400fe60ba02e389f5dbc1ebd28')
+print('PG checker', 'ACL verified' if verified else 'CHECK version', 'timer',run('systemctl','is-active',unit+'.timer'),'next',run('systemctl','show',unit+'.timer','-p','NextElapseUSecRealtime','--value'))
 for r in ('web','api'):
     p=base/('pg-'+r+'.json')
     if p.is_file():

@@ -6,11 +6,11 @@ code=$(cat <<'PY'
 import os,hashlib,time,fcntl,json,subprocess,sys
 from pathlib import Path
 root=Path('/var/lib/dawn-rollout')
-file=root/'recovery-c9b0c51a0f68a79c'/'pg.py'
+file=root/'recovery-cfea181f1abcd37c'/'pg.py'
 def require(ok,reason):
     if not ok:sys.exit('HOLD '+reason)
 def load_engine(data):
-    require(hashlib.sha256(data).hexdigest()=='43bf82bc84cab2fb2aab005113dde720f796cbcd797b6796bab188da430a230b','Unknown installed updater')
+    require(hashlib.sha256(data).hexdigest()=='164517e43178a3a12aa6c0d86926766bf1f1b3400fe60ba02e389f5dbc1ebd28','Unknown installed updater')
     source=data.decode()
     # Explicit bounded manual window. Preserve wall time and the nightly service on disk.
     for old,new in [('return t.hour==3 and t.minute<40','return time.monotonic()<deadline-1200'),('now().hour==3 and now().date().isoformat()', 'time.monotonic()<deadline and now().date().isoformat()')]:
@@ -27,7 +27,7 @@ def web():
     require(not state.get('pending') and not Path('/var/lib/dawn-web-production/hold').exists(),'Web deployment pending or held')
     subprocess.run(['curl','-qfsS','--noproxy','*','--max-time','12','--resolve','new.dawnbringer.net:443:127.0.0.1','-o','/dev/null','https://new.dawnbringer.net/'],check=True)
 def main():
-    require(file.is_file(),'Install repair26 first')
+    require(file.is_file(),'Run the repair26 acl command first')
     unit='dawn-lifecycle-postgres.service'
     args=subprocess.check_output(['systemctl','show',unit,'-p','ExecStart','--value'],text=True)
     require(str(file)+' apply' in args,'Different PostgreSQL controller installed')
