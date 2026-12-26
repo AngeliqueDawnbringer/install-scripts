@@ -17,7 +17,7 @@ ROUTE='/etc/techshift-web-production/route.conf'
 TAG='# Managed TechShift production v2'
 
 def snippet(name):
-    p=CONF/(name+'.conf')
+    p=CONF.parent/'snippets/security.txt.conf' if name=='security.txt' else CONF/(name+'.conf')
     st=p.stat()
     check(st.st_uid==os.geteuid() and not st.st_mode & 0o022 and stat.S_ISREG(st.st_mode),'Unsafe snippet '+name)
     return p.read_text().strip()
@@ -61,8 +61,20 @@ def candidate(src):
     for name,value in [('default_listen',listeners),('default_ssl',tls),('letsencrypt',acme)]:
         check(not re.search(r'(?m)(?:^|[;{}])\s*(?:server_name|server\s*\{|include|fastcgi_pass|proxy_pass|uwsgi_pass|scgi_pass)\b',clean(value)),
               'Review nested routing in '+name+'. No change.')
-    check(re.search(r'\blisten\s',clean(listeners)) and re.search(r'\blisten\s',clean(tls)),
-          'Missing listener directives. No change.')
+    # Debian host layout: port 80 in default_listen, 443 in default_site.
+    # Older layouts can also declare 443 in default_ssl. Never emit it twice.
+    def binds(value):
+        return [re.sub(r'\s+',' ',x.strip()) for x in
+                re.findall(r'(?m)^[ \t]*listen[ \t]+[^;#\n]+;',clean(value))]
+    plain=binds(listeners)
+    https=binds(security)+binds(tls)
+    check(plain and all(re.match(r'listen (?:\S+:)?80(?: |;)',x) for x in plain),
+          'Expected HTTP listeners in default_listen.conf. No change.')
+    check(https and all(re.match(r'listen (?:\S+:)?443 ',x) and 'ssl' in x[:-1].split() for x in https),
+          'Expected HTTPS listeners in default_site.conf or default_ssl.conf. No change.')
+    check(not any('default_server' in x for x in plain+https),'Refusing to become default server.')
+    listeners='\n'.join(dict.fromkeys(plain))
+    tls='\n'.join([*dict.fromkeys(https),re.sub(r'(?m)^[ \t]*listen[ \t]+[^;#\n]+;', '',tls)])
     check(not re.search(r'\blocation\s',clean(tls)+'\n'+clean(listeners)),'Review routing inside listener snippets.')
     check(re.search(r'(?m)^\s*location\s+[^{}\n]*well-known',clean(acme)),'Cannot identify the ACME handler. No change.')
     # Copy the local challenge location. A relative webroot previously inherited the old site root.
@@ -78,6 +90,13 @@ def candidate(src):
         if depth==0 and re.match(r'^\s*add_header\s',line):
             check(line.strip().endswith(';'),'Review multiline header in default_site.conf')
             headers.append(line.strip())
+        if depth==0:
+            leaf=re.fullmatch(r'\s*include\s+/etc/nginx/(conf\.d/default_headers|snippets/security\.txt)\.conf;\s*(?:#.*)?',line)
+            if leaf:
+                value=snippet(leaf[1].split('/')[-1])
+                check(not re.search(r'(?m)^\s*(?:include|listen|server_name|fastcgi_pass|proxy_pass)\b',clean(value)),
+                      'Review nested directives in '+leaf[1])
+                headers.append(value)
         depth+=line.count('{')-line.count('}')
     def server(*items):
         return 'server {\n'+indent('\n'.join(x for x in items if x))+'\n}\n'
