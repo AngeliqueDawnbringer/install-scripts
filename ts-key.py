@@ -73,7 +73,14 @@ def setup():
     require(os.geteuid()!=0,'Run from your normal WSL account.')
     os.umask(0o077)
     require(shutil.which('openssl'), 'OpenSSL is required.')
-    require(sys.argv[1:] in ([],['--offline']), 'Use ts-key.py [--offline]')
+    if sys.argv[1:]==['--console']:
+        require(public.is_file() and not public.is_symlink(),'Missing public.pem. Restore the original public key.')
+        der=run('openssl','pkey','-pubin','-in',str(public),'-outform','DER')
+        require(len(der)==44 and der.startswith(bytes.fromhex('302a300506032b6570032100')),'Expected Ed25519.')
+        print('TechShift public key SHA256 (DER):',hashlib.sha256(der).hexdigest())
+        console(der)
+        return
+    require(sys.argv[1:] in ([],['--offline']), 'Use ts-key.py [--offline|--console]')
     folder.mkdir(mode=0o700,exist_ok=True)
     st=folder.lstat()
     require(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode & 0o077,
@@ -111,12 +118,15 @@ def setup():
         print('Create/select',env,'and restrict deployments to the staging branch only.')
         print('Add environment secret',secret,'from private.pem. Stop if already present.')
         print('Keep publishing disabled. Confirm the public key matches before installation.')
+    console(der)
+
+def console(der):
     print('Paste each line into the production console. Stop on any error or checksum mismatch.')
     print('R=https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts')
-    print('V=a8a308d5f50979e98418508a0f08ffef96639922d6cde6f784004af758f17b11')
+    print('V=c13ffa394224b4b6dd71b197e61aba215f37ffc220777fbb6079cffb60cd838c')
     print('curl -fsSL "$R/$V/install-techshift-web.sh" -o ts.sh')
     print('K='+base64.b64encode(der).decode())
-    print('echo "28a6822edc7bee4afd107554c65ad385bf01d9dc9577ae681c0711530a4c8597  ts.sh"|sha256sum -c -&& bash ts.sh --der "$K"')
+    print('echo "8387c334c32f159be9d5ef92e9d2a6c56cd13b82792cecc372c913735c022e11  ts.sh"|sha256sum -c -&& bash ts.sh --der "$K"')
     print('Compare the displayed fingerprint with the WSL SHA256 above before confirming.')
 
 def provision():
