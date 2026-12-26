@@ -31,8 +31,12 @@ case "$role" in
 esac
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     [[ $GITHUB_REPOSITORY == "$repo" && $RUNNER_NAME == "drone1-$role" &&
-       $GITHUB_SHA == "$sha" && $GITHUB_REF == "refs/heads/validate/docker/$sha" &&
-       $GITHUB_EVENT_NAME == push && $GITHUB_ACTOR_ID == 7858578 ]] || exit 2
+       $CANDIDATE == "$sha" && $GITHUB_ACTOR_ID == 7858578 ]] || exit 2
+    case "$GITHUB_EVENT_NAME" in
+      push) [[ $GITHUB_SHA == "$sha" && $GITHUB_REF == "refs/heads/validate/docker/$sha" ]] || exit 2 ;;
+      pull_request) [[ $GITHUB_REF =~ ^refs/pull/[0-9]+/merge$ ]] || exit 2 ;;
+      *) exit 2 ;;
+    esac
 fi
 command -v docker >/dev/null || missing docker
 options=$(docker info --format '{{json .SecurityOptions}}') || missing docker-engine
