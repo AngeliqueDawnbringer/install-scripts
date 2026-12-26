@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""TechShift first nginx cutover. Run with sudo python3 -I ts-route.py apply or undo."""
+"""TechShift first nginx cutover. Run with sudo python3 -I ts-route.py plan, apply or undo."""
 import fcntl, json, os, re, runpy, stat, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -12,19 +12,89 @@ def check(ok, msg):
     if not ok:
         raise RuntimeError(msg)
 
+CONF=Path('/etc/nginx/conf.d')
+ROUTE='/etc/techshift-web-production/route.conf'
+TAG='# Managed TechShift production v2'
+
+def snippet(name):
+    p=CONF/(name+'.conf')
+    st=p.stat()
+    check(st.st_uid==os.geteuid() and not st.st_mode & 0o022 and stat.S_ISREG(st.st_mode),'Unsafe snippet '+name)
+    return p.read_text().strip()
+
+def clean(s):
+    return re.sub(r'(?m)^\s*#.*$','',s).strip()
+
+def indent(s):
+    return '\n'.join('    '+line for line in s.splitlines())
+
 def candidate(src):
-    blocks=list(re.finditer(rb'(?ms)^[ \t]*server[ \t]*\{[^{}]*\}',src))
-    check(len(blocks)==3 and len(re.findall(rb'(?m)^\s*server\s*\{',src))==3,'Unexpected server layout')
-    target=[b for b in blocks if re.search(rb'(?m)^[ \t]*server_name[ \t]+techshift\.eu[ \t]+www\.techshift\.eu[ \t]*;',b[0])]
-    check(len(target)==1,'Expected one exact TechShift server')
-    block=target[0]
-    for name in (b'letsencrypt',b'default_site',b'default_ssl'):
-        pattern=rb'(?m)^[ \t]*include[ \t]+/etc/nginx/conf\.d/'+name+rb'\.conf[ \t]*;'
-        check(len(re.findall(pattern,block[0]))==1,'Missing or repeated '+name.decode())
-    php=rb'(?m)^([ \t]*include[ \t]+)/etc/nginx/conf\.d/default_php8\.conf([ \t]*;)'
-    changed,n=re.subn(php,rb'\1/etc/techshift-web-production/route.conf\2',block[0])
-    check(n==1 and changed.count(b'/etc/techshift-web-production/route.conf')==1,'Expected only one PHP include')
-    return src[:block.start()]+changed+src[block.end():]
+    text=clean(src.decode())
+    parts=re.findall(r'(?ms)^\s*server\s*\{([^{}]*)\}',text)
+    check(len(parts)==3 and not re.sub(r'(?ms)^\s*server\s*\{[^{}]*\}','',text).strip(),
+          'Expected the three original TechShift blocks. No change.')
+    wildcard='techshift.* www.techshift.*'
+    exact='techshift.eu www.techshift.eu'
+    blocks=[]
+    for block,expected in zip(parts,(wildcard,wildcard,exact)):
+        rows=[s.strip()+';' for s in re.sub(r'(?m)\s+#.*$','',block).split(';') if s.strip()]
+        names=[' '.join(r[:-1].split()[1:]) for r in rows if r.startswith('server_name ' ) or r.startswith('server_name\t')]
+        check(names==[expected],'Unexpected domain or block order. No change.')
+        check(all(r.split()[0] in ('server_name','return','root','access_log','error_log','include',
+              'ssl_certificate','ssl_certificate_key','ssl_trusted_certificate') for r in rows),
+              'Unrecognised directive in original vhost. No change.')
+        check(all(re.fullmatch(r'include\s+/etc/nginx/conf\.d/(default_listen|default_site|default_ssl|default_php8|letsencrypt)\.conf;',r)
+                  for r in rows if r.split()[0]=='include'),'Unknown include. No change.')
+        blocks.append(rows)
+    http,aliases,site=blocks
+    def select(rows,keyword):
+        return [r for r in rows if r.split()[0]==keyword]
+    def compact(row):
+        return ' '.join(row.split())
+    check(list(map(compact,select(http,'return')))==['return 301 https://$host$request_uri;'] and
+          list(map(compact,select(aliases,'return')))==['return 301 https://techshift.eu$request_uri;']
+          and not select(site,'return'),'Unexpected redirect layout.')
+    listeners=snippet('default_listen')
+    tls=snippet('default_ssl')
+    acme=snippet('letsencrypt')
+    security=snippet('default_site')
+    for name,value in [('default_listen',listeners),('default_ssl',tls),('letsencrypt',acme)]:
+        check(not re.search(r'(?m)(?:^|[;{}])\s*(?:server_name|server\s*\{|include|fastcgi_pass|proxy_pass|uwsgi_pass|scgi_pass)\b',clean(value)),
+              'Review nested routing in '+name+'. No change.')
+    check(re.search(r'\blisten\s',clean(listeners)) and re.search(r'\blisten\s',clean(tls)),
+          'Missing listener directives. No change.')
+    check(not re.search(r'\blocation\s',clean(tls)+'\n'+clean(listeners)),'Review routing inside listener snippets.')
+    check(re.search(r'(?m)^\s*location\s+[^{}\n]*well-known',clean(acme)),'Cannot identify the ACME handler. No change.')
+    # Copy the local challenge location. A relative webroot previously inherited the old site root.
+    if not re.search(r'\b(?:root|alias)\s',clean(acme)):
+        roots=select(site,'root')
+        check(len(roots)==1 and compact(roots[0])=='root /var/www/techshift/html;','Unknown ACME webroot.')
+        acme,n=re.subn(r'(?m)^(\s*location\s+[^{}\n]*well-known[^{}\n]*\{)',r'\1\n        root /var/www/techshift/html;\n',acme)
+        check(n==1,'Review ACME location before switching.')
+    # Preserve server-level security headers, never legacy PHP or static content locations.
+    headers=[]
+    depth=0
+    for line in clean(security).splitlines():
+        if depth==0 and re.match(r'^\s*add_header\s',line):
+            check(line.strip().endswith(';'),'Review multiline header in default_site.conf')
+            headers.append(line.strip())
+        depth+=line.count('{')-line.count('}')
+    def server(*items):
+        return 'server {\n'+indent('\n'.join(x for x in items if x))+'\n}\n'
+    def secure(rows,names,handler):
+        certs=[r for r in rows if r.startswith('ssl_')]
+        check(len(select(certs,'ssl_certificate'))==len(select(certs,'ssl_certificate_key'))==2,
+              'Expected both TechShift certificate pairs.')
+        check(all(r.split()[1].startswith('/etc/letsencrypt/live/techshift') for r in certs),
+              'Unexpected certificate path.')
+        return server('server_name '+names+';',*select(rows,'access_log'),*select(rows,'error_log'),
+                      *certs,tls,*headers,acme,handler)
+    check(not re.search(r'(?m)^\s*(?:location\s+(?:=\s+)?/\s*\{|root\s|alias\s)',clean(acme).split('location',1)[0]),'Check ACME scope.')
+    result=TAG+'\n'+server(listeners,'server_name '+wildcard+';',acme,
+             'location / { return 301 https://$host$request_uri; }')
+    result+='\n'+secure(aliases,wildcard,'location / { return 301 https://techshift.eu$request_uri; }')
+    result+='\n'+secure(site,exact,'proxy_cache off;\ninclude '+ROUTE+';')
+    return result.encode()
 
 def run(*args):
     subprocess.run(args,env=ENV,check=True,timeout=45)
@@ -43,6 +113,21 @@ def replace(path,old,new):
         finally:
             Path(f.name).unlink(missing_ok=True)
 
+def verify_names(agent,sha):
+    def fetch(name,port,path):
+        scheme='https' if port==443 else 'http'
+        return agent['run']('curl','-qsS','--noproxy','*','--max-time','7',
+                   '--resolve',f'{name}:{port}:127.0.0.1','-o','/dev/null','-D','-',
+                   '-w','\n%{http_code}',f'{scheme}://{name}{path}',timeout=10).replace('\r','')
+    for name in ('techshift.eu','www.techshift.eu'):
+        path='/customer-cases/?check=1'
+        result=fetch(name,80,path)
+        check(result.endswith('\n301') and re.findall(r'(?im)^location:[ \t]*(\S+)',result)==
+              ['https://'+name+path],'HTTP redirect mismatch for '+name)
+    result=fetch('www.techshift.eu',443,'/')
+    check(result.endswith('\n200') and re.findall(r'(?im)^x-techshift-build:[ \t]*(\S+)',result)==[sha] and
+          re.findall(r'(?im)^x-techshift-slot:[ \t]*(\S+)',result)==['blue'],'WWW HTTPS mismatch')
+
 def cutover(action,agent):
     path=LINK.resolve(strict=True)
     check(path.parent in (LINK.parent,LINK.parent.parent/'sites-available') and path.is_file(),'Unexpected site path')
@@ -51,10 +136,14 @@ def cutover(action,agent):
     state=json.loads((DATA/'state.json').read_bytes())
     check(state.get('active')=='blue' and state.get('hold') is True and not state.get('pending'),'Need prepared, held blue')
     agent['unchanged']('blue')
-    backup=DATA/'nginx-before-cutover.bak'
+    backup=DATA/'nginx-before-v2.bak'
+    receipt=DATA/'nginx-applied-v2.conf'
     current=path.read_bytes()
-    if action=='apply':
+    if action in ('apply','plan'):
         new=candidate(current)
+        if action=='plan':
+            print(new.decode())
+            return
         agent['wait']('blue',state['slots']['blue'])
         run('nginx','-t')
         if not backup.exists():
@@ -63,10 +152,12 @@ def cutover(action,agent):
                 f.flush()
                 os.fsync(f.fileno())
         check(not backup.is_symlink() and backup.read_bytes()==current,'Backup differs. Stop for review.')
+        check(not receipt.is_symlink(),'Unsafe receipt')
+        agent['atomic'](receipt,new)
         print('Backup',backup,flush=True)
     else:
         new=backup.read_bytes()
-        check(candidate(new)==current,'Configuration drift. Refusing rollback.')
+        check(current.startswith(TAG.encode()) and receipt.read_bytes()==current,'Configuration drift. Refusing rollback.')
     replace(path,current,new)
     reload_attempted=False
     try:
@@ -75,6 +166,7 @@ def cutover(action,agent):
         run('systemctl','reload','nginx')
         if action=='apply':
             agent['wait']('blue',state['slots']['blue'],True)
+            verify_names(agent,state['slots']['blue']['sha'])
     except BaseException:
         replace(path,new,current)
         run('nginx','-t')
@@ -87,7 +179,7 @@ def cutover(action,agent):
 if __name__=='__main__':
     os.umask(0o077)
     try:
-        check(os.geteuid()==0 and sys.argv[1:] in (['apply'],['undo']),'Use sudo python3 -I ts-route.py apply or undo')
+        check(os.geteuid()==0 and sys.argv[1:] in (['apply'],['undo'],['plan']),'Use sudo python3 -I ts-route.py plan, apply or undo')
         for folder in (DATA,AGENT.parent,AGENT):
             check(folder.resolve()==folder and folder.stat().st_uid==0 and not folder.stat().st_mode & 0o022,'Unsafe updater path')
         with (DATA/'update.lock').open('a') as lock:
