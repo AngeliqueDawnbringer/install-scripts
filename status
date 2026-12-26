@@ -1,0 +1,56 @@
+#!/bin/bash
+dawn_status() (
+set -euo pipefail
+sudo python3 -I - <<'PY'
+import subprocess as sp,re,json
+from pathlib import Path
+def run(*a):
+    p=sp.run(a,stdout=sp.PIPE,stderr=sp.DEVNULL,text=True,timeout=20)
+    return p.stdout.strip()
+names=run('docker','ps','--format','{{.Names}}').splitlines()
+ng=run('nginx','-T')
+if not ng: raise SystemExit('nginx -T failed')
+def timer(n):return run('systemctl','is-active',n+'.timer')+'/'+run('systemctl','show','-p','Result','--value',n+'.service')
+def mapping(role):
+    if role=='sbom':return 'tagged' if run('docker','image','ls','-q','dawn-sbom:current') else 'missing'
+    found=set()
+    for i,slot in enumerate(['original','blue','green']):
+        if role=='api':
+            base='/var/lib/dawn-api/'+('sockets' if not i else slot)
+            for x in ('public','intake','notify','review','broker'):
+                if 'proxy_pass http://unix:'+base+'/'+x+'/http.sock' in ng: found.add((x,slot))
+        else:
+            port=dict(web=[18081,18281,18282],jeanie=[18181,18381,18481],tino=[18182,18382,18482])[role][i]
+            if '127.0.0.1:'+str(port) in ng:found.add((role,slot))
+    return ','.join(sorted(set(x[1] for x in found))) if len(found)==(5 if role=='api' else 1) else 'CHECK'
+print('SERVICE   ACTIVE    FALLBACK   ROUTE/TAG   TIMER/LAST JOB')
+for r in ('web','jeanie','tino','api','sbom'):
+    unit='dawn-web-production' if r=='web' else 'dawn-production@'+r
+    p=Path('/var/lib/dawn-web-production' if r=='web' else '/var/lib/dawn-rollout/'+r)/'state.json'
+    s=json.loads(p.read_bytes()) if p.is_file() else {}
+    print('%-9s %-9s %-10s %-11s %s'%(r,s.get('active','MISSING'),s.get('previous'),mapping(r),timer(unit)), 'PENDING' if s.get('pending') else '')
+for x in ('observer','issuer'):
+    matches=[n for n in names if re.fullmatch('dawn-api-'+x+'-(1|blue|green)',n)]
+    print('OK' if len(matches)==1 else 'CHECK',x,','.join(matches) or 'none')
+for r in ('jeanie','tino'):
+    print('old',r,'timer',run('systemctl','is-active','dawn-family-update@'+r+'.timer'))
+print('Original web pair running:',sum(n in names for n in ('dawn-web-website-1','dawn-web-cache-1')))
+print('old patch timer',run('systemctl','is-active','dawn-patch@server.timer'))
+for task in ('inventory','retirement','publisher','postgres'):
+    unit='dawn-lifecycle-'+task
+    print(task,timer(unit),run('systemctl','is-active',unit+'.service'))
+base=Path('/var/lib/dawn-rollout')
+for r in ('web','api'):
+    p=base/('pg-'+r+'.json')
+    if p.is_file(): print(r,'PG',json.loads(p.read_bytes()).get('status'))
+for x in ['api','jeanie','tino']:
+    p=base/x/'state.json'
+    if p.is_file():print(x,'retired',bool(json.loads(p.read_bytes()).get('retired')))
+p=base/'images.json'
+if p.is_file():
+    for row in json.loads(p.read_bytes())['images']:
+        if row['name'] in ('dawn-github-admin','dawn-drone-standby'):
+            print(row['name'],'source',bool(row['source']),'revision',bool(row['revision']))
+PY
+)
+dawn_status

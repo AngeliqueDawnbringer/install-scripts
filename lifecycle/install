@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+test "$EUID" = 0
+exec 8>/run/dawn-lifecycle-install.lock
+flock -w 15 8
+cd "$(dirname "$0")"
+sha256sum --strict -c SHA256SUMS
+python3 -I host.py install
+dir=/var/lib/dawn-rollout/lifecycle
+install -d -m700 "$dir"
+for file in host.py db.py web.py roll.py SHA256SUMS; do
+  install -m600 "$file" "$dir/$file.tmp"
+  mv -f "$dir/$file.tmp" "$dir/$file"
+done
+for job in inventory publisher postgres retirement; do
+  unit=dawn-lifecycle-$job
+  case $job in
+    inventory) action='host.py inventory'; frequency=24h;;
+    publisher) action='host.py publisher'; frequency=10min;;
+    postgres) action='db.py'; frequency=24h;;
+    retirement) action='host.py retire'; frequency=15min;;
+  esac
+  cat >"$unit.service" <<EOF
+[Unit]
+Description=Dawn production $job
+After=docker.service network-online.target nginx.service
+Requires=docker.service
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=2h
+ExecStart=/usr/bin/python3 -I $dir/$action
+EOF
+  cat >"$unit.timer" <<EOF
+[Unit]
+Description=Dawn production $job checks
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=$frequency
+RandomizedDelaySec=45s
+[Install]
+WantedBy=timers.target
+EOF
+  for ext in service timer; do
+    dest=/etc/systemd/system/$unit.$ext
+    if [[ -e "$dest" ]]; then cmp "$unit.$ext" "$dest"; else install -m644 "$unit.$ext" "$dest"; fi
+  done
+done
+systemctl daemon-reload
+python3 -I "$dir/host.py" inventory
+systemctl enable --now dawn-lifecycle-{inventory,postgres,publisher,retirement}.timer
+systemctl start --no-block dawn-lifecycle-postgres.service dawn-lifecycle-publisher.service
+if ! systemctl start dawn-lifecycle-retirement.service; then
+  echo 'Some originals held. Check the following messages.'
+fi
+journalctl -u dawn-lifecycle-retirement.service -n 10 -o cat --no-pager
+echo 'Live web response'
+curl -qfsS --noproxy '*' --resolve new.dawnbringer.net:443:127.0.0.1 --max-time 10 -D - -o /dev/null https://new.dawnbringer.net/cookies/ | grep -Ei '^(HTTP/|x-dawn-(slot|build):)'
+echo 'PostgreSQL rehearsal and publisher checks run separately. No production database restart.'
