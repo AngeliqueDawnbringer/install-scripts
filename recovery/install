@@ -1,0 +1,81 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cd "$(dirname "$0")"
+sha256sum --strict -c SHA256SUMS
+exec 8>/run/dawn-lifecycle-install.lock
+flock -w 15 8
+base=/var/lib/dawn-rollout
+test -d "$base/lifecycle"
+test -f /etc/dawn-web-production/update.py
+units=/etc/systemd/system
+for task in publisher inventory postgres; do
+  u=dawn-lifecycle-$task
+  grep -Fq "ExecStart=/usr/bin/python3 -I $base/lifecycle/" "$units/$u.service"
+  test -f "$units/$u.timer"
+done
+test -f /usr/share/zoneinfo/Europe/Stockholm
+id=$(sha256sum SHA256SUMS|cut -c1-16)
+dest="$base/recovery-$id"
+install -d -m700 "$dest"
+for f in pg.py repair.py install SHA256SUMS; do
+  install -m600 "$f" "$dest/$f.tmp"
+  mv -f "$dest/$f.tmp" "$dest/$f"
+done
+(cd "$dest"; sha256sum --strict -c SHA256SUMS)
+python3 -I -m py_compile "$dest/"*.py
+backup=$(mktemp -d "$base/units-before-XXXXXXXX")
+echo "Unit backup $backup"
+for task in publisher inventory postgres; do
+  u=dawn-lifecycle-$task
+  cp -a "$units/$u."{service,timer} "$backup/"
+  for file in "$units/$u."{service,timer}.d/70-recovery.conf; do
+    if [[ -f $file ]]; then cp --parents -a "$file" "$backup/"; fi
+    install -d -m755 "$(dirname "$file")"
+  done
+  case $task in
+    publisher) action='repair.py publisher'; poll=2min;;
+    inventory) action='repair.py inventory'; poll=30min;;
+    postgres) action='pg.py apply'; poll=;;
+  esac
+  cat >"$dest/$task.service" <<UNIT
+[Unit]
+StartLimitIntervalSec=15min
+StartLimitBurst=8
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 -I $dest/$action
+Restart=on-failure
+RestartSec=120s
+TimeoutStartSec=90min
+UNIT
+  {
+    echo '[Timer]'
+    echo 'OnCalendar='
+    echo 'OnBootSec='
+    if [[ $task = postgres ]]; then
+      echo 'OnCalendar=*-*-* 03:00:00 Europe/Stockholm'
+      echo 'OnBootSec=5min'
+    else
+      echo 'OnBootSec=90s'
+      echo "OnUnitInactiveSec=$poll"
+    fi
+    echo 'RandomizedDelaySec=10s'
+    echo 'AccuracySec=5s'
+  } >"$dest/$task.timer"
+  for ext in service timer; do
+    install -m644 "$dest/$task.$ext" "$units/$u.$ext.d/70-recovery.conf.tmp"
+    mv -f "$units/$u.$ext.d/70-recovery.conf.tmp" "$units/$u.$ext.d/70-recovery.conf"
+  done
+done
+systemctl daemon-reload
+for task in publisher inventory postgres; do
+  u=dawn-lifecycle-$task
+  systemctl enable "$u.timer"
+  systemctl restart "$u.timer"
+  systemctl reset-failed "$u.service" || true
+done
+systemctl start --no-block dawn-lifecycle-{publisher,inventory,postgres}.service
+systemctl list-timers 'dawn-lifecycle-*' --no-pager
+echo "Check progress with sudo journalctl -u 'dawn-lifecycle-*' -n 25 --no-pager"

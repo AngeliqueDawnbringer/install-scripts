@@ -20,6 +20,16 @@ for r in ['web','api']:
     else:
         cfg['services']['db-web'].update(networks=['data'])
         cfg['networks']={'data':{'internal':True}}
+    service=cfg['services']['db-'+r]
+    if api:
+        (d/'socket').mkdir()
+        service['volumes'].append(str(d)+'/socket:/var/run/postgresql')
+        service['healthcheck']['test'][1]='test "$$(cat /proc/1/comm)" = postgres && PGPASSWORD=$$(cat /pg-admin) psql -U postgres -d dawnbringer_api -Atqc "select 1"'
+    else:
+        cfg['secrets']={'admin':{'file':str(d/'key')}}
+        service['secrets']=['admin']
+        service['volumes'].pop()
+        service['healthcheck']['test'][1]='pg_isready -h 127.0.0.1 -U postgres -d dawnbringer_web'
     p=d/'compose.json'
     pg.save(p,cfg)
     os.chown(p,0,0)
@@ -29,6 +39,17 @@ for r in ['web','api']:
     n,c=pg.live(r)
     q='create schema api; create table api.jobs(id int); create table api.workers(id int); create table api.reports(id int);' if api else """create schema web; create role web_reader; grant usage on schema web to web_reader; create function web.read_content(text,text) returns jsonb language sql as $$select '{"headline":"ok"}'::jsonb$$;"""
     pg.sql(r,n,q+'create table public.t(i int); insert into t values(101)')
+    real=pg.restore
+    def fail(*args):
+        if args[-1]:raise RuntimeError('injected final restore failure')
+        return real(*args)
+    pg.restore=fail
+    try:pg.release(r,True)
+    except RuntimeError as err:assert 'Original restarted' in str(err),str(err)
+    else:raise AssertionError('Expected injected failure')
+    pg.restore=real
+    assert pg.inspect(n)['Id']==c['Id'] and pg.sql(r,n,'select i from t')=='101'
+    print(r,'rollback PASS',flush=True)
     try:assert pg.release(r,True)
     except Exception:
         print(pg.inspect(n)['State'].get('Health',{}).get('Log',[])[-1:])

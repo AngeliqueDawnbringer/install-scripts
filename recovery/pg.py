@@ -104,7 +104,8 @@ def restore(r,c,s,image,major,work,final):
         with p.open('rb') as f:need(hashlib.file_digest(f,'sha256').hexdigest()==checksum,'Backup drift')
         sql(r,test,'ALTER ROLE '+user+' NOLOGIN PASSWORD NULL')
         t=snapshot(r,test)
-        need(t['version_num']//10000==major,'Unexpected major version')
+        expected=mount(major)+('/'+str(major)+'/docker' if major>=18 else '')
+        need(t['version_num']//10000==major and t['data_directory']==expected,'Unexpected major version or PGDATA')
         validate(s,t,user)
         if final:need(counts(r,c,s,True)==counts(r,test,t,False),'Row counts changed')
         docker('stop','-t','60',test)
@@ -190,12 +191,15 @@ def release(r,apply):
     save(receipt,dict(info,status='rehearsed',candidate_version=ver))
     print(r,version,'->',ver,'rehearsal passed',flush=True)
     if not apply or not window(now()):return False
+
     handles=[]
     for key in ('dawn-patch','dawn-new','dawn-api-bootstrap','dawn-api-admin'):
         handles.append(open('/run/'+key+'.lock','a'))
         fcntl.flock(handles[-1],fcntl.LOCK_EX)
     need(window(now()) and live(r)[1]['Id']==cid,'Window closed or primary changed')
-    need(model(r,c,major)[1]==v,'Model changed')
+    m2,v2=model(r,c,major)
+    m2['services'][svc]['image']=spec['image']
+    need(m2==m and v2==v,'Model changed')
     need(docker('ps','-q','--no-trunc','--filter','volume='+oldvol)==cid,'Shared volume')
     work=history/(r+'-'+str(time.time_ns()))
     work.mkdir(mode=0o700)
@@ -277,7 +281,7 @@ def main(apply):
             if release(r,apply):return
         except Exception as e:
             print(r,'HOLD',str(e) if isinstance(e,RuntimeError) else type(e).__name__,flush=True)
-            if apply:raise
+            if apply and (window(now()) or (txn.exists() and json.loads(txn.read_bytes())['phase'] in ('stopping','opening'))):raise
             errors.append(r)
     need(not errors,'Held '+','.join(errors))
 if __name__=='__main__':main(sys.argv[1]=='apply')

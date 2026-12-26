@@ -84,7 +84,10 @@ def inventory():
             continue
         n=c['Name'].lstrip('/')
         if not n.startswith('dawn'): continue
-        image=json.loads(docker('image','inspect',c['Image']))[0]
+        try: image=json.loads(docker('image','inspect',c['Image']))[0]
+        except sp.CalledProcessError:
+            print(n,'image metadata unavailable, retaining runtime evidence')
+            image={'Config':{}}
         labels=image['Config'].get('Labels') or {}
         rows.append(dict(name=n,ref=c['Config']['Image'],id=c['Image'],state=c['State']['Status'],digests=image.get('RepoDigests'),revision=labels.get('org.opencontainers.image.revision'),source=labels.get('org.opencontainers.image.source')))
         ident=c['Image']
@@ -111,6 +114,7 @@ def publisher():
     need('pending' not in s and not (webdir/'hold').exists(),'Website not stable')
     w['verify_live_build'](s)
     v=w['release']()
+    need(re.fullmatch(r'[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9]{3,}\.[0-9]+',v.get('version','')),'Unexpected publisher version')
     need(v['sha']==s['versions'][s['active']] and [v['run'],v['attempt']]==s['order'] and v.get('names')==['dawn-web','dawn-web-publisher','dawn-web-network'],'No matching live signed publisher')
     ref=w['ROOT']+'-publisher@'+v['images'][1]
     docker('pull',ref,timeout=240)
@@ -144,6 +148,7 @@ def publisher():
     model=json.loads(docker(*compose,'config','--format','json'))
     spec=model['services']['publisher']
     paths={m['Destination']:m['Source'] for m in c['Mounts']}
+    need(any(m.get('Name')=='dawn-web_epoch' and m['Destination']=='/var/lib/dawn-cache' for m in c['Mounts']),'Unexpected epoch volume')
     for x in spec['secrets']:
         k=x['source']
         need(paths.get('/run/secrets/'+k)==model['secrets'][k]['file'],'Publisher secret path drift')
@@ -176,6 +181,8 @@ def publisher():
     print('Publisher promoted',v['version'])
 def auth(c):
     need(c['State']['Health']['Status']=='healthy' and docker('exec',c['Id'],'curl','-qsS','--max-time','5','-o','/dev/null','-w','%{http_code}','http://127.0.0.1:8080/v1/settings')=='401','Publisher auth or health')
+    probe="""printf 'Authorization: Bearer %s\\n' "$(cat /run/secrets/publish_token)" | curl -qfsS --noproxy '*' --max-time 8 -H @- -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/settings"""
+    need(docker('exec',c['Id'],'sh','-ec',probe)=='200','Publisher authenticated database read')
 def project(labs):
     first,*other=labs['com.docker.compose.project.config_files'].split(',')
     cfg=Path(first)
