@@ -100,7 +100,8 @@ def setup():
     global token
     if len(sys.argv)==1:
         require(sys.stdin.isatty(),'Run interactively or pass --offline.')
-        print('Optional token for techshiftab only: Environments write, Variables read.')
+        print('Optional token for techshiftab only: Actions read, Variables read, Environments write.')
+        print('Administration write is needed to create the environment or branch rule.')
         token=getpass.getpass('GitHub token (Enter for browser setup): ').strip()
     if token:
         provision()
@@ -111,9 +112,11 @@ def setup():
         print('Add environment secret',secret,'from private.pem. Stop if already present.')
         print('Keep publishing disabled. Confirm the public key matches before installation.')
     print('Paste each line into the production console. Stop on any error or checksum mismatch.')
-    print('curl -fsS https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/install-techshift-web.sh -o ts.sh')
-    print('echo "28a6822edc7bee4afd107554c65ad385bf01d9dc9577ae681c0711530a4c8597  ts.sh" | sha256sum -c -')
-    print('bash ts.sh --der '+base64.b64encode(der).decode())
+    print('R=https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts')
+    print('V=a8a308d5f50979e98418508a0f08ffef96639922d6cde6f784004af758f17b11')
+    print('curl -fsSL "$R/$V/install-techshift-web.sh" -o ts.sh')
+    print('K='+base64.b64encode(der).decode())
+    print('echo "28a6822edc7bee4afd107554c65ad385bf01d9dc9577ae681c0711530a4c8597  ts.sh"|sha256sum -c -&& bash ts.sh --der "$K"')
     print('Compare the displayed fingerprint with the WSL SHA256 above before confirming.')
 
 def provision():
