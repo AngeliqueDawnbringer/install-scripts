@@ -45,15 +45,16 @@ SELECT json_build_object(
 'nondefault_tablespaces',(SELECT count(*) FROM pg_tablespace WHERE spcname NOT IN ('pg_default','pg_global')),
 'dump_tables',(SELECT coalesce(json_agg(json_build_array(n.nspname,c.relname) ORDER BY n.nspname,c.relname),'[]'::json) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND c.relpersistence<>'t' AND n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')),
 'roles',(SELECT coalesce(json_agg(json_build_array(rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls) ORDER BY rolname),'[]'::json) FROM pg_roles WHERE rolname NOT LIKE 'pg_%'),
-'object_acl',(SELECT coalesce(json_agg(json_build_array(n.nspname,c.relname,c.relkind,pg_get_userbyid(c.relowner),coalesce(c.relacl::text,'')) ORDER BY n.nspname,c.relname,c.relkind),'[]'::json) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'),
-'schema_acl',(SELECT coalesce(json_agg(json_build_array(nspname,pg_get_userbyid(nspowner),coalesce(nspacl::text,'')) ORDER BY nspname),'[]'::json) FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema'),
-'function_acl',(SELECT coalesce(json_agg(json_build_array(n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),pg_get_userbyid(p.proowner),coalesce(p.proacl::text,''),p.prosecdef) ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)),'[]'::json) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'),
-'default_acl',(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(defaclrole),coalesce(n.nspname,''),defaclobjtype,defaclacl::text) ORDER BY pg_get_userbyid(defaclrole),coalesce(n.nspname,''),defaclobjtype),'[]'::json) FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace),
-'database_acl',coalesce(datacl::text,''),
+'column_acl',(SELECT coalesce(json_agg(json_build_array(n.nspname,c.relname,att.attname,(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN NULL ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable) ORDER BY pg_get_userbyid(a.grantor) COLLATE "C",a.grantee=0,pg_get_userbyid(a.grantee) COLLATE "C",a.privilege_type COLLATE "C",a.is_grantable),'[]'::json) FROM aclexplode(att.attacl) a)) ORDER BY n.nspname,c.relname,att.attname),'[]'::json) FROM pg_attribute att JOIN pg_class c ON c.oid=att.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE att.attnum>0 AND NOT att.attisdropped AND att.attacl IS NOT NULL AND n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'),
+'object_acl',(SELECT coalesce(json_agg(json_build_array(n.nspname,c.relname,c.relkind,pg_get_userbyid(c.relowner),(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN NULL ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable) ORDER BY pg_get_userbyid(a.grantor) COLLATE "C",a.grantee=0,pg_get_userbyid(a.grantee) COLLATE "C",a.privilege_type COLLATE "C",a.is_grantable),'[]'::json) FROM aclexplode(coalesce(c.relacl,CASE WHEN c.relkind='S' THEN acldefault('s',c.relowner) ELSE acldefault('r',c.relowner) END)) a)) ORDER BY n.nspname,c.relname,c.relkind),'[]'::json) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'),
+'schema_acl',(SELECT coalesce(json_agg(json_build_array(nspname,pg_get_userbyid(nspowner),(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN NULL ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable) ORDER BY pg_get_userbyid(a.grantor) COLLATE "C",a.grantee=0,pg_get_userbyid(a.grantee) COLLATE "C",a.privilege_type COLLATE "C",a.is_grantable),'[]'::json) FROM aclexplode(coalesce(nspacl,acldefault('n',nspowner))) a)) ORDER BY nspname),'[]'::json) FROM pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema'),
+'function_acl',(SELECT coalesce(json_agg(json_build_array(n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),pg_get_userbyid(p.proowner),(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN NULL ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable) ORDER BY pg_get_userbyid(a.grantor) COLLATE "C",a.grantee=0,pg_get_userbyid(a.grantee) COLLATE "C",a.privilege_type COLLATE "C",a.is_grantable),'[]'::json) FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a),p.prosecdef) ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)),'[]'::json) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema'),
+'default_acl',(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(defaclrole),coalesce(n.nspname,''),defaclobjtype,(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN NULL ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable) ORDER BY pg_get_userbyid(a.grantor) COLLATE "C",a.grantee=0,pg_get_userbyid(a.grantee) COLLATE "C",a.privilege_type COLLATE "C",a.is_grantable),'[]'::json) FROM aclexplode(defaclacl) a)) ORDER BY pg_get_userbyid(defaclrole),coalesce(n.nspname,''),defaclobjtype),'[]'::json) FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace),
+'database_acl',(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN NULL ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable) ORDER BY pg_get_userbyid(a.grantor) COLLATE "C",a.grantee=0,pg_get_userbyid(a.grantee) COLLATE "C",a.privilege_type COLLATE "C",a.is_grantable),'[]'::json) FROM aclexplode(coalesce(datacl,acldefault('d',datdba))) a),
 'membership',(SELECT coalesce(json_agg(json_build_array(pg_get_userbyid(roleid),pg_get_userbyid(member),admin_option,inherit_option,set_option) ORDER BY pg_get_userbyid(roleid),pg_get_userbyid(member)),'[]'::json) FROM pg_auth_members WHERE pg_get_userbyid(member) NOT LIKE 'pg_%')
 ) FROM pg_database WHERE datname=current_database();
 COMMIT;"""
-ACL_KEYS=('object_acl','schema_acl','function_acl','default_acl','database_acl','membership')
+ACL_KEYS=('object_acl','column_acl','schema_acl','function_acl','default_acl','database_acl','membership')
 
 def snapshot(r,c,offline=False):
     o=json.loads(sql(r,c,SQL,offline=offline))
@@ -68,7 +69,18 @@ def counts(r,c,s,offline):
 def validate(s,t,user):
     t['roles']=[x for x in t['roles'] if x[0]!=user]
     for k in ('roles','databases','dump_tables','encoding','collate','ctype','extensions',*ACL_KEYS):
-        need(s[k]==t[k],'Restored '+k+' mismatch')
+        if k in ACL_KEYS or k in ('dump_tables','roles','extensions','databases'):
+            left=sorted(s[k],key=lambda row:json.dumps(row,sort_keys=True))
+            right=sorted(t[k],key=lambda row:json.dumps(row,sort_keys=True))
+            if left!=right:
+                # Limited diagnostic, no user rows, credentials, or raw dumps.
+                missing=[x for x in left if x not in right]
+                extra=[x for x in right if x not in left]
+                print('ACL/metadata difference',k,'source only',len(missing),'target only',len(extra),flush=True)
+                for label,rows in [('source',missing),('target',extra)]:
+                    for row in rows[:2]:print(label,json.dumps(row,ensure_ascii=True)[:360],flush=True)
+                raise RuntimeError('Restored '+k+' mismatch')
+        else:need(s[k]==t[k],'Restored '+k+' mismatch')
     need(eligible(s['version_num'],t['version_num']),'Wrong database version')
 def mount(major):return '/var/lib/postgresql/data' if major==17 else '/var/lib/postgresql'
 def wait(r,c,user='postgres',offline=False):

@@ -39,6 +39,16 @@ for r in ['web','api']:
     n,c=pg.live(r)
     q='create schema api; create table api.jobs(id int); create table api.workers(id int); create table api.reports(id int);' if api else """create schema web; create role web_reader; grant usage on schema web to web_reader; create function web.read_content(text,text) returns jsonb language sql as $$select '{"headline":"ok"}'::jsonb$$;"""
     pg.sql(r,n,q+'create table public.t(i int); insert into t values(101)')
+    pg.sql(r,n,'create role fixture_owner; create role fixture_writer; create role fixture_reader; create schema fixture authorization fixture_owner; set role fixture_owner; alter default privileges revoke execute on functions from public; create table fixture.content(id integer primary key, title text); create view fixture.latest as select * from fixture.content; grant usage on schema fixture to fixture_writer,fixture_reader; grant select on fixture.content to fixture_writer with grant option; grant select(title) on fixture.content to fixture_reader; reset role')
+    import copy
+    baseline=pg.snapshot(r,n)
+    for k in ('object_acl','column_acl','schema_acl'):
+        changed=copy.deepcopy(baseline)
+        assert changed[k]
+        changed[k]=changed[k][1:]
+        try:pg.validate(baseline,changed,'__unused')
+        except RuntimeError as err:assert k in str(err)
+        else:raise AssertionError('ACL drift was accepted')
     real=pg.restore
     def fail(*args):
         if args[-1]:raise RuntimeError('injected final restore failure')
