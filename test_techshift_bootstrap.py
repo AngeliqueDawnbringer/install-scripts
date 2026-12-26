@@ -13,6 +13,26 @@ class Console(unittest.TestCase):
                      'openssl','-verify','sha256sum --strict','eu.techshift.updater'):
             self.assertIn(term,src)
         self.assertEqual(len(re.findall(r'(?m)^[0-9a-f]{64}  (?:stack|deploy)/',src)),11)
+    def test_shared_debian_baseline(self):
+        # Exercise only the version checks. Never touch the daemon or run the installer.
+        src=installer.read_text()
+        checks=src[src.index('docker compose version'):src.index('printf',src.index('docker compose version'))]
+        fake="""set -euo pipefail
+docker() {
+    case "$*" in
+        'compose version') echo 'Docker Compose version v2.27.1' ;;
+        'compose up --help') echo "$FLAGS" ;;
+        'version -f '*) echo '26.1.4' ;;
+        *) exit 99 ;;
+    esac
+}
+"""
+        self.assertIn('systemd-socket-proxyd',checks)
+        checks=checks.replace('/lib/systemd/systemd-socket-proxyd','/bin/bash')
+        for flags,accepted in [('--wait --wait-timeout',True),('--wait',False)]:
+            proc=subprocess.run(['bash','-c',fake+checks],env=dict(os.environ,FLAGS=flags),capture_output=True)
+            self.assertEqual(proc.returncode==0,accepted,proc.stderr)
+
     def test_public_key_only(self):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d)
