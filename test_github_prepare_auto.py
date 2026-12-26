@@ -1,4 +1,4 @@
-"""Offline fixed role preparation, no provider or host access."""
+"""Retired legacy activation: offline negative regression fixtures."""
 import json,pathlib,runpy,tempfile,time,types,unittest
 from unittest.mock import patch,Mock
 HERE=pathlib.Path(__file__).parent
@@ -18,8 +18,8 @@ class AutoGitHubPrepare(unittest.TestCase):
         return types.SimpleNamespace(returncode=0)
     def call(self):
         with patch.dict(G,self.override),patch.object(G['sp'],'run',self.run):G['github_prepare_tick'](self.state,self.root/'conf')
-    def test_once_only(self):
-        self.call();self.call();self.run.assert_called_once();self.assertTrue((self.dev/'drone1-github-image-prep-v1.done').exists())
+    def test_exact_old_preparation_remains_retired(self):
+        self.call();self.call();self.run.assert_not_called();self.assertFalse((self.dev/'drone1-github-image-prep-v1.done').exists())
     def test_wrong_receipt(self):
         self.override['drone_recovery_status']=lambda *a:'permanent_unconfirmed';self.call();self.run.assert_not_called()
     def test_no_optin(self):
@@ -27,11 +27,11 @@ class AutoGitHubPrepare(unittest.TestCase):
     def test_not_fresh(self):
         (self.orders/'last-site').write_text(json.dumps({'seen':1}));self.call();self.run.assert_not_called()
     def test_prior_revocation_not_overwritten(self):
-        (self.orders/'policy').write_text(json.dumps(dict(revision=1,expires=0,roles=[],apps={},firewall='',migration='')));self.call();self.run.assert_not_called();self.assertTrue((self.dev/'drone1-github-image-prep-v1.held').exists())
+        (self.orders/'policy').write_text(json.dumps(dict(revision=1,expires=0,roles=[],apps={},firewall='',migration='')));self.call();self.run.assert_not_called();self.assertFalse((self.dev/'drone1-github-image-prep-v1.held').exists())
     def test_hold(self):
         (self.orders/'hold').touch();self.call();self.run.assert_not_called()
     def test_failed_attempt_not_retried(self):
-        self.run.side_effect=lambda *a,**kw:types.SimpleNamespace(returncode=1);self.call();self.call();self.run.assert_called_once();self.assertFalse((self.dev/'drone1-github-image-prep-v1.done').exists());self.assertTrue((self.dev/'drone1-github-image-prep-v1.attempt').exists())
+        self.run.side_effect=lambda *a,**kw:types.SimpleNamespace(returncode=1);self.call();self.call();self.run.assert_not_called();self.assertFalse((self.dev/'drone1-github-image-prep-v1.done').exists());self.assertFalse((self.dev/'drone1-github-image-prep-v1.attempt').exists())
     def test_worker_not_broker(self):
         (self.dev/'worker').touch();self.call();self.run.assert_not_called()
 

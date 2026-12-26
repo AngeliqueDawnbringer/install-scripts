@@ -1,5 +1,7 @@
 # Debian and Ubuntu installers
 
+> **Retired runner pilot (26 December 2026).** The legacy broker-managed GitHub preparation, GitHub App admin, pilot, and permanent runner activation paths are retired in this source review. Do not execute the old download-branch runner/bootstrap scripts. Historic receipts remain readable; normal website, API, worker and broker installation paths are not removed. The existing `agent-release.json` is intentionally unchanged: this cleanup is not an authorized server-agent rollout. A separate reviewed release is required before any installed updater changes.
+
 ## Switch managed staging to PHP-FPM
 
 For an existing Debian staging installation, use a verified checkout of this installer release. Keep a second terminal available. The switch briefly recreates the website, private publisher and cache. It leaves the host nginx virtual host, PostgreSQL, API, legacy website and timer deadlines unchanged. Do not start a new development window.

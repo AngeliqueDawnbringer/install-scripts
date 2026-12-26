@@ -1,4 +1,4 @@
-"""Offline exact admin-only form policy successor gate."""
+"""Retired legacy activation: offline negative regression fixtures."""
 import hashlib,pathlib,runpy,subprocess,tempfile,types,unittest
 from unittest.mock import patch,Mock
 HERE=pathlib.Path(__file__).parent
@@ -12,10 +12,10 @@ class AutoGitHubForm(unittest.TestCase):
  def call(self):
   with patch.dict(G,self.override):G['github_admin_form_tick']()
  def test_no_recovery_no_fix(self):self.call();self.assertFalse(self.calls)
- def test_exact_fix_once(self):
-  (self.dev/'github-admin-v1.recovery.done').touch();self.call();self.call();self.assertEqual(len(self.calls),1);self.assertIn('review/github-admin-form-origin-dec24',self.fake_run.call_args.args)
+ def test_exact_old_fix_remains_retired(self):
+  (self.dev/'github-admin-v1.recovery.done').touch();self.call();self.call();self.assertFalse(self.calls);self.fake_run.assert_not_called();self.fake_sp.check_output.assert_not_called()
  def test_wrong_hash_held(self):
-  (self.dev/'github-admin-v1.recovery.done').touch();self.fake_sp.check_output.return_value=b'wrong';self.call();self.assertFalse(self.calls);self.assertTrue((self.dev/'github-admin-form-v2.auto-held').exists())
+  (self.dev/'github-admin-v1.recovery.done').touch();self.fake_sp.check_output.return_value=b'wrong';self.call();self.assertFalse(self.calls);self.assertFalse((self.dev/'github-admin-form-v2.auto-held').exists())
  def test_pilot_waits_for_form_correction(self):
   (self.dev/'github-admin-v1.recovery.done').touch();(self.dev/'drone1-github-image-prep-v1.done').touch()
   with patch.dict(G,self.override):G['github_pilot_tick']()

@@ -597,13 +597,7 @@ def api_poll():
     policy_tick()
     draft_tick()
     migration_tick()
-    migration_tick(DRONE_REQUEST)
-    permanent_drone_tick()
-    github_prepare_tick()
-    github_admin_tick()
-    github_admin_recovery_tick()
-    github_admin_form_tick()
-    github_pilot_tick()
+    # Retired one-use Drone/GitHub pilot activation; ordinary peer updates continue.
     check_window_update()
 
 def next_slot(names):
@@ -620,72 +614,8 @@ def development_space():
 
 
 def github_prepare_tick(state=Path('/var/lib/dawn-api'),conf=Path('/etc/dawn-api')):
-    """One fixed, owner-approved Drone1 image preparation; no GitHub credentials or jobs.
-
-    This is not a general remote command mechanism. The permanent-ready standby
-    is the only applicable identity. A prior policy/attempt is never replaced.
-    """
-    import stat
-    name='drone1-github-image-prep-v1'
-    if not (DEV/'drone-permanent-v3.done').is_file():return
-    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.held')):return
-    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
-    if window_deadline()!=str(WINDOW_END) or (DEV/'release-window').read_text()!=str(WINDOW_END):return
-    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
-    base=state/'drone-standby'
-    # The receipt verifier checks the original API source, exact standby sources,
-    # mTLS ingress, identity, approval and active deadline, not just receipt bytes.
-    def record(path):
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        with os.fdopen(fd,'rb') as f:
-            info=os.fstat(f.fileno())
-            require(stat.S_ISREG(info.st_mode) and info.st_uid in (os.geteuid(),32001) and 0<info.st_size<=4096,'Unsafe preparation evidence')
-            raw=f.read(4097)
-            require(len(raw)==info.st_size,'Preparation evidence changed')
-            return json.loads(raw)
-    def persist(path,data):
-        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-        with os.fdopen(fd,'w') as f:json.dump(data,f,sort_keys=True);f.flush();os.fsync(f.fileno())
-        fd=os.open(path.parent,os.O_DIRECTORY)
-        try:os.fsync(fd)
-        finally:os.close(fd)
-    try:
-        with (DEV/'agent.lock').open('a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.held')):return
-            require(active() and window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
-            if drone_recovery_status(DEV,state,conf,read)!='permanent_verified':return
-            fp=(base/'active').read_text().strip()
-            require(re.fullmatch('[a-f0-9]{64}',fp),'Unexpected identity')
-            d=base/'orders'/fp.upper()
-            require(d.is_dir() and not d.is_symlink() and not (d/'held').exists() and not (d/'hold').exists() and not (d/'retired').exists(),'Drone unavailable')
-            now=int(time.time())
-            for kind in ('node','site'):
-                sample=record(d/('last-'+kind))
-                if type(sample.get('seen')) is not int or not 0<=now-sample['seen']<=60:return
-            # Exact existing order state, never silently replace a user's role.
-            policy=d/'policy'
-            old=record(policy) if policy.exists() else dict(revision=0,expires=0,roles=[],apps={},firewall='',migration='')
-            require(old==dict(revision=0,expires=0,roles=[],apps={},firewall='',migration=''),'Existing role, revocation or unrelated order; no automatic replacement')
-            require(read('docker','inspect','--format','{{.State.Running}}','dawn-drone-standby')=='true','Standby stopped')
-            # User selected Drone1 specifically for GitHub compute. Only the exact
-            # pinned preparation CLI receives approval for a one-hour role.
-            receipt=dict(release=name,previous=old['revision'],started=now,until=WINDOW_END)
-            persist(DEV/(name+'.attempt'),receipt)
-            r=sp.run(['docker','exec','-i','dawn-drone-standby','python3','trigger_prepare.py','prepare'],
-                     input='YES\n',text=True,capture_output=True,timeout=30)
-            require(r.returncode==0,'Fixed image preparation approval held')
-            after=record(policy)
-            require(after==dict(revision=old['revision']+1,expires=after.get('expires'),roles=['github'],apps={},firewall='',migration='')
-                    and type(after['expires']) is int and now<after['expires']<=int(time.time())+3600,'Preparation policy postflight failed')
-            persist(DEV/(name+'.done'),dict(receipt,verified=int(time.time()),expires=after['expires']))
-            print('Drone1 approved to prepare its pinned GitHub runner image; no registration or job grant',flush=True)
-    except (FileNotFoundError,BlockingIOError):return
-    except (OSError,ValueError,TypeError,KeyError,RuntimeError,sp.SubprocessError):
-        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists() and not (DEV/(name+'.held')).exists():
-            persist(DEV/(name+'.held'),dict(release=name,held=int(time.time())))
-        print('Drone1 image preparation held; inspect private receipt',flush=True)
-
+    """Retired legacy activation. Historical receipts are read-only; never replay."""
+    return "retired"
 
 GITHUB_ADMIN_REV='840729e9b727b7b0703ecc2ca7c9c03db55e30e7fefa00ee1930977c624be258'
 GITHUB_ADMIN_FILES={
@@ -698,93 +628,19 @@ GITHUB_ADMIN_FILES={
 }
 
 def github_admin_tick():
-    # One reviewed private admin browser ingress. No App creation, JIT grants,
-    # worker or DB changes; owner completes the provider authorization link.
-    name='github-admin-v1'
-    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held')):return
-    if not (DEV/'drone-permanent-v3.done').is_file():return
-    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
-    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
-    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
-    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
-    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
-    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
-    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='permanent_verified':return
-    try:
-        with (DEV/'agent.lock').open('a') as lock:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:return
-    try:
-        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
-            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
-            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
-            try:
-                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/github-admin-release-dec24',
-                    'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
-            except sp.SubprocessError:
-                print('GitHub admin package temporarily unavailable; no activation attempted',flush=True);return
-            git=('git','--no-replace-objects','-C',checkout)
-            require(read(*git,'rev-parse','HEAD')==GITHUB_ADMIN_REV,'Reviewed GitHub admin branch changed')
-            for filename,checksum in GITHUB_ADMIN_FILES.items():
-                data=sp.check_output([*git,'cat-file','blob',GITHUB_ADMIN_REV+':migrations/drone-permanent-v3/broker/'+filename],timeout=10)
-                require(hashlib.sha256(data).hexdigest()==checksum,'GitHub admin package integrity mismatch')
-                write(payload/filename,data)
-            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
-            r=sp.run(['bash',payload/'activate-github-admin.sh','--approve-github-admin'],capture_output=True,text=True,timeout=150)
-            if r.returncode!=0 and 'Deployment agent busy; try when idle' in r.stderr:return
-            require(r.returncode==0 and (DEV/(name+'.done')).is_file(),'Private GitHub admin activation not verified')
-            print('Private GitHub authorization page ready; no workloads enabled',flush=True)
-    except (RuntimeError,ValueError,OSError,sp.SubprocessError):
-        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists():
-            write(DEV/(name+'.auto-held'),json.dumps(dict(release=name,held=int(time.time()))))
-        print('Private GitHub admin activation held; inspect receipt',flush=True)
+    """Retired legacy activation. Historical receipts are read-only; never replay."""
+    return "retired"
 
 GITHUB_PILOT_REV='143e30cb508d068eddab845b14d418429062deebe97d6072a0379c6e22ecc045'
 GITHUB_PILOT_FILES={'github_reconcile.py': '99c1bd5c3162126eb22adb3b774a94500cc62323d7a46af5f6bc7181280dc21a', 'github_app_issuer.py': '503f0f80937e911d71994c91db72d225ba74110734bf341536ee2258e0463739', 'github-pilot-fixture.sql': '651cedf1e114feff510207ad171bc37096c67344ea18ca8af6b206af48106fad', 'github_control_client.py': '4eb254998748b2909d8b783f3c5f7f71dcc508894d58e485e52dd5c4d853ad9a', 'github_onboarding.py': 'b698227b3aaa1ad3401d78d873446c5ce037feed773d3c2dea7301d4949f7130', 'serve_github_control.py': 'f178b5ed723aa8d6d6979259e8c590076409659d3a6f17215993298da3aa4ce5', 'standby_capacity.py': 'a1f5e78311cf3f343f8f780ae8f35904701a736805040e3f8e780e1e977e5ca4', 'fleet-github-pilot.sql': '82e53bb5ad034b13d06f275c5e20bf7ec67cdcb0e6ac67afdafb815d3fef2874', 'github_app_issuer_v2.py': '8b206167144b89fbbc16500a2feaaa6b845007b98b2c438e70b5c90159431083', 'recover-github-admin.sh': '3a5aa45842acba04e2f82644b8d6c61392cb76f0f25ad75ef345db814ced41ed', 'activate-github-pilot.sh': '802396a94c0e38b042328220159cccfbfde5c705579345134ec5c62684ad7b9e', 'github_controller.py': '364accad4bc10f3e1a0d2baa6d85a27d5c7176089134a5718d1696c51f3edd0f'}
 
 def github_reviewed_successor(name,files,helper,action,done,revision=None,branch=None,pins=None):
-    # Exact reviewed private package only. Not a general remote executor.
-    revision=revision or GITHUB_PILOT_REV; branch=branch or 'review/github-admin-recovery-pilot-release-dec24'; pins=pins or GITHUB_PILOT_FILES
-    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held','.failed')):return
-    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
-    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
-    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
-    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
-    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
-    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
-    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='permanent_verified':return
-    try:
-        with (DEV/'agent.lock').open('a') as lock:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:return
-    try:
-        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
-            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
-            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
-            try:
-                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch',branch,'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
-            except sp.SubprocessError:
-                print(name,'reviewed package temporarily unavailable',flush=True);return
-            git=('git','--no-replace-objects','-C',checkout)
-            require(read(*git,'rev-parse','HEAD')==revision,'Reviewed private branch changed')
-            for filename in files:
-                path=('migrations/'+filename if filename=='fleet-github-pilot.sql' else 'tests/fleet/'+filename if filename=='github-pilot-fixture.sql' else 'migrations/drone-permanent-v3/broker/'+filename)
-                data=sp.check_output([*git,'cat-file','blob',revision+':'+path],timeout=10)
-                require(hashlib.sha256(data).hexdigest()==pins[filename],'Private candidate hash mismatch')
-                write(payload/filename,data)
-            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
-            r=sp.run(['bash',payload/helper,action],capture_output=True,text=True,timeout=600 if name=='github-pilot-v1' else 150)
-            if r.returncode!=0 and 'Deployment agent busy; try when idle' in r.stderr:return
-            require(r.returncode==0 and (DEV/done).is_file(),'Reviewed successor failed')
-            print(name,'activation verified',flush=True)
-    except (RuntimeError,ValueError,OSError,sp.SubprocessError):
-        if not (DEV/(name+'.attempt')).exists() and not (DEV/done).exists():write(DEV/(name+'.auto-held'),json.dumps(dict(release=name,held=int(time.time()))))
-        print(name,'held; inspect specific receipt, no automatic replay',flush=True)
-
+    """Retired legacy activation. Historical receipts are read-only; never replay."""
+    return "retired"
 
 def github_admin_recovery_tick():
-    if not (DEV/'github-admin-v1.attempt').is_file() or (DEV/'github-admin-v1.done').exists():return
-    if not (DEV/'github-admin-backup.SsjJtP/api.next').is_file():return
-    github_reviewed_successor('github-admin-v1.recovery',('recover-github-admin.sh',),'recover-github-admin.sh','--approve-github-admin-recovery','github-admin-v1.recovery.done')
-
+    """Retired legacy activation. Historical receipts are read-only; never replay."""
+    return "retired"
 
 GITHUB_FORM_REV='b32dee6c5b97051b5fede100e385c016923df3c773128f5750e66d1dc5b3a706'
 GITHUB_FORM_FILES={
@@ -795,26 +651,12 @@ GITHUB_FORM_FILES={
 }
 
 def github_admin_form_tick():
-    if not (DEV/'github-admin-v1.recovery.done').is_file():return
-    github_reviewed_successor('github-admin-form-v2',tuple(GITHUB_FORM_FILES),'activate-github-admin-form-v2.sh','--approve-github-admin-form-v2','github-admin-form-v2.done',revision=GITHUB_FORM_REV,branch='review/github-admin-form-origin-dec24',pins=GITHUB_FORM_FILES)
-
+    """Retired legacy activation. Historical receipts are read-only; never replay."""
+    return "retired"
 
 def github_pilot_tick():
-    if not (DEV/'github-admin-form-v2.done').is_file():return
-    if not (DEV/'drone1-github-image-prep-v1.done').is_file():return
-    if not ((DEV/'github-admin-v1.done').is_file() or (DEV/'github-admin-v1.recovery.done').is_file()):return
-    # Owner must have actually completed the existing private App installation
-    # verification. No reading key material, no role demand before authorization.
-    try:
-        import stat
-        root=Path('/var/lib/dawn-api/github-issuer/private')
-        info=(root/'installation-status.json').stat(follow_symlinks=False)
-        if not (stat.S_ISREG(info.st_mode) and info.st_uid==32007 and info.st_size<=1024 and not info.st_mode&0o077):return
-        approval=json.loads((root/'installation-status.json').read_text())
-        if approval.get('status')!='verified' or type(approval.get('checked')) is not int or not 0<=time.time()-approval['checked']<=3600:return
-        if not (root/'app.json').is_file() or (root/'app.json').is_symlink():return
-    except (OSError,ValueError,TypeError):return
-    github_reviewed_successor('github-pilot-v1',tuple(f for f in GITHUB_PILOT_FILES if f!='recover-github-admin.sh'),'activate-github-pilot.sh','--approve-github-pilot','github-pilot-v1.done')
+    """Retired legacy activation. Historical receipts are read-only; never replay."""
+    return "retired"
 
 def api_release():
     require(not (PATCH_PATH.parent/'api.pending').exists(),'Pending API patch recovery')
@@ -1608,61 +1450,13 @@ GITHUB_PREP_FILES={
     'activate-permanent.sh':'fda7def63296d9c1ba7625aeb6839e5ac214ca98e3a2147f4f3d5aef9b5d02ba',
 }
 def permanent_drone_tick():
-    # One reviewed preparation-only successor; not a new general release executor.
-    # This runs only on the already opted-in API host under the original window.
-    name='drone-permanent-v3'
-    if any(os.path.lexists(DEV/(name+s)) for s in ('.attempt','.done','.auto-held')):return
-    if not active() or not (DEV/'api').is_file() or (DEV/'worker').exists():return
-    if not (DEV/'release-window').is_file() or window_deadline()!=str(WINDOW_END):return
-    if (DEV/'release-window').read_text()!=str(WINDOW_END):return
-    if (DEV/'api-active').read_text().strip()!='faad57c278f20ec43b6c4d97c82221dac96d14a28d14c90cc769ebd6e5f72431':return
-    if (DEV/'dev.py').read_bytes()!=Path(__file__).read_bytes():return
-    if any(os.path.lexists(x) for x in (DEV/'api-failed',DEV/'history-v1.attempt',DEV/'policy-v1.attempt',PATCH_PATH.parent/'api.pending')):return
-    if drone_recovery_status(DEV,Path('/var/lib/dawn-api'),Path('/etc/dawn-api'),read)!='recovery_verified':return
-    # Avoid racing the main deployment lock. The helper takes this lock itself.
-    try:
-        with (DEV/'agent.lock').open('a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:return
-    try:
-        with tempfile.TemporaryDirectory(dir=DEV) as tmp:
-            d=Path(tmp);checkout=d/'api';payload=d/'broker';payload.mkdir()
-            env=dict(os.environ,GIT_SSH_COMMAND=f'ssh -F /dev/null -i {API}/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={API}/known_hosts -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10')
-            try:
-                run('git','clone','--quiet','--depth','1','--no-tags','--no-checkout','--single-branch','--branch','review/permanent-drone-agent-dec24',
-                    'git@github.com:AngeliqueDawnbringer/dawnbringer-api.git',checkout,env=env,timeout=60)
-            except sp.SubprocessError:
-                print('Permanent drone package temporarily unavailable; no activation attempted',flush=True)
-                return
-            git=('git','--no-replace-objects','-C',checkout)
-            require(read(*git,'rev-parse','HEAD')==GITHUB_PREP_REV,'Reviewed preparation branch changed')
-            for filename,checksum in GITHUB_PREP_FILES.items():
-                data=sp.check_output([*git,'cat-file','blob',GITHUB_PREP_REV+':migrations/drone-permanent-v3/broker/'+filename],timeout=10)
-                require(hashlib.sha256(data).hexdigest()==checksum,'Preparation package hash mismatch')
-                write(payload/filename,data)
-            try:
-                monitor=release_fetch('https://raw.githubusercontent.com/'+INSTALLER+'/'+GITHUB_PREP_MONITOR_REV+'/monitor.py')
-            except sp.SubprocessError:
-                print('Reviewed monitor temporarily unavailable; no activation attempted',flush=True)
-                return
-            require(hashlib.sha256(monitor).hexdigest()==GITHUB_PREP_MONITOR_SHA,'Reviewed monitor hash mismatch')
-            write(d/'monitor.py',monitor)
-            require(window_deadline()==str(WINDOW_END) and (DEV/'release-window').read_text()==str(WINDOW_END),'Original window changed')
-            result=sp.run(['bash',payload/'activate-permanent.sh','--approve-permanent',d/'monitor.py'],
-                          capture_output=True,text=True,timeout=150)
-            if result.returncode!=0 and 'Deployment agent busy; try when idle' in result.stderr:return
-            require(result.returncode==0,'Permanent successor did not finish')
-            require((DEV/(name+'.done')).is_file(),'Preparation activation receipt missing')
-            print('Reviewed permanent drone successor activated; no job grants',flush=True)
-    except (RuntimeError,ValueError,OSError,sp.SubprocessError) as error:
-        # A started helper always retains its independent attempt. For a failed
-        # preflight, hold this candidate rather than looping a failed rollout.
-        if not (DEV/(name+'.attempt')).exists() and not (DEV/(name+'.done')).exists():
-            write(DEV/(name+'.auto-held'),json.dumps(dict(time=int(time.time()),review=GITHUB_PREP_REV,reason=type(error).__name__)))
-        print('Permanent drone activation held:',type(error).__name__,file=sys.stderr,flush=True)
+    """Retired legacy activation. Historical receipts are read-only; never replay."""
+    return "retired"
 
 def migration_tick(request=MIGRATION_REQUEST):
-    drone=request==DRONE_REQUEST
+    if request==DRONE_REQUEST:
+        return "retired"
+    drone=False
     require(drone or request==MIGRATION_REQUEST,'Unknown catalog request')
     if drone:
         opt=DEV/'release-window'

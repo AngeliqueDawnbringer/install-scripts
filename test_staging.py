@@ -1250,8 +1250,9 @@ class MigrationAgent(unittest.TestCase):
         self.assertFalse(self.calls)
         g['migration_tick'](request)
         g['migration_tick'](request)
-        self.assertEqual(len(self.calls),1)
-        self.assertTrue((self.d/(name+'.done')).is_file())
+        self.assertFalse(self.calls)
+        self.assertFalse((self.d/(name+'.done')).exists())
+        self.assertFalse((self.d/(name+'.attempt')).exists())
         self.assertFalse((self.d/'history-v1.done').exists())
 
     def test_standby_requires_recent_receipts(self):

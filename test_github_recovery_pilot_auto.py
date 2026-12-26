@@ -1,4 +1,4 @@
-"""Exact recovery and pilot gates, offline; no production/network calls."""
+"""Retired legacy activation: offline negative regression fixtures."""
 import hashlib,pathlib,runpy,subprocess,tempfile,types,unittest
 from unittest.mock import patch,Mock
 HERE=pathlib.Path(__file__).parent
@@ -16,12 +16,12 @@ class AutoRecoveryPilot(unittest.TestCase):
         (self.dev/'github-admin-v1.attempt').touch(); (self.dev/'github-admin-backup.SsjJtP').mkdir();(self.dev/'github-admin-backup.SsjJtP/api.next').touch()
     def test_recovery_requires_final_phase_evidence(self):
         (self.dev/'github-admin-v1.attempt').touch();self.call();self.assertFalse(self.calls)
-    def test_recovery_one_exact_action(self):
-        self.prior();self.call();self.call();self.assertEqual(len(self.calls),1);self.assertTrue((self.dev/'github-admin-v1.attempt').exists())
+    def test_exact_old_recovery_remains_retired(self):
+        self.prior();self.call();self.call();self.assertFalse(self.calls);self.assertTrue((self.dev/'github-admin-v1.attempt').exists());self.assertFalse((self.dev/'github-admin-v1.recovery.done').exists());self.fake_run.assert_not_called()
     def test_pilot_waits_without_verified_app(self):
         self.prior();(self.dev/'github-admin-v1.recovery.done').touch();(self.dev/'drone1-github-image-prep-v1.done').touch()
         with patch.dict(G,self.override):G['github_pilot_tick']()
         self.assertFalse(self.calls)
     def test_recovery_payload_hash_failure_held(self):
-        self.prior();self.fake_sp.check_output.return_value=b'wrong';self.call();self.assertFalse(self.calls);self.assertTrue((self.dev/'github-admin-v1.recovery.auto-held').exists())
+        self.prior();self.fake_sp.check_output.return_value=b'wrong';self.call();self.assertFalse(self.calls);self.assertFalse((self.dev/'github-admin-v1.recovery.auto-held').exists())
 if __name__=='__main__':unittest.main()
