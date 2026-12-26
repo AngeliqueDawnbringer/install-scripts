@@ -1,0 +1,28 @@
+if test -d recovery; then cd recovery; fi
+set -eu
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+cp repair.py pg.py install SHA256SUMS "$d/"
+mkdir -p "$d"/{srv/lifecycle,units,run,bin}
+touch "$d/update.py"
+for t in inventory postgres publisher; do
+  sed "s@/var/lib/dawn-rollout@$d/srv@g" >"$d/units/dawn-lifecycle-$t.service" <<'UNIT'
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /var/lib/dawn-rollout/lifecycle/host.py
+UNIT
+  cat >"$d/units/dawn-lifecycle-$t.timer" <<'UNIT'
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=24h
+RandomizedDelaySec=45s
+[Install]
+WantedBy=timers.target
+UNIT
+done
+printf '#!/bin/sh\nexit 0\n' >"$d/bin/systemctl"
+chmod +x "$d/bin/systemctl"
+sed -e "s@/etc/dawn-web-production@$d@g;s@/var/lib/dawn-rollout@$d/srv@g;s@/etc/systemd/system@$d/units@g;s@/run/dawn-@$d/run/dawn-@g;s@export PATH=@export PATH=$d/bin:@" install >"$d/test"
+bash "$d/test"
+bash "$d/test"
+SYSTEMD_UNIT_PATH="$d/units:" systemd-analyze verify "$d"/units/*.service "$d"/units/*.timer

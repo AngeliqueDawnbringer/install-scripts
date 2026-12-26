@@ -1,0 +1,29 @@
+#!/bin/bash
+dawn_repair() (
+  set -euo pipefail
+  umask 077
+  dir=$(mktemp -d)
+  trap 'rm -rf -- "$dir"' EXIT
+  cd "$dir"
+  for f in SHA256SUMS repair.py pg.py install; do
+    curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 -o "$f" "https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/45cee58fca840d16ac1604f03d27c9113f6642d39079bc20b9a8abe7590ce0b9/recovery/$f"
+  done
+  echo 'c9b0c51a0f68a79ccda1995382aa7789d920b2cd07e04f28d97eddf7bf1c2c29  SHA256SUMS'|sha256sum -c -
+  sha256sum --strict -c SHA256SUMS
+  sudo /bin/bash -s -- "$dir" <<'ROOT'
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+for f in SHA256SUMS repair.py pg.py install; do
+  cp -P -- "$1/$f" .
+  [[ -f $f && ! -L $f ]]
+done
+echo 'c9b0c51a0f68a79ccda1995382aa7789d920b2cd07e04f28d97eddf7bf1c2c29  SHA256SUMS'|sha256sum -c -
+sha256sum --strict -c SHA256SUMS
+bash ./install
+ROOT
+)
+dawn_repair
