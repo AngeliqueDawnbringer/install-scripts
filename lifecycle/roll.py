@@ -42,6 +42,71 @@ def save(path, obj):
     finally:
         os.close(fd)
 
+# Optional signed selector; all paths/settings below are local receiver constants.
+HARDENING_FIELDS = dict(NoNewPrivileges='yes', PrivateTmp='yes',
+    ProtectKernelTunables='yes', ProtectKernelModules='yes',
+    ProtectControlGroups='yes', RestrictRealtime='yes',
+    LockPersonality='yes', RestrictSUIDSGID='yes')
+HARDENING_BODY = ('[Service]\n' + ''.join(k+'='+v+'\n' for k,v in HARDENING_FIELDS.items())).encode()
+
+def hardening_profile(v):
+    if 'hardening' not in v:
+        return False
+    h=v['hardening']
+    require(type(h) is dict and set(h)=={'schema','profile'} and type(h['schema']) is int
+            and h['schema']==1 and h['profile']=='updater-systemd-v1',
+            'Unknown signed hardening profile')
+    return True
+
+def ensure_hardening(v, unit):
+    # Caller passes a verified, currently active release, never staging or rollback.
+    if not hardening_profile(v):
+        return
+    require(unit in ('dawn-web-production.service','dawn-production@api.service',
+        'dawn-production@jeanie.service','dawn-production@tino.service',
+        'dawn-production@sbom.service'),'Invalid hardening unit')
+    d=Path('/etc/systemd/system')/(unit+'.d')
+    target=d/'70-dawn-updater-hardening.conf'
+    require(d.resolve()==d and not d.is_symlink(),'Unsafe hardening directory')
+    d.mkdir(mode=0o755,exist_ok=True)
+    st=d.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022,
+            'Unsafe hardening directory')
+    created=False
+    try:
+        if target.exists() or target.is_symlink():
+            require(trusted(target)==HARDENING_BODY,'Existing profile differs')
+        else:
+            with tempfile.NamedTemporaryFile(dir=d,prefix='.dawn-',delete=False) as f:
+                tmp=Path(f.name)
+                f.write(HARDENING_BODY)
+                os.fchmod(f.fileno(),0o644)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(tmp,target)
+                created=True
+            finally:
+                tmp.unlink()
+            run('systemctl','daemon-reload')
+        def effective():
+            values=dict(line.split('=',1) for line in run('systemctl','show',unit,
+                        *('--property='+k for k in HARDENING_FIELDS)).splitlines() if '=' in line)
+            return all(values.get(k)==val for k,val in HARDENING_FIELDS.items())
+        ok=effective()
+        if not ok and not created:
+            # Resume safely if interrupted after exclusive installation.
+            run('systemctl','daemon-reload')
+            ok=effective()
+        require(ok,'Effective updater hardening mismatch')
+    except Exception:
+        if created and target.is_file() and trusted(target)==HARDENING_BODY:
+            target.unlink()
+            run('systemctl','daemon-reload')
+        raise
+    print('Verified updater hardening configuration; next service invocation will use it',unit,flush=True)
+
+
 def verify(labels):
     data,sig = [base64.b64decode(labels['net.dawn.'+k],validate=True) for k in ('release','signature')]
     with tempfile.TemporaryDirectory() as td:
@@ -54,6 +119,7 @@ def verify(labels):
     require(re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}',v['sha']) and re.fullmatch(r'20[0-9]{2}\.[0-9]{2}\.[0-9]{2}-[0-9]{3,}\.[0-9]+',v['version']),'Bad version')
     require(all(type(v[k]) is int and v[k]>0 for k in ('time','run','attempt')) and v['time']<time.time()+300,'Bad generation')
     require(len(v['images'])==len(names) and all(re.fullmatch('sha256:[0-9a-f]{64}',d) for d in v['images']),'Bad digest')
+    hardening_profile(v)
     return v
 
 def docker(*args,timeout=60):
@@ -420,6 +486,8 @@ def tick(action):
     require(order>=state['order'],'Refusing older release')
     if order==state['order']:
         require(src!='original','Release failed previously. Waiting for a newer signed build')
+        if action=='update' and state['versions'].get(src)==v['version']:
+            ensure_hardening(v,'dawn-production@'+role+'.service')
         print('No newer release',role,src)
         return
     retry=state.get('retry',{})
@@ -451,6 +519,7 @@ def tick(action):
     state.pop('retry',None)
     state['order']=order
     promote(dst,changes)
+    ensure_hardening(v,'dawn-production@'+role+'.service')
 
 def active(unit):
     return subprocess.call(['systemctl','is-active','--quiet',unit])==0

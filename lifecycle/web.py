@@ -28,6 +28,71 @@ def save(path, obj):
     finally:
         os.close(fd)
 
+# Optional signed selector; all paths/settings below are local receiver constants.
+HARDENING_FIELDS = dict(NoNewPrivileges='yes', PrivateTmp='yes',
+    ProtectKernelTunables='yes', ProtectKernelModules='yes',
+    ProtectControlGroups='yes', RestrictRealtime='yes',
+    LockPersonality='yes', RestrictSUIDSGID='yes')
+HARDENING_BODY = ('[Service]\n' + ''.join(k+'='+v+'\n' for k,v in HARDENING_FIELDS.items())).encode()
+
+def hardening_profile(v):
+    if 'hardening' not in v:
+        return False
+    h=v['hardening']
+    require(type(h) is dict and set(h)=={'schema','profile'} and type(h['schema']) is int
+            and h['schema']==1 and h['profile']=='updater-systemd-v1',
+            'Unknown signed hardening profile')
+    return True
+
+def ensure_hardening(v, unit):
+    # Caller passes a verified, currently active release, never staging or rollback.
+    if not hardening_profile(v):
+        return
+    require(unit in ('dawn-web-production.service','dawn-production@api.service',
+        'dawn-production@jeanie.service','dawn-production@tino.service',
+        'dawn-production@sbom.service'),'Invalid hardening unit')
+    d=Path('/etc/systemd/system')/(unit+'.d')
+    target=d/'70-dawn-updater-hardening.conf'
+    require(d.resolve()==d and not d.is_symlink(),'Unsafe hardening directory')
+    d.mkdir(mode=0o755,exist_ok=True)
+    st=d.lstat()
+    require(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022,
+            'Unsafe hardening directory')
+    created=False
+    try:
+        if target.exists() or target.is_symlink():
+            require(trusted(target)==HARDENING_BODY,'Existing profile differs')
+        else:
+            with tempfile.NamedTemporaryFile(dir=d,prefix='.dawn-',delete=False) as f:
+                tmp=Path(f.name)
+                f.write(HARDENING_BODY)
+                os.fchmod(f.fileno(),0o644)
+                f.flush()
+                os.fsync(f.fileno())
+            try:
+                os.link(tmp,target)
+                created=True
+            finally:
+                tmp.unlink()
+            run('systemctl','daemon-reload')
+        def effective():
+            values=dict(line.split('=',1) for line in run('systemctl','show',unit,
+                        *('--property='+k for k in HARDENING_FIELDS)).splitlines() if '=' in line)
+            return all(values.get(k)==val for k,val in HARDENING_FIELDS.items())
+        ok=effective()
+        if not ok and not created:
+            # Resume safely if interrupted after exclusive installation.
+            run('systemctl','daemon-reload')
+            ok=effective()
+        require(ok,'Effective updater hardening mismatch')
+    except Exception:
+        if created and target.is_file() and trusted(target)==HARDENING_BODY:
+            target.unlink()
+            run('systemctl','daemon-reload')
+        raise
+    print('Verified updater hardening configuration; next service invocation will use it',unit,flush=True)
+
+
 def verify(labels):
     data,sig = [base64.b64decode(labels['net.dawn.'+k],validate=True) for k in ('release','signature')]
     with tempfile.TemporaryDirectory() as td:
@@ -39,6 +104,7 @@ def verify(labels):
     require(v.get('environment')=='production' and v['repo']=='AngeliqueDawnbringer/dawnbringer.net' and v['site']==HOST and v['branch']=='staging','Wrong release scope')
     require(re.fullmatch('[a-f0-9]{40}',v['sha']) and all(type(v[k]) is int and v[k]>0 for k in ['run','attempt','time']),'Invalid revision')
     require(len(v['images'])==3 and all(re.fullmatch('sha256:[a-f0-9]{64}',x) for x in v['images']),'Invalid digest')
+    hardening_profile(v)
     return v
 
 def container(service):
@@ -496,7 +562,10 @@ def tick(action):
     v=release()
     order=[v['run'],v['attempt']]
     retry=port_repair(s,v)
-    if not retry and (order<=s['order'] or v['sha'] in s['rejected']): return
+    if not retry and (order<=s['order'] or v['sha'] in s['rejected']):
+        if order==s['order'] and v['sha'] not in s['rejected'] and s['versions'].get(s['active'])==v['sha']:
+            ensure_hardening(v,'dawn-web-production.service')
+        return
     check_ports()
     settings=layout()
     ref=fetch(v,settings[0])
@@ -526,6 +595,7 @@ def tick(action):
     require(trusted(SITE)==config(s,s['active']),'Routing changed during staging')
     s['order']=order
     promote(s,slot)
+    ensure_hardening(v,'dawn-web-production.service')
 
 if __name__=='__main__':
     os.umask(0o077)

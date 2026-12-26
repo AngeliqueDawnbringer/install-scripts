@@ -1,0 +1,12 @@
+# Signed production hardening selector (source review)
+
+The existing signed release envelope gains one optional field:
+`"hardening":{"schema":1,"profile":"updater-systemd-v1"}`. Missing field means no new hardening action. Unknown values, keys, unit names or settings are rejected. The receiver first verifies the existing release signature, component/repository/environment and revision/digests; only a successfully promoted or exact currently healthy active release may select the local fixed profile. The profile never accepts shell, paths, arbitrary systemd options, users or privileges. It cannot remove a prior profile. A rollback of the application does not weaken the local sandbox.
+
+First pilot: web producer and the exact installed production lifecycle receivers (web and common roll controller). The selector applies the eight locally fixed systemd restrictions to the receiver service's own known unit, publishes only its exclusive drop-in, reloads the systemd manager but does not restart services/containers, then verifies effective configuration. If a newly created drop-in fails verification, remove only that file and reload. The next actual receiver invocation must still be verified; successful configuration is not proof of that invocation. Existing host policy and separate owner-approved gates remain independent.
+
+Bootstrap caveat: installed receivers currently accept image manifests but cannot apply this field. Do not publish a selector to staging until the new receiver is independently reviewed, source and installed hashes matched, existing rollback continuity and ordinary health checks verified, and the owner-controlled production release guard is commissioned. One exact owner-authorised receiver upgrade is required. The reviewer must not deploy this source by merely pushing a mutable staging ref. Do not alter the existing key or grant arbitrary host execution.
+
+The web signer example uses a fixed reviewed selector file and rejects unknown data. Subsequent API/family/SBOM producers can reuse the same selector; the combined roll receiver understands it. Keep databases, custom AppArmor profiles, host nginx and resource changes outside this first selector, as each requires its own compatible profile and observed runtime tests. No Drone1 changes.
+
+This review contains source-only changes and offline checks, not a live release or a claim that the independent release guard is commissioned.
