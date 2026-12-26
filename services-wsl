@@ -1,0 +1,15 @@
+#!/bin/bash
+generate_dawn_command() (
+  set -euo pipefail
+  keys=()
+  for role in jeanie tino sbom api; do
+    f="$HOME/.config/dawn-$role-staging/public.pem"
+    test -s "$f" || { echo "Missing public key $f" >&2; exit 1; }
+    k=$(openssl pkey -pubin -in "$f" -outform DER | base64 -w0)
+    [[ $k =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] || exit 1
+    keys+=("$k")
+  done
+  echo 'Run this single line in the production web terminal (public keys only):'
+  printf '%s %s)\n' "(set -eu; f=\$(mktemp); trap 'rm -f \"\$f\"' EXIT; curl -qfsSL --proto '=https' -o \"\$f\" https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/d4418491e820cb25e55db597c1caabd1e977f0f7aac5526e2f1ba517af7534ec/services-install; echo \"c86f0fa8ed9ea79275ef402925858b2cdb95d5650cd280d9e8de243075f40556  \$f\" | sha256sum -c -; sudo bash \"\$f\"" "${keys[*]}"
+)
+generate_dawn_command
