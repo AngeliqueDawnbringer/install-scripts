@@ -1,0 +1,92 @@
+#!/bin/bash
+dawn_web_pg_once() (
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 60 --retry 2 -o "$tmp/pg.py" https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/7912fdbd59a37d2fa7c1cb7cda35be41927dc208fbb3491c5bab7c6173f8cd89/recovery/pg.py
+sudo /bin/bash -s -- "$tmp/pg.py" <<'ROOT'
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+exec 8>/run/dawn-lifecycle-install.lock
+flock -w 10 8
+exec 9>/run/dawn-db-rehearsal.lock
+flock -n 9 || { echo 'PostgreSQL check busy. Retry when it finishes.'; exit 1; }
+base=/var/lib/dawn-rollout
+old=$base/recovery-c9b0c51a0f68a79c
+new=$base/recovery-cfea181f1abcd37c
+unit=dawn-lifecycle-postgres.service
+conf=/etc/systemd/system/$unit.d/70-recovery.conf
+test -f "$conf"
+test ! -L "$conf"
+grep -Fxq "ExecStart=/usr/bin/python3 -I $old/pg.py apply" "$conf" || grep -Fxq "ExecStart=/usr/bin/python3 -I $new/pg.py apply" "$conf" || { echo 'Different updater installed. Stopping.'; exit 1; }
+install -d -m700 "$new"
+install -m600 "$1" "$new/pg.py.in"
+echo "164517e43178a3a12aa6c0d86926766bf1f1b3400fe60ba02e389f5dbc1ebd28  $new/pg.py.in" | sha256sum -c -
+python3 -I -m py_compile "$new/pg.py.in"
+mv -f "$new/pg.py.in" "$new/pg.py"
+if grep -Fq "$old/pg.py" "$conf"; then
+  cp -p "$conf" "$new/previous.conf"
+  sed "s|$old/pg.py|$new/pg.py|" "$conf" >"$conf.tmp"
+  chmod 644 "$conf.tmp"
+  mv -f "$conf.tmp" "$conf"
+  if ! systemctl daemon-reload || ! systemctl show "$unit" -p ExecStart --value | grep -F "$new/pg.py apply" >/dev/null; then
+    cp -p "$new/previous.conf" "$conf"
+    systemctl daemon-reload
+    exit 1
+  fi
+fi
+ROOT
+unit=dawn-pg-web-once-$(date +%s)
+code=$(cat <<'PY'
+import os,hashlib,time,fcntl,json,subprocess,sys
+from pathlib import Path
+root=Path('/var/lib/dawn-rollout')
+file=root/'recovery-cfea181f1abcd37c'/'pg.py'
+def require(ok,reason):
+    if not ok:sys.exit('HOLD '+reason)
+def load_engine(data):
+    require(hashlib.sha256(data).hexdigest()=='164517e43178a3a12aa6c0d86926766bf1f1b3400fe60ba02e389f5dbc1ebd28','Unknown installed updater')
+    source=data.decode()
+    # Explicit bounded manual window. Preserve wall time and the nightly service on disk.
+    for old,new in [('return t.hour==3 and t.minute<40','return time.monotonic()<deadline-1200'),('now().hour==3 and now().date().isoformat()', 'time.monotonic()<deadline and now().date().isoformat()')]:
+        require(source.count(old)==1,'Unknown maintenance policy')
+        source=source.replace(old,new)
+    g={'__name__':'manual_pg','deadline':time.monotonic()+3600}
+    exec(compile(source,str(file),'exec'),g)
+    return g
+def safe_day(state,today):
+    require(state.get('phase')=='committed','Previous database operation needs inspection')
+    require(state['day']<today,'One database operation per day')
+def web():
+    state=json.loads(Path('/var/lib/dawn-web-production/state.json').read_bytes())
+    require(not state.get('pending') and not Path('/var/lib/dawn-web-production/hold').exists(),'Web deployment pending or held')
+    subprocess.run(['curl','-qfsS','--noproxy','*','--max-time','12','--resolve','new.dawnbringer.net:443:127.0.0.1','-o','/dev/null','https://new.dawnbringer.net/'],check=True)
+def main():
+    require(file.is_file(),'Install repair26 first')
+    unit='dawn-lifecycle-postgres.service'
+    args=subprocess.check_output(['systemctl','show',unit,'-p','ExecStart','--value'],text=True)
+    require(str(file)+' apply' in args,'Different PostgreSQL controller installed')
+    lock=open('/run/dawn-db-rehearsal.lock','a')
+    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:sys.exit('Busy. Wait for the current database check to finish.')
+    g=load_engine(file.read_bytes())
+    txn=root/'pg-transaction.json'
+    if txn.exists():safe_day(json.loads(txn.read_bytes()),g['now']().date().isoformat())
+    web()
+    print('Website database only. Checking candidate and isolated restore.')
+    changed=g['release']('web',True)
+    receipt=json.loads((root/'pg-web.json').read_bytes())
+    require(changed or receipt['status']=='current','No cutover, check the rehearsal or window')
+    web()
+    print('Website HTTPS OK. PostgreSQL',receipt['version'],'promoted' if changed else 'already current')
+if __name__=='__main__':main()
+PY
+)
+echo "Starting one-time website database maintenance. Logs: sudo journalctl -u $unit"
+result=0
+sudo systemd-run --quiet --wait --collect --unit="$unit" --property=UMask=0077 --property=Type=exec /usr/bin/python3 -I -u -c "$code" || result=$?
+sudo journalctl -u "$unit.service" --no-pager -o cat -n 32
+exit "$result"
+)
+dawn_web_pg_once
