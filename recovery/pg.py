@@ -97,7 +97,7 @@ def restore(r,c,s,image,major,work,final):
     ok=False
     try:
         args='--auth-host=scram-sha-256 --auth-local='+('scram-sha-256' if r=='api' else 'trust')
-        test=docker('run','--pull=never','-d','--network','none','--name',vol,'-v',vol+':'+mount(major),'-v',src+':'+secret+':ro','-e','POSTGRES_PASSWORD_FILE='+secret,'-e','POSTGRES_USER='+user,'-e','POSTGRES_INITDB_ARGS='+args,image,'-c','listen_addresses=')
+        test=docker('run','--pull=never','-d','--network','none','--name',vol,'-v',vol+':'+mount(major),'-v',src+':'+secret+':ro','-e','POSTGRES_PASSWORD_FILE='+secret,'-e','POSTGRES_DB=postgres','-e','POSTGRES_USER='+user,'-e','POSTGRES_INITDB_ARGS='+args,image,'-c','listen_addresses=')
         wait(r,test,user)
         with p.open('rb') as f:
             sp.run(['docker',*pg(r,test,'psql','-Xq','-v','ON_ERROR_STOP=1','-d','postgres',user=user)],stdin=f,stdout=sp.DEVNULL,stderr=sp.DEVNULL,check=True,timeout=600)
@@ -124,7 +124,7 @@ def model(r,c,major):
     need(len(files)==1,'Unknown overrides')
     path=Path(files[0]).resolve(strict=True)
     need(path.is_relative_to('/opt/dawn-'+r) or path.is_relative_to(D/'pg-history'),'Untrusted project')
-    need(not path.stat().st_uid and not path.stat().st_mode&0o022,'Unsafe project permissions')
+    need(path.stat().st_uid==0 and (path.stat().st_mode&0o022)==0,'Unsafe project permissions')
     m=json.loads(docker('compose','--env-file','/dev/null','-p',project,'-f',str(path),'config','--format','json'))
     spec=m['services'][service]
     need(not spec.get('ports') and not spec.get('privileged') and not spec.get('build') and not spec.get('entrypoint') and spec.get('healthcheck'),'Unsafe database specification')

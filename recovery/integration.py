@@ -22,6 +22,9 @@ for r in ['web','api']:
         cfg['networks']={'data':{'internal':True}}
     p=d/'compose.json'
     pg.save(p,cfg)
+    os.chown(p,0,0)
+    p.chmod(0o600)
+    print(p,p.stat().st_uid,oct(p.stat().st_mode),flush=True)
     pg.docker('compose','-f',str(p),'up','-d','--wait',timeout=200)
     n,c=pg.live(r)
     q='create schema api; create table api.jobs(id int); create table api.workers(id int); create table api.reports(id int);' if api else """create schema web; create role web_reader; grant usage on schema web to web_reader; create function web.read_content(text,text) returns jsonb language sql as $$select '{"headline":"ok"}'::jsonb$$;"""
