@@ -1,0 +1,26 @@
+#!/bin/bash
+# Read-only report for the website host. No environment dumps, login data or changes.
+report_web() (
+    set -u
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+    sudo -v || exit 1
+    echo '=== Docker startup errors, newest last ==='
+    sudo journalctl -u dawn-web-production.service -b -o cat --no-pager |
+        grep -Ei 'docker:|error response from daemon|bind for |permission denied|no such image|invalid (reference|mount)|failed to (create|bind|set up)|address already in use|candidate failed|promoted |verified recovery' |
+        tail -20
+    echo '=== Traffic and timer ==='
+    sudo grep -E 'proxy_pass http://127\.0\.0\.1:[0-9]+;' /etc/nginx/sites-enabled/zz-dawn-new.conf
+    sudo systemctl is-active dawn-web-production.timer
+    sudo python3 -I -c 'import json; s=json.load(open("/var/lib/dawn-web-production/state.json")); print({k:s.get(k) for k in ("active","previous","pending","rejected","order")})'
+    curl -q -sS --max-time 8 --noproxy '*' --resolve new.dawnbringer.net:443:127.0.0.1 -o /dev/null -w 'Local HTTPS %{http_code}\n' https://new.dawnbringer.net/
+    echo '=== Website ports, image and slots ==='
+    sudo ss -ltnp '( sport = :18182 or sport = :18183 or sport = :18081 )'
+    sudo docker ps -a --filter name=dawn-web --format '{{.Names}} {{.Status}} {{.Ports}}'
+    sudo docker inspect -f 'Blue cache: {{.State.Status}} {{.State.Error}}' dawn-web-production-blue-cache
+    id=$(sudo docker ps -q --filter label=com.docker.compose.project=dawn-web --filter label=com.docker.compose.service=cache)
+    if [[ $id =~ ^[0-9a-f]{12,64}$ ]]; then
+        img=$(sudo docker inspect -f '{{.Image}}' "$id")
+        sudo docker image inspect -f 'Original cache image {{.Id}}' "$img"
+    fi
+)
+report_web
