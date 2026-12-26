@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Commission the TechShift web signing identity from an operator's WSL account."""
-import fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys
+import base64, fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys
 from pathlib import Path
 
 repo = 'AngeliqueDawnbringer/techshiftab'
@@ -48,14 +48,12 @@ def setup():
     os.umask(0o077)
     os.environ['GH_HOST']='github.com'
     os.environ.pop('GH_DEBUG',None)
-    for tool in ('gh','openssl','ssh'):
+    for tool in ('gh','openssl'):
         require(shutil.which(tool), 'Install '+tool+' in WSL first.')
     if subprocess.run(['gh','auth','status','--hostname','github.com'],capture_output=True).returncode:
         subprocess.run(['gh','auth','login','--hostname','github.com','--web'],check=True)
     require(api(base)['permissions']['admin'],'GitHub repo administrator access needed.')
     check_disabled()
-    host=input('Production SSH destination (e.g. twilight@server): ').strip()
-    require(re.fullmatch(r'(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9_][a-zA-Z0-9_.-]*',host),'Use an SSH host alias or user@hostname.')
     folder.mkdir(mode=0o700,exist_ok=True)
     st=folder.lstat()
     require(stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode & 0o077,
@@ -91,24 +89,17 @@ def setup():
         with public.open('xb') as f:
             f.write(pub)
     print('TechShift public key SHA256 (DER):',hashlib.sha256(der).hexdigest(),flush=True)
-    remote="""set -eu
-umask 077
-cd "$HOME"
-p=techshift-public.pem
-tmp=$(mktemp .techshift-key.XXXXXXXX)
-trap 'rm -f -- "$tmp"' EXIT
-cat > "$tmp"
-if [ ! -e "$p" ] && [ ! -L "$p" ]; then ln -T "$tmp" "$p"; fi
-[ -f "$p" ] && [ ! -L "$p" ] && cmp -s "$tmp" "$p" || { echo 'Remote key conflict' >&2; exit 1; }
-"""
-    subprocess.run(['ssh','-T','-o','StrictHostKeyChecking=yes',host,remote],input=pub,check=True)
     check_disabled()
     no_secret()
     with private.open('rb') as f:
         subprocess.run(['gh','secret','set',secret,'--repo',repo,'--env',env],stdin=f,check=True)
     require(any(s['name']==secret for s in items(target+'/secrets','secrets')),'Confirm secret metadata manually.')
     print('Signing secret configured. Back up',private,'securely. Publishing unchanged.')
-    print('On the server, after checking the bootstrap checksum, run: bash ts.sh ~/techshift-public.pem')
+    print('Paste each line into the production console. Stop on any error or checksum mismatch.')
+    print('curl -fsS https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/main/install-techshift-web.sh -o ts.sh')
+    print('echo "28a6822edc7bee4afd107554c65ad385bf01d9dc9577ae681c0711530a4c8597  ts.sh" | sha256sum -c -')
+    print('bash ts.sh --der '+base64.b64encode(der).decode())
+    print('Compare the displayed fingerprint with the WSL SHA256 above before confirming.')
 
 if __name__=='__main__':
     try:
