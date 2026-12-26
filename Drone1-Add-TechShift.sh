@@ -94,7 +94,7 @@ printf '%s\n' "$token" | dc run --rm -T --no-deps --entrypoint /bin/bash runner 
   test ! -e .runner && test ! -e .credentials || exit 1
   IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN
   export ACTIONS_RUNNER_INPUT_TOKEN
-  exec ./config.sh --unattended --url https://github.com/AngeliqueDawnbringer/techshiftab --name drone1-techshiftab --labels dawn-techshiftab --work _work
+  exec ./config.sh --unattended --url https://github.com/AngeliqueDawnbringer/techshiftab --name drone1-techshiftab --labels techshift --work _work
 '
 unset token
 dc up -d --no-deps --pull never runner
