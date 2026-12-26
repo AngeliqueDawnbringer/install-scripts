@@ -1,0 +1,13 @@
+#!/bin/bash
+# Called with curl | bash. Read interactive input from the operator terminal.
+install_website() (
+    set -euo pipefail
+    umask 077
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    cd "$dir"
+    curl -qfsSL --proto '=https' -o setup.sh https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/download/web-production-dec26/web-controller-v4.sh
+    echo '5f1ee709ee85bc46ad4aee4bf8d561eaf5192357a99e01b013e1e7ccfaf151b0  setup.sh' | sha256sum -c -
+    sudo bash setup.sh </dev/tty
+)
+install_website

@@ -1,0 +1,14 @@
+#!/bin/bash
+retire_original_pair() (
+  set -euo pipefail
+  echo 'Only the original dawn-web-website-1 and dawn-web-cache-1 are eligible for removal.'
+  sudo /bin/bash -ec '
+    cd /etc/dawn-web-production
+    echo "e07bfd6b5073c1c1ddd294472af73728b9517e64f7a081f38567c7f306c08c45  update.py" | sha256sum -c -
+    python3 -I update.py status
+    read -rp "Type RETIRE to remove the two original containers: " answer
+    [[ "$answer" == RETIRE ]] || exit 0
+    python3 -I update.py retire
+  ' </dev/tty
+)
+retire_original_pair
