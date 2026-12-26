@@ -202,7 +202,7 @@ def release(r,apply):
     before=work/'before.json'
     after=work/'after.json'
     # Escape Compose dollar interpolation in rendered commands.
-    def render(path):save(path,json.loads(json.dumps(m).replace('$','$$')))
+    def render(path):save(path,json.loads(json.dumps(m).replace('$$','$').replace('$','$$')))
     render(before)
     save(work/'inspect.json',c)
     txn=D/'pg-transaction.json'
@@ -228,7 +228,8 @@ def release(r,apply):
         spec['image']=ref
         render(after)
         need(now().hour==3 and now().date().isoformat()==state['day'],'Window ended')
-        docker('compose','--env-file','/dev/null','-f',str(after),'config','-q')
+        rendered=json.loads(docker('compose','--env-file','/dev/null','-f',str(after),'config','--format','json'))
+        need(rendered['services'][svc]['healthcheck']==spec['healthcheck'],'Healthcheck interpolation changed')
         state.update(new=vol,sha256=checksum)
         save(txn,dict(state,phase='opening'))
         exposed=True
