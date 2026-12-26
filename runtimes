@@ -1,0 +1,68 @@
+#!/bin/bash
+dawn_runtime_install() (
+  set -euo pipefail
+  umask 077
+  path=$(mktemp)
+  trap 'rm -f -- "$path"' EXIT
+  curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 -o "$path" https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/7c878cde0d8f72c68b8c4a4446a06ce26d2c9f728c83dde8bbf0c03fc28312f6/runtime/runtime.py
+  sudo /bin/bash -s -- "$path" <<'ROOT'
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+dest=/var/lib/dawn-rollout/api
+test -s "$dest/public.pem" && test -s "$dest/roll.py" && test -s "$dest/state.json" || { echo 'Missing API release controller'; exit 1; }
+systemctl is-active --quiet dawn-production@api.timer
+exec 8>/run/dawn-lifecycle-install.lock
+flock -w 15 8
+unit=dawn-lifecycle-runtimes
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+install -m600 "$1" "$tmp/runtime.py"
+echo "d862aceb3312d8d9817563aff80f22448e25a9329fd01613673012dc54cd627e  $tmp/runtime.py" | sha256sum -c -
+python3 -I -m py_compile "$tmp/runtime.py"
+cat > "$tmp/$unit.service" <<'SERVICE'
+[Unit]
+Description=Signed Dawn admin and standby runtime adoption
+After=docker.service network-online.target nginx.service
+Requires=docker.service
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ExecStart=/usr/bin/python3 -I -u /var/lib/dawn-rollout/api/runtime.py
+SERVICE
+cat > "$tmp/$unit.timer" <<'TIMER'
+[Unit]
+Description=Check live signed Dawn admin and standby runtimes
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+AccuracySec=5s
+RandomizedDelaySec=10s
+[Install]
+WantedBy=timers.target
+TIMER
+for ext in service timer; do
+  f="/etc/systemd/system/$unit.$ext"
+  if [[ -e "$f" ]]; then cmp "$tmp/$unit.$ext" "$f"; fi
+done
+if [[ -f "$dest/runtime.py" ]]; then cmp "$tmp/runtime.py" "$dest/runtime.py"; fi
+install -m600 "$tmp/runtime.py" "$dest/runtime.next"
+mv -f "$dest/runtime.next" "$dest/runtime.py"
+install -m644 "$tmp/$unit.service" "$tmp/$unit.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now "$unit.timer"
+rc=0
+systemctl start "$unit.service" || rc=$?
+journalctl -u "$unit.service" --no-pager -o cat -n 10
+docker ps --format '{{.Names}}  {{.Image}}  {{.Status}}' | grep -E '^dawn-(github-admin|drone-standby|web-publisher-1) '
+echo 'Publisher service and recent diagnostics'
+systemctl show dawn-lifecycle-publisher.service -p ActiveState -p Result
+journalctl -u dawn-lifecycle-publisher.service --no-pager -o cat -n 40 | grep -E '^(RuntimeError:|KeyError:|FileNotFoundError:|Publisher |PermissionError:)' | tail -4 || true
+systemctl list-timers 'dawn-*' --no-pager
+exit "$rc"
+ROOT
+)
+dawn_runtime_install
