@@ -1,0 +1,16 @@
+name: Lifecycle disposable PostgreSQL
+on:
+  push:
+    branches: [download/repair26]
+    paths: ['recovery/**', '.github/workflows/recovery.yml']
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: sudo GITHUB_ACTIONS=true python3 recovery/integration.py
