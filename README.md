@@ -1,6 +1,6 @@
 # Debian and Ubuntu installers
 
-> **Retired runner pilot (26 December 2026).** The legacy broker-managed GitHub preparation, GitHub App admin, pilot, and permanent runner activation paths are retired in this source review. Do not execute the old download-branch runner/bootstrap scripts. Historic receipts remain readable; normal website, API, worker and broker installation paths are not removed. The existing `agent-release.json` is intentionally unchanged: this cleanup is not an authorized server-agent rollout. A separate reviewed release is required before any installed updater changes.
+> **Retired runner pilot (26 December 2026).** The legacy broker-managed GitHub preparation, GitHub App admin, pilot, and permanent runner activation paths are retired in this source review. Do not execute the old download-branch runner/bootstrap scripts. Historic receipts remain readable; normal website, API, worker and broker installation paths are not removed. The existing `agent-release.json` is intentionally unchanged: this cleanup is not an authorized server-agent rollout. A separate reviewed release is required before any installed updater changes. The completed one-time private P0 source delivery implementation and its old fixed package catalogue are also retired; historical receiver ancestry, staged files and receipts remain untouched. No host cleanup or re-enablement is authorized by this source change.
 
 ## Switch managed staging to PHP-FPM
 

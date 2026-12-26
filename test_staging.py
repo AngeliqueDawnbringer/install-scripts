@@ -2598,7 +2598,8 @@ class SixthApiObservation(unittest.TestCase):
             result=diagnose(scope,'api');self.assertEqual(result['phase'],phase);self.assertEqual(result['status'],'held');self.assertEqual(result['reason'],'observation-command');self.assertFalse(result['deployment']);self.assertNotIn('PRIVATE',str(result))
     def test_site_timer_keeps_completed_package_inert_before_capture(self):
         module=runpy.run_path(str(Path(__file__).with_name('site.py')));gg=module['core_site_tick'].__globals__;seen=[]
-        with patch.dict(gg,core_local_roles=lambda:('website','api','broker'),p0_private_stage_once=lambda _:self.fail('seventh source staging repeated'),website_reobserve_once=lambda _:self.fail('sixth re-observation repeated'),core_tick_capture=lambda role:seen.append(role),poll=lambda:seen.append('poll'),check_window_update=lambda:seen.append('update')):gg['core_site_tick']()
+        self.assertNotIn('p0_private_stage_once',gg)
+        with patch.dict(gg,core_local_roles=lambda:('website','api','broker'),website_reobserve_once=lambda _:self.fail('sixth re-observation repeated'),core_tick_capture=lambda role:seen.append(role),poll=lambda:seen.append('poll'),check_window_update=lambda:seen.append('update')):gg['core_site_tick']()
         self.assertEqual(seen,['website','poll','update'])
 
 
@@ -2741,45 +2742,24 @@ class EighthOptionalHealth(unittest.TestCase):
                 else:
                     with self.assertRaises(RuntimeError):g['core_container'](role,service,project,read)
 
-class SeventhPrivateSourceDelivery(unittest.TestCase):
-    """Use only synthetic bytes in public CI; real private package stays private."""
-    def setUp(self):
-        import contextlib,types
-        self.module=types.SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name('site.py'))));m=self.module
-        self.assertEqual(m.P0_DELIVERY_COMMIT,'c44df3d1cc9d15d126bff2a6891f3f79839334c8');self.assertTrue(m.P0_DELIVERY_AUTHORIZED)
-        self.assertEqual(len(m.P0_DELIVERY_FILES),12)
-        self.h=lambda v:hashlib.sha256(v).hexdigest();self.enc=lambda x:json.dumps(x,sort_keys=True,separators=(',',':')).encode();self.blob=lambda v:hashlib.sha1(b'blob '+str(len(v)).encode()+b'\0'+v).hexdigest();self.deadline=m.P0_DELIVERY_CUTOFF
-        file=b'inert synthetic private source fixture only\n';path='review/fixture.txt';self.inventory=((path,len(file),self.h(file),self.blob(file)),)
-        manifest=self.enc(dict(schema='dawn-private-p0-source-stage-v1',repository=m.P0_DELIVERY_REPO,prefix=m.P0_DELIVERY_PREFIX,purpose='one-time-private-source-staging-only',expires=self.deadline,deployment_authority=False,files=[dict(path=path,size=len(file),sha256=self.h(file),git_blob_sha1=self.blob(file))]));self.blobs={'MANIFEST.json':manifest,path:file}
-        self.tree=b''.join(f'100644 blob {b}\t{m.P0_DELIVERY_PREFIX}/{n}\0'.encode() for n,b in [('MANIFEST.json',self.blob(manifest)),(path,self.blob(file))])
-        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup);self.dev=Path(t.name);self.root=self.dev/'core-receiver';self.root.mkdir(mode=0o700);self.installed=b'seventh';self.sixth=b'sixth';self.previous=self.h(self.sixth);self.commit='a'*40
-        for p,v in ((self.dev/'dev.py',self.installed),(self.dev/'release-window',str(self.deadline).encode()),(self.root/'private-stage-next.previous',self.sixth),(self.root/'website.baseline.json',b'completed sixth baseline fixture')):p.write_bytes(v);p.chmod(0o600)
-        self.writes=[];self.fetches=[]
-        def write(p,v):self.writes.append(p.name);p.write_bytes(v);p.chmod(0o600)
-        def need(ok,msg):
-            if not ok:raise RuntimeError(msg)
-        self.g=dict(require=need,core_fixed=lambda p,*x:p.read_bytes(),core_write=write,core_encode=self.enc,core_hash=self.h,DEV=self.dev,core_dir=lambda p:p,core_deadline=lambda:self.deadline,core_local_roles=lambda:('website','api','broker'),time=types.SimpleNamespace(time=lambda:self.deadline-1000),__file__=str(self.dev/'dev.py'),CORE_SEVENTH_PREVIOUS=self.previous,core_seventh_receipt=lambda *a:dict(predecessor_sha256=self.previous,receiver_sha256=self.h(self.installed),deadline=self.deadline),core_sixth_receipt=lambda *a:dict(revision=m.P0_DELIVERY_SIXTH_REV,run_number=229),PATCH_PATH=self.dev/'patch.py',core_node=lambda:'b'*64,core_lock=lambda p:contextlib.nullcontext())
-        self.mod=m.p0_private_stage_once.__globals__;ctx=patch.dict(self.mod,P0_DELIVERY_AUTHORIZED=True,P0_DELIVERY_COMMIT=self.commit,P0_DELIVERY_PREDECESSOR=self.previous,P0_DELIVERY_FILES=self.inventory,P0_DELIVERY_MANIFEST_SIZE=len(manifest),P0_DELIVERY_MANIFEST_SHA=self.h(manifest),P0_DELIVERY_MANIFEST_BLOB=self.blob(manifest));ctx.start();self.addCleanup(ctx.stop)
-    def fetch(self,*args):self.fetches.append(args[-1]);return self.blobs
-    def call(self):return self.module.p0_private_stage_once(self.g,self.fetch)
-    def test_exact_synthetic_inventory_and_no_extra_file(self):
-        m=self.module;m.p0_stage_manifest(self.blobs['MANIFEST.json']);m.p0_stage_tree(self.tree)
-        for p,v in self.blobs.items():m.p0_stage_blob(p,v)
-        with self.assertRaises(ValueError):m.p0_stage_tree(self.tree.replace(b'100644',b'100755',1))
-        with self.assertRaises(ValueError):m.p0_stage_blob('review/fixture.txt',b'bad')
-    def test_once_inert_and_preserve_completed_website_baseline(self):
-        self.assertEqual(self.call(),'staged-private-source-only');self.assertEqual(self.call(),'already-staged-private-source-only');self.assertEqual(self.fetches,[self.commit]);self.assertEqual(len(self.writes),3)
-        staged=self.root/'private-p0-source-stage';self.assertTrue(all(not p.stat().st_mode&0o111 for p in staged.rglob('*') if p.is_file()));self.assertFalse(json.loads((self.root/'private-p0-source-stage.done').read_bytes())['deployment_authority']);self.assertEqual((self.root/'website.baseline.json').read_bytes(),b'completed sixth baseline fixture')
-    def test_wrong_role_or_disabled_never_fetches(self):
-        self.g['core_local_roles']=lambda:('website',)
-        with self.assertRaises(RuntimeError):self.call()
-        with patch.dict(self.mod,P0_DELIVERY_AUTHORIZED=False):self.assertEqual(self.call(),'held-private-source-pin-required')
-        self.assertEqual(self.fetches,[]);self.assertEqual(self.writes,[])
-    def test_tamper_no_stage_or_completion_and_retry_exact(self):
-        f='review/fixture.txt';v=self.blobs[f];self.blobs[f]=v+b'!'
-        with self.assertRaises(ValueError):self.call()
-        self.assertFalse((self.root/'private-p0-source-stage.done').exists());self.assertFalse((self.root/'private-p0-source-stage').exists());self.assertTrue((self.root/'private-p0-source-stage.pending').exists());self.blobs[f]=v;self.assertEqual(self.call(),'staged-private-source-only')
-    def test_unapproved_preexisting_stage_held(self):
-        (self.root/'private-p0-source-stage').mkdir()
-        with self.assertRaises(RuntimeError):self.call()
-        self.assertEqual(self.fetches,[])
+class RetiredPrivateSourceDelivery(unittest.TestCase):
+    """The completed one-time package is history, not a callable capability."""
+    def test_retired_private_delivery_symbols_absent(self):
+        module=runpy.run_path(str(Path(__file__).with_name('site.py')))
+        for name in ('p0_private_stage_once','p0_private_git_fetch','p0_stage_manifest',
+                     'p0_stage_tree','p0_stage_blob'):
+            self.assertNotIn(name,module)
+        self.assertFalse(any(name.startswith('P0_DELIVERY_') for name in module))
+        # Historical receiver ancestry and ordinary capture remain available.
+        for name in ('core_seventh_receipt','core_eighth_receipt','core_capture_report','core_site_tick'):
+            self.assertTrue(callable(module[name]))
+
+    def test_retired_private_delivery_has_no_cli_route(self):
+        import os
+        module=runpy.run_path(str(Path(__file__).with_name('site.py')))
+        dispatch=module['dispatch'];g=dispatch.__globals__
+        with tempfile.TemporaryDirectory() as td, patch.dict(g,BASE=Path(td)), \
+                patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),patch.dict(os.environ,{},clear=True), \
+                patch.dict(g,run=lambda *args: self.fail('unexpected execution')):
+            with self.assertRaises(SystemExit):
+                dispatch(['--p0-private-stage'])
