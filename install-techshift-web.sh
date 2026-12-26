@@ -9,7 +9,7 @@ if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
 [[ $# == 2 && $1 == --der ]] || die 'Use bash ts.sh --der "$K" with the WSL public key.'
 [[ $2 =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] || die 'Expected a Base64 Ed25519 public key from WSL.'
 etc=/etc/techshift-web-production
-for path in "$etc" /opt/techshift-web-production /var/lib/techshift-web-production /etc/systemd/system/techshift-web-production.{service,timer}; do
+for path in "$etc" /opt/techshift-web-production /var/lib/techshift-web-production /etc/systemd/system/techshift-web-production.{service,timer} /etc/systemd/system/techshift-web-{blue,green}.{socket,service}; do
     [[ ! -e $path && ! -L $path ]] || die "Existing installation at $path. Stop for review."
 done
 for tool in docker curl nginx openssl python3 systemctl; do command -v "$tool" >/dev/null || die "Missing $tool"; done
@@ -22,7 +22,10 @@ unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_AUTH_CONFIG
 export DOCKER_CONFIG="$work" DOCKER_HOST=unix:///var/run/docker.sock
 docker compose version
 v=$(docker version -f '{{.Server.Version}}')
-[[ ${v%%.*} -ge 28 ]] || die 'Requires Docker Engine 28+'
+echo "Docker Engine $v"
+[[ ${v%%.*} -ge 26 ]] || { echo 'Requires Docker Engine 26 or newer'; exit 1; }
+[[ -x /lib/systemd/systemd-socket-proxyd ]] || { echo 'Missing systemd-socket-proxyd'; exit 1; }
+docker compose up --help | grep -F -- '--wait-timeout' >/dev/null || { echo 'Compose must support --wait-timeout'; exit 1; }
 printf '%s' "$2" | base64 -d | openssl pkey -pubin -inform DER -out public.pem
 openssl pkey -pubin -in public.pem -outform DER | openssl dgst -sha256
 read -r -p 'Matches TechShift public fingerprint in WSL? [yes/no] ' answer </dev/tty
@@ -90,10 +93,10 @@ print('Verified TechShift updater from',v['sha'])
 PY
 sha256sum --strict -c - <<'PINS'
 84d4e0a6a731acfbd38217a9723a98b81e1dd4248f0e1d1edeac8b43d1e60407  deploy/data.yaml
-ff804cf1300d7a4c7eb581b480445dfcae0ab131164f4b7211a499ebb5bd20d8  deploy/install-updater.sh
+a4e2fa0cd2b07d1e9ec6fefad6f544ef0b4366d592cbe02ecc47bbb540508269  deploy/install-updater.sh
 9da74e1d0c93c85184858dcaff1b3a68ac534d17e409c6472bcb7a93bf33ccaa  deploy/settings.json
-bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c  deploy/site.py
-c74f8c82429e61afdf74854be56e61291ab095adc704e180b77bcb75d0e947a1  deploy/slot.yaml
+6b872110ef686f7585bcb1b6b2d3c3215d772a2f2c9b681d23feb3d2cb696894  deploy/site.py
+7c2afc5686f2efc10d853b541748f7e20aef281b4ec17a11b7a2daff54eee8ba  deploy/slot.yaml
 3be66f18cfcc45d4bf8ad964580e026377e117bec555de716e40514f956d1417  deploy/techshift-web-production.service
 b4029348b9bfa84624c03d0fc316980fce4e65a4f7f68959c077243da27d3f0a  deploy/techshift-web-production.timer
 ff8c5945d3bf1df4e1ba2a90496976629a12d99d0f62cf6c2eb0bed2d75d7531  stack/feed.sql
