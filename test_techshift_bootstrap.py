@@ -27,8 +27,7 @@ docker() {
     esac
 }
 """
-        self.assertIn('systemd-socket-proxyd',checks)
-        checks=checks.replace('/lib/systemd/systemd-socket-proxyd','/bin/bash')
+        self.assertNotIn('systemd-socket-proxyd',checks)
         for flags,accepted in [('--wait --wait-timeout',True),('--wait',False)]:
             proc=subprocess.run(['bash','-c',fake+checks],env=dict(os.environ,FLAGS=flags),capture_output=True)
             self.assertEqual(proc.returncode==0,accepted,proc.stderr)
