@@ -1,0 +1,18 @@
+# ADR 008 — Local compute first, isolated escalation to Drone1
+
+Accepted 26 December 2026 for Dawnbringer. This decision adds a validation path. Release authority and the ADR 005 and 007 deployment controls remain unchanged.
+
+## Decision and evidence
+
+1. Select the smallest relevant test for a reviewed, clean Git revision. Run source checks and unit tests on assistant compute first. Preserve passing results for that revision.
+2. Run the integration check locally when its prerequisites are available. Fix a failing assertion, invalid configuration or broken build locally. A test failure is never an escalation signal.
+3. When a prerequisite is unavailable, record the missing capability, repository, full commit and suite. Resolve local issues when practical. Only the missing integration suite may move to Drone1. Never escalate to evade an access restriction.
+4. For a trusted private candidate, inspect the complete diff including workflows, Dockerfiles and scripts. The owner authorizes that exact revision by creating validate/docker/FULL_SHA at that SHA. The branch is a one-shot request. Never send fork code, arbitrary commands or unreviewed changes to a persistent runner. Do not reuse the request for a changed head. Check the existing run before retrying.
+5. The repository-specific Drone1 runner checks the revision and rootless engine, runs disposable tests and writes the result in Actions. It gets read-only contents and no deployment environment, publish credentials, production keys or live mounts. No automatic fallback on failure. If no run appears, check trigger, permissions, labels and runner availability. An absent, skipped, queued or cancelled run is not a pass.
+6. Record the test result with its exact SHA and run link. A reviewer evaluates coverage and outstanding risks. Only the separate release process can publish or deploy. A successful fixture does not establish host state.
+
+## Trust boundaries and recovery
+
+Runner labels route work. They do not isolate malicious code. Limit runner and workflow write access to trusted maintainers. Disable the validation workflow if the trust boundary changes. Never run public PRs on Drone1. Public installer CI remains hosted. A private repository without a commissioned runner must stop after local checks and record the missing capability. No shared runner fallback. Keep deployment timers, production branches and scheduled builds unchanged.
+
+Each job uses unique disposable resources. Cleanup targets only the current job. Record interrupted cleanup for operator review. Never prune the host. Roll back by disabling the additive workflow and reverting the validation files through review.
