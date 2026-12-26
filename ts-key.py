@@ -123,10 +123,10 @@ def setup():
 def console(der):
     print('Paste each line into the production console. Stop on any error or checksum mismatch.')
     print('R=https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts')
-    print('V=3618f972956b960ca4f393a4f05c7e8a116189dc43f64154940b220959904e40')
+    print('V=fced267b984fe84a369e533c6de048f5554b65316e321bc710663e8d0065526a')
     print('curl -fsSL "$R/$V/install-techshift-web.sh" -o ts.sh')
     print('K='+base64.b64encode(der).decode())
-    print('echo "91439bb76b79a30d0d15725b7019b82e02b3dc2b6ecad2fe80bd1b6bb654e0f2  ts.sh"|sha256sum -c -&& bash ts.sh --der "$K"')
+    print('echo "bdb0770cb2ad330546ffad48acd140389caa896e8d8a9560fa3e91d9c98d7367  ts.sh"|sha256sum -c -&& bash ts.sh --der "$K"')
     print('Compare the displayed fingerprint with the WSL SHA256 above before confirming.')
 
 def provision():
