@@ -71,7 +71,7 @@ def container(service):
 
 import stat
 SITE=Path('/etc/nginx/sites-enabled/zz-dawn-new.conf')
-PORT={'original':18081,'blue':18182,'green':18183}
+PORT={'original':18081,'blue':18281,'green':18282}
 PREFIX='dawn-web-production-'
 marker='net.dawn.production.slot'
 channel=ROOT+'-release:production'
@@ -189,6 +189,29 @@ def fetch(v,network):
     require(docker('image','inspect','-f','{{index .Config.Labels "org.opencontainers.image.revision"}}',ref)==v['sha'],'Wrong image revision')
     return ref
 
+def check_ports():
+    import socket
+    rows=docker('ps','--format','{{.Names}} {{.Ports}}').splitlines()
+    for slot in ('blue','green'):
+        port=PORT[slot]
+        owners=[line.split()[0] for line in rows if ':'+str(port)+'->' in line]
+        if owners:
+            require(owners==[name(slot,'cache')] and
+                    inspect(owners[0])['Config']['Labels'].get(marker)==slot and
+                    docker('port',owners[0],'8080/tcp')=='127.0.0.1:'+str(port),
+                    'Port '+str(port)+' already belongs to '+str(owners))
+        else:
+            with socket.socket() as test:
+                test.bind(('127.0.0.1',port))
+
+def port_repair(s,v):
+    # One verified retry for the first cutover blocked by the old binding.
+    if (v['sha']!='71a2cf4542e9cd027a6f0054383fd0b21314ade3' or s['active']!='original' or s.get('previous') or 'pending' in s or s.get('port_retry')
+        or s['versions'].get('blue')!=v['sha'] or v['sha'] not in s['rejected']
+        or s['order']!=[v['run'],v['attempt']]):
+        return False
+    return any(':18182->' in row for row in docker('ps','--format','{{.Ports}}').splitlines())
+
 def stage(slot,ref,settings):
     _,binds,data,image=settings
     web,cache,sock=[name(slot,r) for r in ['website','cache','socket']]
@@ -277,6 +300,7 @@ def tick(action):
     if action!='preflight': guard()
     if action in ('preflight','check'):
         healthy(s['active'])
+        check_ports()
         settings=layout()
         if action=='check':
             v=release()
@@ -299,7 +323,9 @@ def tick(action):
     stamp.touch()
     v=release()
     order=[v['run'],v['attempt']]
-    if order<=s['order'] or v['sha'] in s['rejected']: return
+    retry=port_repair(s,v)
+    if not retry and (order<=s['order'] or v['sha'] in s['rejected']): return
+    check_ports()
     settings=layout()
     ref=fetch(v,settings[0])
     slot='green' if s['active']=='blue' else 'blue'
@@ -308,6 +334,10 @@ def tick(action):
     require(trusted(SITE)==config(s,s['active']),'Routing changed before staging')
     if s['previous']==slot:
         s['previous']=None
+    if retry:
+        s['port_retry']=v['sha']
+        s['rejected'].remove(v['sha'])
+        print('Retrying original blue port collision once on',PORT[slot],flush=True)
     s['versions'][slot]=v['sha']
     commit(s)
     try:
@@ -376,6 +406,9 @@ AccuracySec=2s
 WantedBy=timers.target
 UNIT
 systemctl daemon-reload
+if ! test -s "$state/state.json" || python3 -I -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(s.get("active")!="original" or "pending" in s)' "$state/state.json"; then
+  rm -f "$state/last-poll"
+fi
 systemctl enable dawn-web-production.timer
 systemctl start dawn-web-production.timer
 systemctl start dawn-web-production.service || { journalctl -u dawn-web-production.service -n 30 --no-pager; exit 1; }

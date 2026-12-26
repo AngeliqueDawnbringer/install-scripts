@@ -1,0 +1,13 @@
+#!/bin/bash
+# Called with curl | bash. Read interactive input from the operator terminal.
+install_website() (
+    set -euo pipefail
+    umask 077
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    cd "$dir"
+    curl -qfsSL --proto '=https' -o setup.sh https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/download/web-production-dec26/web-production-v2.sh
+    echo '4b5b469bd3c0d6c9d57409dee1cced60ed9dcf36bf43d86ce5df02ab1ccf8565  setup.sh' | sha256sum -c -
+    sudo bash setup.sh 'MCowBQYDK2VwAyEA/XJq0gi/uxbN/aphTvKVwZtDQZ1dd1n+qhtPm2jOABY=' </dev/tty
+)
+install_website
