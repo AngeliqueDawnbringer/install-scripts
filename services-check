@@ -1,0 +1,16 @@
+#!/bin/bash
+audit_dawn() (
+  set -euo pipefail
+  sudo -v
+  echo '=== Service, image, health and local binding ==='
+  sudo docker ps --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}' | grep -E '^dawn' || :
+  echo '=== Managed listeners ==='
+  sudo nginx -T 2>/dev/null | awk '/^# configuration file / {p=$4} /proxy_pass/ && /127[.]0[.]0[.]1:1818[12]|dawn-api\/sockets\// {print p,$2}' | cut -d'?' -f1
+  echo '=== Timers ==='
+  sudo systemctl list-timers --all --no-pager | grep -E 'dawn|jeanie|tino' || :
+  echo '=== Socket and agent state ==='
+  sudo stat -c '%n %F %u:%g %a' /etc/dawn-api/{api.inc,workers.inc,web-gid} /opt/dawn-sbom/agent.py /etc/dawn-worker /var/lib/dawn-api/sockets/{broker,public,intake,review,notify}/http.sock 2>/dev/null || :
+  echo '=== Space ==='
+  df -h /var /srv
+)
+audit_dawn
