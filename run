@@ -1,0 +1,16 @@
+#!/bin/bash
+install_dawn_services() (
+  set -euo pipefail
+  umask 077
+  f=$(mktemp)
+  trap 'rm -f "$f"' EXIT
+  curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 -o "$f" https://raw.githubusercontent.com/AngeliqueDawnbringer/install-scripts/d4418491e820cb25e55db597c1caabd1e977f0f7aac5526e2f1ba517af7534ec/services-install
+  echo "c86f0fa8ed9ea79275ef402925858b2cdb95d5650cd280d9e8de243075f40556  $f" | sha256sum -c -
+  # Public Ed25519 verification keys in installer argument order.
+  jeanie=MCowBQYDK2VwAyEA90ckVUcHyQF/hKkDXtiJNoAvhN6X6zacaxwyP0W8xgM=
+  tino=MCowBQYDK2VwAyEA5uJn8+/pvwT7rC7PNGHPhW8+JiP16o5+hrFVY7RnHoc=
+  sbom=MCowBQYDK2VwAyEAPZogXLJp2fryYXURFWi5QAEhsCcoy3AiZ3jLl4cpcFo=
+  api=MCowBQYDK2VwAyEAN01wSfcMHa4rNjGF4gj39LBiWXwaTft5vJjQx4LEaGE=
+  sudo bash "$f" "$jeanie" "$tino" "$sbom" "$api"
+)
+install_dawn_services
