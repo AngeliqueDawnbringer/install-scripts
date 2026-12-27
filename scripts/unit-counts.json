@@ -1,0 +1,17 @@
+{
+  "test_archive_health": 6,
+  "test_drafts": 11,
+  "test_drone_recovery": 27,
+  "test_editor": 23,
+  "test_github_admin_auto": 8,
+  "test_github_form_auto": 4,
+  "test_github_prepare_auto": 8,
+  "test_github_recovery_pilot_auto": 4,
+  "test_monitor": 39,
+  "test_new": 4,
+  "test_patch": 26,
+  "test_permanent_activation": 8,
+  "test_staging": 182,
+  "test_techshift_bootstrap": 3,
+  "test_ts_route": 2
+}
