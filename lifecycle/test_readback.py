@@ -101,4 +101,22 @@ class Readback(unittest.TestCase):
         with r.sealed_memfd('fixture-seals',b'abc') as fd:
             with self.assertRaises(OSError):os.write(fd,b'changed')
             os.lseek(fd,0,os.SEEK_SET);self.assertEqual(os.read(fd,3),b'abc')
+    def test_fixed_phase_readback_failures(self):
+        with patch.object(r,'docker',side_effect=RuntimeError('private detail')):
+            with self.assertRaises(RuntimeError):r.local_refs()
+            self.assertEqual(r._phase,'LOCAL_RELEASE_LIST')
+        with patch.object(r,'docker',return_value=''):
+            with self.assertRaises(RuntimeError):r.local_refs()
+            self.assertEqual(r._phase,'LOCAL_RELEASE_ROWS')
+        self.state['pending']={}
+        with self.assertRaises(RuntimeError):self.run_readback()
+        self.assertEqual(r._phase,'STATE_PAIR');self.state.pop('pending')
+        self.state['order']=[201,1]
+        with self.assertRaises(RuntimeError):self.run_readback()
+        self.assertEqual(r._phase,'SIGNED_ORDER');self.state['order']=[200,1]
+        self.state['ids']['blue'][0]=digest('f')
+        with self.assertRaises(RuntimeError):self.run_readback()
+        self.assertEqual(r._phase,'IMAGE_MATCH')
+        with self.assertRaises(RuntimeError):r.phase('private arbitrary error')
+        self.assertEqual(r._phase,'IMAGE_MATCH')
 if __name__=='__main__':unittest.main()

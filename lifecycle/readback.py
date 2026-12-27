@@ -12,6 +12,15 @@ ROOT='ghcr.io/angeliquedawnbringer/'
 REPO=ROOT+'dawn-api-release'
 ENV={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','HOME':'/root','LANG':'C.UTF-8'}
 DIGEST=re.compile(r'sha256:[0-9a-f]{64}')
+PHASES=frozenset(('ROOT_ARGS','LOCK_METADATA','LOCK_ACQUIRE','CONTROLLER_FILE','STATE_FILE','PUBLIC_KEY_FILE',
+ 'CONTROLLER_PIN','LOCAL_RELEASE_LIST','LOCAL_RELEASE_ROWS','STATE_PAIR','RELEASE_REF_INSPECT',
+ 'RELEASE_LABEL_SELECT','SIGNATURE_FORMAT','SIGNATURE_MEMFD','SIGNATURE_VERIFY','SIGNED_SCOPE',
+ 'RELEASE_PAIR','SIGNED_ORDER','STATE_IMAGE_IDS','LOCAL_API_IMAGE','LOCAL_BROKER_IMAGE',
+ 'IMAGE_MATCH','FINAL_FILES','FINAL_LOCK','DONE'))
+_phase='ROOT_ARGS'
+def phase(name):
+    global _phase
+    need(name in PHASES);_phase=name
 def need(ok):
     if not ok:raise RuntimeError('Readback held')
 def sha(raw):return hashlib.sha256(raw).hexdigest()
@@ -30,16 +39,19 @@ def shared_locks():
     with contextlib.ExitStack() as stack:
         held=[]
         for name in LOCKS:
+            phase('LOCK_METADATA')
             path=Path('/run')/(name+'.lock')
             st=path.lstat()
             need(path.resolve()==path and stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and not st.st_mode&0o022)
             fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
             stack.callback(os.close,fd)
             need(identity(os.fstat(fd))==identity(st))
+            phase('LOCK_ACQUIRE')
             fcntl.flock(fd,fcntl.LOCK_SH|fcntl.LOCK_NB)
             need(identity(path.lstat())==identity(st))
             held.append((path,st))
         yield
+        phase('FINAL_LOCK')
         for path,st in held:need(identity(path.lstat())==identity(st))
 def docker(*args):
     # Fixed local inspections only. Do not fetch, tag or modify anything.
@@ -57,7 +69,10 @@ def inspect(ref):
     return dict(Id=values[0],RepoDigests=values[1],Config={'Labels':dict(zip(keys,values[2:]))})
 def local_refs():
     refs={}
-    for line in docker('image','ls','--all','--digests','--no-trunc','--format','{{.Repository}}\t{{.Digest}}\t{{.ID}}').splitlines():
+    phase('LOCAL_RELEASE_LIST')
+    lines=docker('image','ls','--all','--digests','--no-trunc','--format','{{.Repository}}\t{{.Digest}}\t{{.ID}}').splitlines()
+    phase('LOCAL_RELEASE_ROWS')
+    for line in lines:
         fields=line.split('\t')
         if len(fields)!=3 or fields[0]!=REPO or not DIGEST.fullmatch(fields[1]):continue
         need(DIGEST.fullmatch(fields[2]))
@@ -98,12 +113,16 @@ def unique(pairs):
 def verify_labels(labels,key):
     # Same exact scope as the pinned public controller, but verify protected
     # bytes in anonymous sealed memory; no temporary files or key reopening.
+    phase('SIGNATURE_FORMAT')
     data,sig=[base64.b64decode(labels['net.dawn.'+k],validate=True) for k in ('release','signature')]
     need(0<len(data)<=16384 and len(sig)==64 and 0<len(key)<=8192)
+    phase('SIGNATURE_MEMFD')
     with sealed_memfd('dawn-release-public',key) as k, sealed_memfd('dawn-release-data',data) as d, sealed_memfd('dawn-release-signature',sig) as sg:
         files=[f'/proc/self/fd/{fd}' for fd in (k,d,sg)]
+        phase('SIGNATURE_VERIFY')
         subprocess.run(['openssl','pkeyutl','-verify','-rawin','-pubin','-inkey',files[0],'-in',files[1],'-sigfile',files[2]],
                        pass_fds=(k,d,sg),env=ENV,check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15)
+    phase('SIGNED_SCOPE')
     v=json.loads(data,object_pairs_hook=unique)
     need(type(v) is dict and v['environment']=='production' and v['branch']=='staging' and
          v['repo']=='AngeliqueDawnbringer/dawnbringer-api' and v['component']=='api' and v['names']==['dawn-api','dawn-broker','dawn-worker'])
@@ -112,15 +131,18 @@ def verify_labels(labels,key):
     need(type(v['images']) is list and len(v['images'])==3 and all(type(d) is str and DIGEST.fullmatch(d) for d in v['images']))
     return v
 def readback(state,refs,image_inspect,verify):
+    phase('STATE_PAIR')
     need(type(state) is dict and {state.get('active'),state.get('previous')}=={'blue','green'} and 'pending' not in state and 'retiring' not in state and not state.get('retry'))
     slots=(state['active'],state['previous'])
     versions={slot:state['versions'][slot] for slot in slots}
     need(len(set(versions.values()))==2)
     found={}
     for ref,expected_id in refs.items():
+        phase('RELEASE_REF_INSPECT')
         need(ref.startswith(REPO+'@') and DIGEST.fullmatch(ref.split('@',1)[1]) and DIGEST.fullmatch(expected_id))
         envelope=image_inspect(ref)
         need(envelope.get('Id')==expected_id and ref in (envelope.get('RepoDigests') or []))
+        phase('RELEASE_LABEL_SELECT')
         labels=envelope.get('Config',{}).get('Labels')
         hint=version_hint(labels)
         if hint not in versions.values():continue
@@ -129,7 +151,9 @@ def readback(state,refs,image_inspect,verify):
         signed=verify({'net.dawn.release':labels['net.dawn.release'],'net.dawn.signature':labels['net.dawn.signature']})
         need(signed['version']==hint)
         found[hint]=(ref,signed)
+    phase('RELEASE_PAIR')
     need(set(found)==set(versions.values()))
+    phase('SIGNED_ORDER')
     order=state.get('order')
     need(type(order) is list and len(order)==2 and all(type(v) is int and v>0 for v in order))
     active_signed=found[versions[slots[0]]][1];previous_signed=found[versions[slots[1]]][1]
@@ -138,28 +162,38 @@ def readback(state,refs,image_inspect,verify):
     out=[]
     for slot in slots:
         version=versions[slot];ref,signed=found[version]
+        phase('STATE_IMAGE_IDS')
         ids=state['ids'][slot]
         need(type(ids) is list and len(ids)==2 and all(type(i) is str and DIGEST.fullmatch(i) for i in ids))
         need(signed['names']==['dawn-api','dawn-broker','dawn-worker'] and len(signed['images'])==3)
         for i,name in enumerate(signed['names'][:2]):
+            phase('LOCAL_API_IMAGE' if i==0 else 'LOCAL_BROKER_IMAGE')
             image_ref=ROOT+name+'@'+signed['images'][i]
             image=image_inspect(image_ref)
+            phase('IMAGE_MATCH')
             need(image.get('Id')==ids[i] and image_ref in (image.get('RepoDigests') or []) and
                  image.get('Config',{}).get('Labels',{}).get('org.opencontainers.image.revision')==signed['sha'])
         out.append(dict(slot=slot,version=version,pointer_binding_sha256=sha(ref.encode()),
                         revision_binding_sha256=sha(signed['sha'].encode()),signature_verified=True,local_api_broker_image_matches_state=True))
     return dict(active=slots[0],previous=slots[1],signed_order_verified=True,slots=out)
 def main():
+    phase('ROOT_ARGS')
     need(os.geteuid()==0 and sys.argv[1:]==[])
     with shared_locks():
-        roll=safe(ROLL,65536);state_raw=safe(STATE,65536,True);key=safe(KEY,8192)
+        phase('CONTROLLER_FILE');roll=safe(ROLL,65536)
+        phase('STATE_FILE');state_raw=safe(STATE,65536,True)
+        phase('PUBLIC_KEY_FILE');key=safe(KEY,8192)
+        phase('CONTROLLER_PIN')
         need(sha(roll)==ROLL_SHA)
-        result=readback(json.loads(state_raw),local_refs(),inspect,lambda labels:verify_labels(labels,key))
+        phase('STATE_PAIR');state=json.loads(state_raw)
+        result=readback(state,local_refs(),inspect,lambda labels:verify_labels(labels,key))
+        phase('FINAL_FILES')
         need(safe(ROLL,65536)==roll and safe(STATE,65536,True)==state_raw and safe(KEY,8192)==key)
+    phase('DONE')
     print(json.dumps(dict(schema='dns-signed-release-readback-v1',**result,controller_sha256=ROLL_SHA,
          public_key_sha256=sha(key),database_accessed=False,runtime_container_rechecked=False,host_changed=False),sort_keys=True))
 if __name__=='__main__':
     try:main()
     except Exception:
-        print('HOLD: signed local release readback incomplete; no database or deployment action.',file=sys.stderr)
+        print('HOLD phase='+(_phase if _phase in PHASES else 'ROOT_ARGS')+'; no database or deployment action.',file=sys.stderr)
         sys.exit(1)
