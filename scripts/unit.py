@@ -1,6 +1,6 @@
 """Run all unit modules. Docker integration stays on the GitHub-hosted runtime matrix."""
 from pathlib import Path
-import io
+import io, hashlib
 import ast, json, os, re, subprocess, sys, time, unittest
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root))
@@ -59,18 +59,48 @@ def guards():
     return rejected
 
 
+def source_checks(record):
+    # The same public checks run locally and in the hosted job.
+    subprocess.run(['git','diff','--quiet','HEAD','--'],check=True)
+    if subprocess.check_output(['git','ls-files','--others','--exclude-standard']):
+        raise ValueError('untracked input in verification checkout')
+    record['entry_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    record['inventory_sha256']=hashlib.sha256((root/'scripts/unit-counts.json').read_bytes()).hexdigest()
+    record['checksums_sha256']=hashlib.sha256((root/'SHA256SUMS').read_bytes()).hexdigest()
+    subprocess.run(['sha256sum','--strict','-c','SHA256SUMS'],check=True)
+    record['checks'].append('checksums')
+    scripts=sorted(root.glob('*.sh'))
+    if not scripts:
+        raise ValueError('missing shell scripts')
+    for script in scripts:
+        subprocess.run(['bash','-n',str(script)],check=True)
+        record['syntax'].append(script.name)
+    record['checks'].append('shell')
+    pattern=r'BEGIN .*PRIVATE KEY|hooks[.]office[.]com/|github_pat_[a-zA-Z0-9_]{20,}'
+    scan=subprocess.run(['grep','-E',pattern,*map(str,scripts),'README.md'],stdout=subprocess.DEVNULL)
+    if scan.returncode!=1:
+        raise ValueError('source content check failed or incomplete')
+    record['checks'].append('content')
+
+
 if __name__=='__main__':
+    os.chdir(root)
     rev=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
     if not re.fullmatch(r'(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})',rev) or rev!=os.environ.get('GITHUB_SHA',rev):
         raise SystemExit('wrong revision')
     start=time.monotonic()
-    record=dict(revision=rev,registered=[],executed=[],discovered=[],python=sys.version,passed=False)
+    record=dict(revision=rev,checks=[],syntax=[],registered=[],executed=[],discovered=[],python=sys.version,passed=False)
     try:
+        source_checks(record)
         record['negative_guards']=guards()
         counts=json.loads((root/'scripts/unit-counts.json').read_text())
-        modules=sorted(file.stem for file in root.glob('test*.py') if file.name!='test_patch_docker.py')
-        if modules!=sorted(counts):
-            raise SystemExit('Unregistered or missing test module')
+        if not counts or any(type(n) is not int or n<=0 for n in counts.values()):
+            raise ValueError('missing or empty unit inventory')
+        found=set(subprocess.check_output(['git','ls-files','-z','*.py'],text=True).split('\0'))
+        modules=sorted(counts)
+        tests={name for name in found if Path(name).name.startswith('test') or name.endswith('_test.py')}
+        if tests!={m+'.py' for m in modules}|{'test_patch_docker.py'}:
+            raise ValueError('missing or unclassified test file')
         plan=[]
         for module in modules:
             tree=ast.parse((root/(module+'.py')).read_text())
@@ -81,7 +111,12 @@ if __name__=='__main__':
             plan.extend(methods)
         record['registered']=plan
         exercise(unittest.defaultTestLoader.loadTestsFromNames(modules),plan,record)
+        if record['checks']!=['checksums','shell','content'] or not record['syntax']:
+            raise ValueError('missing preflight evidence')
         record['passed']=True
+    except BaseException as error:
+        record['failure_type']=type(error).__name__
+        raise
     finally:
         record['duration_ms']=round((time.monotonic()-start)*1000)
         data=json.dumps(record,sort_keys=True)
