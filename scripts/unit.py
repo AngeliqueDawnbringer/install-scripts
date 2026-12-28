@@ -28,7 +28,7 @@ def ids(suite, *, check_methods=False):
                     raise ValueError('unexecuted test body: ' + test.id())
             yield test.id()
 
-def checked_method(test):
+def checked_method(test, record):
     """Keep unittest's skip/decorator metadata and real async execution."""
     method = getattr(test, test._testMethodName)
 
@@ -40,19 +40,24 @@ def checked_method(test):
         if value is not None:
             raise AssertionError('test returned an unconsumed result: ' + test.id())
 
+        record['completed'].append(test.id())
+
     if isinstance(test, unittest.IsolatedAsyncioTestCase) and inspect.iscoroutinefunction(method):
         @wraps(method)
         async def awaited():
+            record['started'].append(test.id())
             complete(await method())
         return awaited
 
     @wraps(method)
     def checked():
+        record['started'].append(test.id())
         complete(method())
     return checked
 
 
 def exercise(suite,plan,record,stream=None):
+    record.update(started=[], completed=[])
     class Results(unittest.TextTestResult):
         def addSuccess(self,test):
             super().addSuccess(test)
@@ -65,7 +70,7 @@ def exercise(suite,plan,record,stream=None):
                 if isinstance(test, unittest.TestSuite):
                     bind(test)
                 else:
-                    stack.enter_context(patch.object(test, test._testMethodName, checked_method(test)))
+                    stack.enter_context(patch.object(test, test._testMethodName, checked_method(test,record)))
         bind(suite)
         result=unittest.TextTestRunner(resultclass=Results,stream=stream).run(suite)
     record.update(skips=[t.id() for t,_ in result.skipped],
@@ -75,6 +80,8 @@ def exercise(suite,plan,record,stream=None):
     if not result.wasSuccessful() or result.skipped or result.expectedFailures or result.testsRun!=len(plan):
         raise ValueError('incomplete verification')
     validate(plan,record['discovered'],record['executed'])
+    if sorted(record['started']) != sorted(plan) or sorted(record['completed']) != sorted(plan):
+        raise ValueError('test body execution mismatch')
 
 
 def inventory(raw):
@@ -150,6 +157,27 @@ def guards():
             rejected.append(reason)
         else:
             raise RuntimeError('invalid unit module accepted: '+reason)
+    # A custom TestCase can report success without calling the method, or
+    # call it repeatedly. Count entry and normal completion independently.
+    class Calls(unittest.TestCase):
+        def _callTestMethod(self, method):
+            for _ in range(self.calls):
+                method()
+        def test_body(self): pass
+
+    for label, count in [('not-called', 0), ('repeated', 2)]:
+        probe = Calls('test_body')
+        probe.calls = count
+        record = dict(executed=[])
+        try:
+            exercise(unittest.TestSuite([probe]), [probe.id()], record, io.StringIO())
+        except ValueError as exc:
+            if (str(exc) != 'test body execution mismatch' or record['executed'] != [probe.id()]
+                    or record['started'] != [probe.id()] * count or record['completed'] != record['started']):
+                raise
+            rejected.append(label)
+        else:
+            raise RuntimeError('invalid invocation count accepted: ' + label)
     return rejected
 
 
@@ -188,7 +216,7 @@ if __name__=='__main__':
             raise SystemExit('wrong revision')
         source_checks(record)
         record['negative_guards']=guards()
-        if len(set(record['negative_guards']))!=15:
+        if len(set(record['negative_guards']))!=17:
             raise ValueError('missing negative control')
         counts=inventory((root/'scripts/unit-counts.json').read_text())
         found=set(subprocess.check_output(['git','ls-files','-z','*.py'],text=True).split('\0'))
