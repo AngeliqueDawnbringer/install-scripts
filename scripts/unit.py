@@ -1,5 +1,6 @@
 """Run all unit modules. Docker integration stays on the GitHub-hosted runtime matrix."""
 from pathlib import Path
+import inspect
 import io, hashlib
 import ast, json, os, re, subprocess, sys, time, unittest
 root=Path(__file__).resolve().parents[1]
@@ -9,11 +10,19 @@ def validate(plan,found,passed):
     if not plan or len(set(plan))!=len(plan) or sorted(plan)!=sorted(found) or sorted(plan)!=sorted(passed):
         raise ValueError('missing, duplicate or unaccounted unit tests')
 
-def ids(suite):
+def ids(suite, *, check_methods=False):
     for test in suite:
         if isinstance(test, unittest.TestSuite):
-            yield from ids(test)
+            yield from ids(test, check_methods=check_methods)
         else:
+            if check_methods:
+                # Plain unittest can mark a coroutine or generator successful
+                # without executing its body. Reject before invoking it.
+                method = getattr(test, test._testMethodName)
+                if (inspect.isgeneratorfunction(method) or inspect.isasyncgenfunction(method)
+                        or (inspect.iscoroutinefunction(method)
+                            and not isinstance(test, unittest.IsolatedAsyncioTestCase))):
+                    raise ValueError('unexecuted test body: ' + test.id())
             yield test.id()
 
 def exercise(suite,plan,record,stream=None):
@@ -21,7 +30,7 @@ def exercise(suite,plan,record,stream=None):
         def addSuccess(self,test):
             super().addSuccess(test)
             record['executed'].append(test.id())
-    record['discovered']=sorted(ids(suite))
+    record['discovered']=sorted(ids(suite, check_methods=True))
     validate(plan,record['discovered'],plan)
     result=unittest.TextTestRunner(resultclass=Results,stream=stream).run(suite)
     record.update(skips=[t.id() for t,_ in result.skipped],
@@ -49,6 +58,9 @@ def guards():
     # Exercise the actual result collector, including a real unittest skip.
     class Probe(unittest.TestCase):
         def test_ok(self): pass
+        async def test_unawaited(self): self.fail('fixture')
+        def test_generator(self): yield 'fixture'
+        async def test_async_generator(self): yield 'fixture'
         def test_skip(self): self.skipTest('fixture')
         def test_fail(self): self.fail('fixture')
         def test_dependency(self): raise ModuleNotFoundError('fixture')
@@ -63,6 +75,15 @@ def guards():
     check(['ok'])
     ok=Probe('test_ok').id()
     rejected=[]
+    for method in ('unawaited', 'generator', 'async_generator'):
+        try:
+            check([method])
+        except ValueError as exc:
+            if str(exc) != 'unexecuted test body: ' + Probe('test_' + method).id():
+                raise
+            rejected.append(method)
+        else:
+            raise RuntimeError('unexecuted test counted as passing: ' + method)
     for reason,methods,plan in (
             ('empty',[],None),('omitted',[],[ok]),('duplicate',['ok','ok'],None),
             ('unknown',['ok'],['other']),('skipped',['skip'],None),
@@ -119,7 +140,7 @@ if __name__=='__main__':
             raise SystemExit('wrong revision')
         source_checks(record)
         record['negative_guards']=guards()
-        if len(set(record['negative_guards']))!=11:
+        if len(set(record['negative_guards']))!=14:
             raise ValueError('missing negative control')
         counts=inventory((root/'scripts/unit-counts.json').read_text())
         found=set(subprocess.check_output(['git','ls-files','-z','*.py'],text=True).split('\0'))
