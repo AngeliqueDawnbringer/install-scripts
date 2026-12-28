@@ -25,11 +25,24 @@ def exercise(suite,plan,record,stream=None):
     validate(plan,record['discovered'],plan)
     result=unittest.TextTestRunner(resultclass=Results,stream=stream).run(suite)
     record.update(skips=[t.id() for t,_ in result.skipped],
-                  failures=[t.id() for t,_ in result.failures+result.errors],
+                  failures=[t.id() for t,_ in result.failures+result.errors+result.expectedFailures]
+                           +[t.id() for t in result.unexpectedSuccesses],
                   count=result.testsRun)
     if not result.wasSuccessful() or result.skipped or result.expectedFailures or result.testsRun!=len(plan):
         raise ValueError('incomplete verification')
     validate(plan,record['discovered'],record['executed'])
+
+
+def inventory(raw):
+    def unique(pairs):
+        if len(dict(pairs))!=len(pairs):
+            raise ValueError('duplicate module in unit inventory')
+        return dict(pairs)
+    counts=json.loads(raw,object_pairs_hook=unique)
+    if not isinstance(counts,dict) or not counts or any(
+            not module.isidentifier() or type(n) is not int or n<=0 for module,n in counts.items()):
+        raise ValueError('invalid or empty unit inventory')
+    return counts
 
 
 def guards():
@@ -39,6 +52,10 @@ def guards():
         def test_skip(self): self.skipTest('fixture')
         def test_fail(self): self.fail('fixture')
         def test_dependency(self): raise ModuleNotFoundError('fixture')
+        @unittest.expectedFailure
+        def test_expected(self): self.fail('fixture')
+        @unittest.expectedFailure
+        def test_unexpected(self): pass
     def check(methods,expected=None):
         suite=unittest.TestSuite(Probe('test_'+m) for m in methods)
         plan=list(ids(suite)) if expected is None else expected
@@ -49,13 +66,21 @@ def guards():
     for reason,methods,plan in (
             ('empty',[],None),('omitted',[],[ok]),('duplicate',['ok','ok'],None),
             ('unknown',['ok'],['other']),('skipped',['skip'],None),
-            ('failed',['fail'],None),('dependency',['dependency'],None)):
+            ('failed',['fail'],None),('dependency',['dependency'],None),
+            ('expected-failure',['expected'],None),('unexpected-success',['unexpected'],None)):
         try:
             check(methods,plan)
         except ValueError:
             rejected.append(reason)
         else:
             raise RuntimeError('invalid test inventory accepted: '+reason)
+    for reason,raw in [('duplicate-module','{"a":1,"a":2}'),('empty-module','{"a":0}')]:
+        try:
+            inventory(raw)
+        except ValueError:
+            rejected.append(reason)
+        else:
+            raise RuntimeError('invalid unit module accepted: '+reason)
     return rejected
 
 
@@ -86,16 +111,17 @@ def source_checks(record):
 if __name__=='__main__':
     os.chdir(root)
     rev=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
-    if not re.fullmatch(r'(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})',rev) or rev!=os.environ.get('GITHUB_SHA',rev):
-        raise SystemExit('wrong revision')
     start=time.monotonic()
-    record=dict(revision=rev,checks=[],syntax=[],registered=[],executed=[],discovered=[],python=sys.version,passed=False)
+    record=dict(revision=rev,checks=[],syntax=[],registered=[],executed=[],discovered=[],
+                skips=[],failures=[],count=0,python=sys.version,passed=False)
     try:
+        if not re.fullmatch(r'(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})',rev) or rev!=os.environ.get('GITHUB_SHA',rev):
+            raise SystemExit('wrong revision')
         source_checks(record)
         record['negative_guards']=guards()
-        counts=json.loads((root/'scripts/unit-counts.json').read_text())
-        if not counts or any(type(n) is not int or n<=0 for n in counts.values()):
-            raise ValueError('missing or empty unit inventory')
+        if len(set(record['negative_guards']))!=11:
+            raise ValueError('missing negative control')
+        counts=inventory((root/'scripts/unit-counts.json').read_text())
         found=set(subprocess.check_output(['git','ls-files','-z','*.py'],text=True).split('\0'))
         modules=sorted(counts)
         tests={name for name in found if Path(name).name.startswith('test') or name.endswith('_test.py')}
@@ -125,4 +151,7 @@ if __name__=='__main__':
         data=json.dumps(record,sort_keys=True)
         print(data,flush=True)
         output=Path(os.environ.get('RUNNER_TEMP') or subprocess.check_output(['git','rev-parse','--absolute-git-dir'],text=True).strip())
-        (output/('unit-'+rev+'.json')).write_text(data+'\n')
+        dest=output/('unit-'+rev+'.json')
+        tmp=dest.with_suffix('.tmp')
+        tmp.write_text(data+'\n')
+        tmp.replace(dest)
