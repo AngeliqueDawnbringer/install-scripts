@@ -23,6 +23,7 @@ jobs:
         run: |
           sha256sum --strict -c SHA256SUMS
           for script in *.sh; do bash -n "$script"; done
+          python3 -I test_techshift_bootstrap.py
           if grep -Eq 'BEGIN .*PRIVATE KEY|hooks[.]office[.]com/|github_pat_[a-zA-Z0-9_]{20,}' *.sh README.md; then exit 1; fi
   runtimes:
     runs-on: ubuntu-24.04
