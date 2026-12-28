@@ -99,7 +99,10 @@ if __name__=='__main__':
         found=set(subprocess.check_output(['git','ls-files','-z','*.py'],text=True).split('\0'))
         modules=sorted(counts)
         tests={name for name in found if Path(name).name.startswith('test') or name.endswith('_test.py')}
-        if tests!={m+'.py' for m in modules}|{'test_patch_docker.py'}:
+        required={m+'.py' for m in modules}|{'test_patch_docker.py'}
+        record['files']=dict(required=sorted(required),discovered=sorted(tests),
+                             missing=sorted(required-tests),unclassified=sorted(tests-required))
+        if required!=tests:
             raise ValueError('missing or unclassified test file')
         plan=[]
         for module in modules:
