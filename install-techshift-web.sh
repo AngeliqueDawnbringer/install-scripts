@@ -93,11 +93,18 @@ for name in paths:
     path.write_bytes(files[name].encode())
 print('Verified TechShift updater from',v['sha'])
 PY
-sha256sum --strict -c - <<'PINS'
+# Select one of two separately reviewed exact updater byte identities.
+# The other ten payload pins are unchanged. This is first-install only.
+site_pin=$(sha256sum -- deploy/site.py)
+case "$site_pin" in
+    'bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c  deploy/site.py'|'a2a36a34d1a811c9d7e62def536ee244b4b048d64d791b9ba35ac934c8b6844d  deploy/site.py') ;;
+    *) die 'Unreviewed TechShift updater identity.' ;;
+esac
+{
+cat <<'PINS'
 84d4e0a6a731acfbd38217a9723a98b81e1dd4248f0e1d1edeac8b43d1e60407  deploy/data.yaml
 c7d6ef75f94f55930bb68a436e5b425e792d9a045a6ca88d11be05dc2b09a2f3  deploy/install-updater.sh
 9da74e1d0c93c85184858dcaff1b3a68ac534d17e409c6472bcb7a93bf33ccaa  deploy/settings.json
-bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c  deploy/site.py
 c74f8c82429e61afdf74854be56e61291ab095adc704e180b77bcb75d0e947a1  deploy/slot.yaml
 3be66f18cfcc45d4bf8ad964580e026377e117bec555de716e40514f956d1417  deploy/techshift-web-production.service
 b4029348b9bfa84624c03d0fc316980fce4e65a4f7f68959c077243da27d3f0a  deploy/techshift-web-production.timer
@@ -106,6 +113,8 @@ ff8c5945d3bf1df4e1ba2a90496976629a12d99d0f62cf6c2eb0bed2d75d7531  stack/feed.sql
 ecf715d9e3676718b55cb0c2192f265e5036d660d64331e512fa3854a856de0d  stack/media.sql
 22e432c5d929c442f9f033c7567149fbd076af81213af950f20443ef76d928c9  stack/schema.sql
 PINS
+printf '%s\n' "$site_pin"
+} | sha256sum --strict -c -
 python3 -I - <<'PYCONFIG'
 import json
 from pathlib import Path
