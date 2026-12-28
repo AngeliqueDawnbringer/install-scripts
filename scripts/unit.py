@@ -96,6 +96,26 @@ def inventory(raw):
     return counts
 
 
+def declared_methods(module, source):
+    """Only direct methods on top-level classes enter this unittest plan."""
+    tree = ast.parse(source)
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    methods = {fn: module+'.'+cls.name+'.'+fn.name
+               for cls in tree.body if isinstance(cls, ast.ClassDef)
+               for fn in cls.body if isinstance(fn, functions) and fn.name.startswith('test_')}
+
+    class CheckDefinitions(ast.NodeVisitor):
+        def visit_FunctionDef(self, node):
+            if node.name.startswith('test_') and node not in methods:
+                raise ValueError('unaccounted test definition in '+module)
+            # A local fixture inside a method is not a module test.
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+    CheckDefinitions().visit(tree)
+    return list(methods.values())
+
+
 def guards():
     # Exercise the actual result collector, including a real unittest skip.
     class Probe(unittest.TestCase):
@@ -178,6 +198,17 @@ def guards():
             rejected.append(label)
         else:
             raise RuntimeError('invalid invocation count accepted: ' + label)
+    for label, source in [('free-test', 'def test_one(): pass'),
+                          ('async-free-test', 'async def test_one(): pass'),
+                          ('conditional-test', 'if True:\n    def test_one(): pass')]:
+        try:
+            declared_methods('fixture', source)
+        except ValueError as exc:
+            if str(exc) != 'unaccounted test definition in fixture':
+                raise
+            rejected.append(label)
+        else:
+            raise RuntimeError('unaccounted definition accepted: ' + label)
     return rejected
 
 
@@ -216,7 +247,7 @@ if __name__=='__main__':
             raise SystemExit('wrong revision')
         source_checks(record)
         record['negative_guards']=guards()
-        if len(set(record['negative_guards']))!=17:
+        if len(set(record['negative_guards']))!=20:
             raise ValueError('missing negative control')
         counts=inventory((root/'scripts/unit-counts.json').read_text())
         found=set(subprocess.check_output(['git','ls-files','-z','*.py'],text=True).split('\0'))
@@ -229,9 +260,7 @@ if __name__=='__main__':
             raise ValueError('missing or unclassified test file')
         plan=[]
         for module in modules:
-            tree=ast.parse((root/(module+'.py')).read_text())
-            methods=[module+'.'+cls.name+'.'+fn.name for cls in tree.body if isinstance(cls,ast.ClassDef)
-                     for fn in cls.body if isinstance(fn,(ast.FunctionDef,ast.AsyncFunctionDef)) and fn.name.startswith('test_')]
+            methods=declared_methods(module,(root/(module+'.py')).read_text())
             if len(methods)!=counts[module] or not methods:
                 raise SystemExit('Changed case inventory: '+module)
             plan.extend(methods)
