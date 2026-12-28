@@ -1,5 +1,8 @@
 """Run all unit modules. Docker integration stays on the GitHub-hosted runtime matrix."""
 from pathlib import Path
+from contextlib import ExitStack
+from functools import wraps
+from unittest.mock import patch
 import inspect
 import io, hashlib
 import ast, json, os, re, subprocess, sys, time, unittest
@@ -25,6 +28,30 @@ def ids(suite, *, check_methods=False):
                     raise ValueError('unexecuted test body: ' + test.id())
             yield test.id()
 
+def checked_method(test):
+    """Keep unittest's skip/decorator metadata and real async execution."""
+    method = getattr(test, test._testMethodName)
+
+    def complete(value):
+        # A plain TestCase silently ignores the object returned by async def,
+        # generators, and synchronous decorators that return a coroutine.
+        if inspect.iscoroutine(value) or inspect.isgenerator(value):
+            value.close()
+        if value is not None:
+            raise AssertionError('test returned an unconsumed result: ' + test.id())
+
+    if isinstance(test, unittest.IsolatedAsyncioTestCase) and inspect.iscoroutinefunction(method):
+        @wraps(method)
+        async def awaited():
+            complete(await method())
+        return awaited
+
+    @wraps(method)
+    def checked():
+        complete(method())
+    return checked
+
+
 def exercise(suite,plan,record,stream=None):
     class Results(unittest.TextTestResult):
         def addSuccess(self,test):
@@ -32,7 +59,15 @@ def exercise(suite,plan,record,stream=None):
             record['executed'].append(test.id())
     record['discovered']=sorted(ids(suite, check_methods=True))
     validate(plan,record['discovered'],plan)
-    result=unittest.TextTestRunner(resultclass=Results,stream=stream).run(suite)
+    with ExitStack() as stack:
+        def bind(group):
+            for test in group:
+                if isinstance(test, unittest.TestSuite):
+                    bind(test)
+                else:
+                    stack.enter_context(patch.object(test, test._testMethodName, checked_method(test)))
+        bind(suite)
+        result=unittest.TextTestRunner(resultclass=Results,stream=stream).run(suite)
     record.update(skips=[t.id() for t,_ in result.skipped],
                   failures=[t.id() for t,_ in result.failures+result.errors+result.expectedFailures]
                            +[t.id() for t in result.unexpectedSuccesses],
@@ -58,6 +93,7 @@ def guards():
     # Exercise the actual result collector, including a real unittest skip.
     class Probe(unittest.TestCase):
         def test_ok(self): pass
+        def test_wrapper(self): return self.test_unawaited()
         async def test_unawaited(self): self.fail('fixture')
         def test_generator(self): yield 'fixture'
         async def test_async_generator(self): yield 'fixture'
@@ -84,6 +120,18 @@ def guards():
             rejected.append(method)
         else:
             raise RuntimeError('unexecuted test counted as passing: ' + method)
+    wrapped = unittest.TestSuite([Probe('test_wrapper')])
+    output = io.StringIO()
+    record = dict(executed=[])
+    try:
+        exercise(wrapped, list(ids(wrapped)), record, output)
+    except ValueError:
+        if (record['executed'] or record.get('failures') != [Probe('test_wrapper').id()]
+                or 'test returned an unconsumed result:' not in output.getvalue()):
+            raise
+        rejected.append('wrapper')
+    else:
+        raise RuntimeError('unconsumed wrapper result counted as passing')
     for reason,methods,plan in (
             ('empty',[],None),('omitted',[],[ok]),('duplicate',['ok','ok'],None),
             ('unknown',['ok'],['other']),('skipped',['skip'],None),
@@ -140,7 +188,7 @@ if __name__=='__main__':
             raise SystemExit('wrong revision')
         source_checks(record)
         record['negative_guards']=guards()
-        if len(set(record['negative_guards']))!=14:
+        if len(set(record['negative_guards']))!=15:
             raise ValueError('missing negative control')
         counts=inventory((root/'scripts/unit-counts.json').read_text())
         found=set(subprocess.check_output(['git','ls-files','-z','*.py'],text=True).split('\0'))
