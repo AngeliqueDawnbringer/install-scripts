@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 import base64, fcntl, json, os, re, subprocess, sys, tempfile, time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import stat
 role=sys.argv[1]
 require_role={'api':'dawnbringer-api','sbom':'dawnbringer-sbom','jeanie':'jeanie.dawnbringer.net','tino':'tino.dawnbringer.net'}
@@ -21,6 +21,10 @@ HOST = repo if family else 'api.dawnbringer.net'
 ROOT = 'ghcr.io/angeliquedawnbringer/dawn-'+role
 
 STATE = D/'state.json'
+IDENTITY_LABEL='net.dawn.build-identity'
+RELEASE_LABELS=('net.dawn.release','net.dawn.signature')
+BUILD_ENV=('DAWN_BUILD_REVISION','DAWN_BUILD_SLOT')
+FAMILY_IDENTITY_TARGET='/etc/nginx/dawn-build/identity.conf'
 
 def require(ok, message):
     if not ok:
@@ -128,26 +132,135 @@ def curl(*a):
 def tls(host=HOST):
     return ['--resolve',host+':443:127.0.0.1','https://'+host]
 
+def valid_revision(value):
+    return type(value) is str and re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}',value) is not None and value!=('0'*len(value))
+
+def slot_identity(slot):
+    """Only controller-retained signed publication and exact local image.
+    Predecessor slots lacking an authentic receipt intentionally have no proof.
+    No channel lookup/reconstruction of old signed releases.
+    """
+    if not web or slot=='original':return None
+    require(slot in ('blue','green'),'Unknown build slot')
+    records=state.get('signed_identity',{})
+    require(type(records) is dict and set(records)<= {'blue','green'},'Invalid signed slot registry')
+    if slot not in records:return None
+    labels=records[slot]
+    require(type(labels) is dict and set(labels)==set(RELEASE_LABELS) and all(type(labels[k]) is str and 0<len(labels[k])<=65536 for k in RELEASE_LABELS),'Invalid signed slot receipt')
+    v=verify(labels)
+    require(v['version']==state['versions'][slot],'Slot release version drift')
+    require(valid_revision(v['sha']),'Invalid build revision')
+    ids=state['ids'][slot]
+    require(type(ids) is list and len(ids)>0 and re.fullmatch('sha256:[a-f0-9]{64}',ids[0]),'Invalid signed image identity')
+    image=json.loads(docker('image','inspect',ids[0]))
+    require(type(image) is list and len(image)==1 and image[0]['Id']==ids[0],'Slot image drift')
+    ref='ghcr.io/angeliquedawnbringer/'+names[0]+'@'+v['images'][0]
+    meta=image[0]['Config']['Labels']
+    require(ref in image[0]['RepoDigests'] and meta.get('org.opencontainers.image.revision')==v['sha'],'Slot signed image mismatch')
+    capability=meta.get(IDENTITY_LABEL)
+    require(capability in (None,'1'),'Unknown build identity contract')
+    if capability is None:return None
+    return v['sha'],slot
+
+def identity_file(slot):
+    require(family and slot in ('blue','green'),'Unexpected identity file')
+    return D/('build-'+slot+'.conf')
+
+def identity_parent_chain(path):
+    require(path.parent==D and path.resolve()==path,'Unsafe identity path')
+    for parent in (D,*D.parents):
+        st=parent.lstat()
+        require(stat.S_ISDIR(st.st_mode) and not st.st_uid and not st.st_mode&0o022,'Unsafe identity parent')
+def identity_conf(expected):
+    revision,slot=expected
+    require(valid_revision(revision) and slot in ('blue','green'),'Invalid build header')
+    # Included at existing server level, preserving inherited security headers.
+    return ('add_header X-Dawn-Build "'+revision+'" always;\nadd_header X-Dawn-Slot "'+slot+'" always;\n').encode('ascii')
+
+def identity_options(item,slot,expected):
+    if expected is None:return []
+    if api and item=='public':
+        return ['-e',BUILD_ENV[0]+'='+expected[0],'-e',BUILD_ENV[1]+'='+expected[1]]
+    if family and item=='web':
+        p=identity_file(slot)
+        identity_parent_chain(p)
+        if p.exists() or p.is_symlink():
+            trusted(p);require(p.lstat().st_nlink==1,'Linked identity file')
+        syncfile(p,identity_conf(expected),0o444)
+        return ['--mount','type=bind,src='+str(p)+',dst='+FAMILY_IDENTITY_TARGET+',readonly']
+    return []
+
+def identity_container(c,slot,expected):
+    if slot=='original':return
+    require(slot in ('blue','green') and c['Config']['Labels'].get('net.dawn.slot')==role+'-'+slot,'Wrong public slot identity')
+    if api:
+        env=c['Config']['Env']
+        found=[x for x in env if isinstance(x,str) and x.split('=',1)[0] in BUILD_ENV]
+        require(sorted(found)==([] if expected is None else sorted([BUILD_ENV[0]+'='+expected[0],BUILD_ENV[1]+'='+expected[1]])),'Unexpected public build environment')
+    elif family:
+        target=PurePosixPath(FAMILY_IDENTITY_TARGET);m=[]
+        for entry in c['Mounts']:
+            dest=entry.get('Destination')
+            require(type(dest) is str and dest.startswith('/') and not dest.startswith('//') and '..' not in PurePosixPath(dest).parts and str(PurePosixPath(dest))==dest,'Invalid mount destination')
+            d=PurePosixPath(dest)
+            if d==target:m.append(entry)
+            else:require(d not in target.parents and target not in d.parents,'Overlapping family build mount')
+        require(len(m)==int(expected is not None),'Unexpected family build mount')
+        if expected is not None:
+            p=identity_file(slot);identity_parent_chain(p);st=p.lstat()
+            require(m[0].get('Type')=='bind' and m[0].get('Source')==str(p) and m[0].get('RW') is False
+                    and stat.S_IMODE(st.st_mode)==0o444 and st.st_nlink==1 and trusted(p)==identity_conf(expected),'Family build identity drift')
+
+def identity_headers(raw,expected):
+    """Exactly one successful HTTP block; reserved headers exact or absent."""
+    require(type(raw) is str and len(raw)<=32768,'Invalid build header response')
+    lines=raw.replace('\r\n','\n').split('\n')
+    require(lines and re.fullmatch(r'HTTP/(?:1\.[01]|2|3) 2[0-9]{2}(?: [^\r\n]*)?',lines[0]),'Build header response not successful')
+    values={'x-dawn-build':[],'x-dawn-slot':[]}
+    terminated=False
+    for line in lines[1:]:
+        if not line:
+            terminated=True;continue
+        require(not terminated,'Unexpected fields after header terminator')
+        require(not line[0].isspace() and ':' in line and not line.startswith('HTTP/'),'Invalid duplicate response block')
+        k,v=line.split(':',1)
+        require(re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+",k) and '\r' not in v,'Invalid response field')
+        if k.lower() in values:values[k.lower()].append(v.strip(' \t'))
+    require(values=={'x-dawn-build':[] if expected is None else [expected[0]],'x-dawn-slot':[] if expected is None else [expected[1]]},'Missing, duplicate or wrong build identity')
+def proof_headers(base,expected):
+    # Ordinary and forged requests must independently return the same
+    # exact identity (or neither header). Never certify only spoofed traffic.
+    identity_headers(curl('-D','-','-o','/dev/null',*base),expected)
+    raw=curl('-D','-','-o','/dev/null','-H','X-Dawn-Build: untrusted-request','-H','X-Dawn-Slot: untrusted-request',*base)
+    identity_headers(raw,expected)
+
 def check(slot,live=True):
     if not web:
         require(docker('image','inspect','-f','{{.Id}}','dawn-sbom:current')==state['ids'][slot][0],'SBOM alias drift')
         return
+    expected=slot_identity(slot)
     for x in http+(jobs if live else []):
         c=inspect(cname(slot,x))
         require(c['State']['Running'] and not c['State']['Restarting'] and c['State'].get('Health',{}).get('Status')!='unhealthy',x+' down')
         if slot!='original':
             require(c['Image']==state['ids'][slot][int(x=='broker')] and (x not in jobs or c['RestartCount']==0),'Unexpected image or restart '+x)
+        if x==('web' if family else 'public'):identity_container(c,slot,expected)
     args=tls()
     if family:
         body=docker('exec',cname(slot,'web'),'cat','/srv/index.html')
         require(body and curl('http://127.0.0.1:%s/'%ports[slot])==body,'Candidate content failed')
-        if live: require(curl(*args)==body,'Live page mismatch')
+        proof_headers(['http://127.0.0.1:%s/'%ports[slot]],expected)
+        if live:
+            require(curl(*args)==body,'Live page mismatch')
+            proof_headers(args,expected)
     else:
         def sock(x):
             return ['--unix-socket',str(root/('sockets' if slot=='original' else slot)/x/'http.sock')]
         for base in [[*sock('public'),'http://localhost']]+([args] if live else []):
             require(json.loads(curl(*base[:-1],base[-1]+'/health'))['status']=='ok','API unhealthy')
             require('items' in json.loads(curl(*base[:-1],base[-1]+'/v1/basic/amp/status')),'Missing status')
+            proof_headers([*base[:-1],base[-1]+'/health'],expected)
+            proof_headers([*base[:-1],base[-1]+'/v1/basic/amp/status'],expected)
         def deny(*a):
             return run('curl','-q','-sS','--max-time','6','--noproxy','*','-o','/dev/null','-w','%{http_code}',*a)
         require(deny(*sock('broker'),'-d','{}','http://localhost/exchange')=='403','Broker authorization')
@@ -304,7 +417,9 @@ def options(item,slot,validate=False):
 def fetch():
     channel=ROOT+'-release:production'
     docker('pull',channel,timeout=120)
-    return verify(json.loads(docker('image','inspect','-f','{{json .Config.Labels}}',channel)))
+    labels=json.loads(docker('image','inspect','-f','{{json .Config.Labels}}',channel))
+    v=verify(labels)
+    return v,{k:labels[k] for k in RELEASE_LABELS}
 
 def pull(v):
     ids=[]
@@ -321,8 +436,10 @@ def stage(slot,v):
     if not web:
         docker('run','--rm','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',state['ids'][slot][0],'--help')
         return
+    expected=slot_identity(slot)
     for x in http+jobs:
         opts,cmd=options(x,slot)
+        opts+=identity_options(x,slot,expected)
         n=cname(slot,x)
         if docker('ps','-aq','--filter','name=^/'+n+'$'):
             old=inspect(n)
@@ -415,7 +532,7 @@ def tick(action):
         require(not enabled(legacy+'.timer') and not active(legacy+'.timer') and not active(legacy+'.service'),'Legacy timer conflict')
     if not web and src=='original':
         require(not docker('image','ls','-q','dawn-sbom:current'),'Unmanaged alias exists')
-    v=fetch()
+    v,release_labels=fetch()
     order=[v['run'],v['attempt']]
     require(order>=state['order'],'Refusing older release')
     if order==state['order']:
@@ -438,6 +555,7 @@ def tick(action):
     if state['previous']==dst: state['previous']=None
     state['ids'][dst]=ids
     state['versions'][dst]=v['version']
+    if web: state.setdefault('signed_identity',{})[dst]=release_labels
     save(STATE,state)
     try:
         stage(dst,v)
