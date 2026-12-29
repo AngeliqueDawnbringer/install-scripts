@@ -10,7 +10,7 @@ class EdgeLauncher(unittest.TestCase):
             def add(name,data):
                 i=tarfile.TarInfo(name);i.size=len(data);t.addfile(i,io.BytesIO(data))
             for n,b in files.items():add(n,b)
-            order=[n for n in M.ORDER if n in files]+sorted(set(files)-set(M.ORDER))
+            order=(["install-edge.py"] if "install-edge.py" in files else [])+sorted(set(files)-{"install-edge.py"})
             manifest=b"".join((M.sha(files[n])+"  "+n+"\n").encode() for n in order)
             add(M.MANIFEST,b"wrong" if wrong_manifest else manifest)
             if extra:extra(t)
@@ -71,6 +71,35 @@ class EdgeLauncher(unittest.TestCase):
                 self.assertEqual(M.main([str(b),"f"*64,carrier],uid=lambda:0,runner=run,temp_root=td),1)
                 self.assertEqual(M.main([str(b),M.sha(raw),"ghcr.io/angeliquedawnbringer/dawn-edge-release:production"],uid=lambda:0,runner=run,temp_root=td),1)
             self.assertEqual(len(calls),1)
+    def test_exact_mode_suffix_only(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            p=pathlib.Path(td);b=p/"private.tar.gz";raw=self.archive();b.write_bytes(raw);calls=[]
+            def run(args,**kw):
+                calls.append(args[4:]);self.assertEqual(kw["env"],M.ENV)
+                return types.SimpleNamespace(returncode=0)
+            carrier="ghcr.io/angeliquedawnbringer/dawn-edge-release@sha256:"+"1"*64
+            args=[str(b),M.sha(raw),carrier]
+            # Even a correctly hashed legacy archive may not receive a mode flag.
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(M.main(args+["--strict"],uid=lambda:0,runner=run,temp_root=td),1)
+            self.assertEqual(calls,[])
+            routefiles={name:("fixture "+name).encode() for name in M.ROUTE_FILES}
+            raw=self.archive(routefiles);b.write_bytes(raw);args=[str(b),M.sha(raw),carrier]
+            # Synthetic stand-in for the actual independently pinned archive;
+            # actual signed bytes and fingerprint are independently verified.
+            self.assertIs(M.MODE_SELECTOR_COMMISSIONED,True)
+            with patch.dict(M.main.__globals__,ROUTE_ARCHIVE_PIN=M.sha(raw)):
+                for suffix in ([],["--normal"],["--strict"]):
+                    self.assertEqual(M.main(args+suffix,uid=lambda:0,runner=run,temp_root=td),0)
+                    self.assertEqual(calls[-1],[carrier,*suffix])
+                for suffix in (["--nor"],["--strict=true"],["--normal","--normal"],["--strict","--normal"],["--","--strict"],["host.invalid"],[""],["--strict","port"]):
+                    with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit) as ex:
+                        M.main(args+suffix,uid=lambda:0,runner=run,temp_root=td)
+                    self.assertEqual(ex.exception.code,2)
+                with patch.dict(M.main.__globals__,MODE_SELECTOR_COMMISSIONED=False),contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(M.main(args+["--strict"],uid=lambda:0,runner=run,temp_root=td),1)
+            self.assertEqual(len(calls),3)
     def test_read_symlink(self):
         with tempfile.TemporaryDirectory() as td:
             p=pathlib.Path(td);b=p/"bundle";b.write_bytes(b"fixture");a=p/"alias";a.symlink_to(b)
@@ -88,6 +117,6 @@ class RouteArchiveMembership(unittest.TestCase):
         import importlib.util
         spec=importlib.util.spec_from_file_location('compat',pathlib.Path(__file__).with_name('install-edge.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
         self.assertEqual(m.ROUTE_FILES-m.FILES,{'route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'})
-        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'997ac5ff2b6e3d00f10c7b92e735a4c58330dd305298bdd2ad301749b3f9ecf0')
+        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'62da12ac57dc33e617105297b53f46058fe8e097b52b729964728072584ce325')
         with tempfile.TemporaryDirectory() as td:
             self.assertRaises(m.Hold,m.extract,pathlib.Path(td),{'foreign.py':b'x'})
