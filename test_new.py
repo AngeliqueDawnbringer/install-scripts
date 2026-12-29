@@ -5,6 +5,7 @@ from unittest.mock import patch
 import new
 from test_edge_installer import EdgeLauncher  # register public Edge launcher in existing offline suite
 from test_edge_shell import EdgeShell
+from test_techshift_bootstrap import Console as TechShiftBootstrapCompatibility
 
 class Staging(unittest.TestCase):
     def setUp(self):
