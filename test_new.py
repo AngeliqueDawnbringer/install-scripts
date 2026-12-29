@@ -70,8 +70,8 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'25d54b361b6f5a0e248024142c6383ea821650a134fbad58f533e5d93c85ce1f',
-                'candidate/web-update.py':'b3c5aed128a716478b863714c9a59818d1c48ba4a8a07dcff5d4deb946f2fa8c',
+            expected={'adopt-controller.py':'cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448',
+                'candidate/web-update.py':'7ea4741bcf1656675c2df508c10057813b3b43b58373e103a5c7ecba6ab22ed0',
                 'candidate/roll.py':'49b9956265e46f552800ba1317670b5290f03908c7aba8a6ce2e4ded1442bcfe'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
             for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
@@ -82,10 +82,40 @@ class AppRouteInstaller(unittest.TestCase):
         self.assertIn('/usr/bin/python3 -I -B "$work/adopt-controller.py" "$role"',outer)
         for token in ('systemctl','nginx','docker','curl','wget','apt-get','sudo rm','route-commit'):
             self.assertNotIn(token,outer)
+    def test_hardened_web_predecessor_and_signed_selector_preserved(self):
+        import ast,sys
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            raw=(root/'adopt-controller.py').read_bytes();ns={'__name__':'fixture'};exec(compile(raw,'adopt','exec'),ns)
+            self.assertIn('ba4bf22980b239a8347e4957d3e4862b7d26652a0ff4bb3e4a6f1bb44147d3c1',ns['APP']['web'][-1])
+            self.assertNotIn('ba4bf22980b239a8347e4957d3e4862b7d26652a0ff4bb3e4a6f1bb44147d3c1',ns['APP']['jeanie'][-1])
+            code=(root/'candidate/web-update.py').read_bytes();w={'__name__':'fixture'};exec(compile(code,'web','exec'),w)
+            hp={'schema':1,'profile':'updater-systemd-v1'}
+            self.assertFalse(w['hardening_profile']({}));self.assertTrue(w['hardening_profile']({'hardening':hp}))
+            for bad in ({'schema':True,'profile':'updater-systemd-v1'},{'schema':1,'profile':'foreign'},{'schema':1,'profile':'updater-systemd-v1','extra':True},None):
+                with self.assertRaises(RuntimeError):w['hardening_profile']({'hardening':bad})
+            self.assertEqual(len(w['HARDENING_FIELDS']),8)
+            self.assertTrue(all(v=='yes' for v in w['HARDENING_FIELDS'].values()))
+            # Adoption status and rollback must never invoke hardening writes.
+            tick=next(n for n in ast.parse(code).body if isinstance(n,ast.FunctionDef) and n.name=='tick')
+            calls=[n for n in ast.walk(tick) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='ensure_hardening']
+            self.assertEqual(len(calls),2)
+            state={'active':'blue','versions':{'blue':'a'*40},'order':[1,1]}
+            actions=[]
+            fakepath=type('P',(),{'is_file':lambda self:True})()
+            with patch.dict(w,{'STATE':fakepath,'trusted':lambda p: b'{}','route_json':lambda b:state,'guard':lambda:None,'route_unchanged':lambda s:actions.append('status'),'ensure_hardening':lambda *a:actions.append('hardening'),'route_promote':lambda *a,**k:actions.append('rollback')}):
+                w['tick']('status');self.assertEqual(actions,['status'])
+                state['previous']='green';w['tick']('rollback');self.assertEqual(actions,['status','rollback'])
+            # Existing same-order active update applies only the exact signed profile after role readback.
+            v={'run':1,'attempt':1,'sha':'a'*40,'hardening':hp};actions.clear()
+            with tempfile.TemporaryDirectory() as work, patch.dict(w,{'STATE':fakepath,'D':Path(work),'trusted':lambda p:b'{}','route_json':lambda b:state,'guard':lambda:None,'healthy':lambda slot:None,'verify_live_build':lambda s:None,'route_unchanged':lambda s:actions.append('status'),'release':lambda:v,'route_version':lambda v:None,'route_signed':lambda s,slot,expected:actions.append('signed'),'ensure_hardening':lambda *a:actions.append('hardening')}):
+                w['tick']('update');self.assertEqual(actions,['status','signed','hardening'])
+                (Path(work)/'last-poll').unlink();actions.clear();v.pop('hardening');w['tick']('update');self.assertEqual(actions,['status'])
+                (Path(work)/'last-poll').unlink();actions.clear();v['hardening']=hp;v['sha']='b'*40;w['tick']('update');self.assertEqual(actions,['status'])
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
             old_pin='0e0c22bfc349745b5c2e01604f51eb6408a627be731b84b8709633cfe69b612c'
-            bad=self.source.replace('25d54b361b6f5a0e248024142c6383ea821650a134fbad58f533e5d93c85ce1f',old_pin)
+            bad=self.source.replace('cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
