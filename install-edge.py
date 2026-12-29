@@ -19,7 +19,7 @@ import tempfile
 import tarfile
 
 FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
-    "edge/ownership.json","edge/release.py","edge/retired.json",
+    "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
     "edge/sites.py","edge/transaction.py"))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024

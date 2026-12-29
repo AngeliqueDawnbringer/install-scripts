@@ -3,8 +3,11 @@
 **Decision.** A first-install production role has one reviewed downloadable
 shell entrypoint, following the existing signed package bootstrap pattern.
 Use the established `install-<role>.sh` naming and a short invocation under
-sudo, with only the independently commissioned public signing key when needed.
-Request credentials locally and silently; never put tokens, keys, private
+sudo, with the independently commissioned public signing key pinned in the
+reviewed source when available. Verify exact public key DER and PEM bytes; do
+not repeat first-time fingerprint confirmation for a pinned key. Reuse an
+existing explicitly scoped local credential only for the same approved role.
+Request any genuinely missing credential locally and silently; never put tokens, keys, private
 routes or private payload contents into a public script, command line or log.
 
 The shell may delegate to reviewed internal code, but the operator should not

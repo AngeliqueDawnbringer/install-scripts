@@ -66,14 +66,36 @@ class EdgeShell(unittest.TestCase):
             if bad is None:del f[4]['evidence']['risk_expires_at']
             else:f[4]['evidence']['risk_expires_at']=bad
             with self.assertRaises(M.Hold):self.run_case(f,check=lambda *_:self.fail('package touched'))
-    def test_seed_no_start_without_independent_pin(self):
-        f=self.fixture()
-        s=M.seed(f[5],f[3],b'key','');self.assertFalse(s['allow_start']);self.assertIsNone(s['private_inputs_sha256'])
-        s=M.seed(f[5],f[3],b'key','a'*64);self.assertTrue(s['allow_start']);self.assertEqual(s['private_inputs_sha256'],'a'*64)
+    def test_seed_exact_reviewed_managed_scope(self):
+        f=self.fixture();s=M.seed(f[5],f[3],b'key')
+        self.assertEqual(s['schema'],'edge-commission-seed-v3')
+        self.assertIsNone(s['private_inputs_sha256']);self.assertIsNone(s['private_inputs'])
+        self.assertTrue(s['allow_start'])
+        self.assertEqual(set(s),{'schema','carrier','public_key','public_key_sha256','bases','revision','evidence_sha256','private_inputs','private_inputs_sha256','allow_start'})
+        self.assertEqual(s['carrier'],f[5]);self.assertEqual(s['evidence_sha256'],f[3]['evidence'])
     def test_dedicated_auth(self):
         M.auth(b'{"auths":{"ghcr.io":{"auth":"x"}}}')
         for bad in (b'{"auths":{"ghcr.io":{"auth":"x"}},"credsStore":"pass"}',b'{"auths":{"example.com":{"auth":"x"}}}',b'{"auths":{"ghcr.io":{"auth":""}}}'):
             with self.assertRaises(M.Hold):M.auth(bad)
+    def test_existing_root_ghcr_only(self):
+        raw=b'{"auths":{"other.example":{"auth":"other-secret"},"ghcr.io":{"auth":"edge-read-token"}},"proxies":{"default":{"httpProxy":"secret"}},"credsStore":""}'
+        self.assertEqual(M.root_ghcr(raw),b'{"auths":{"ghcr.io":{"auth":"edge-read-token"}}}')
+        self.assertIsNone(M.root_ghcr(b'{"auths":{"other.example":{"auth":"other-secret"}}}'))
+        self.assertIsNone(M.root_ghcr(b'{"auths":{"ghcr.io":{"auth":"x"}},"credsStore":"pass"}'))
+        self.assertIsNone(M.root_ghcr(b'{"auths":{"ghcr.io":{"auth":"x"}},"credHelpers":{"ghcr.io":"foreign"}}'))
+        self.assertIsNone(M.root_ghcr(b'{"auths":{"ghcr.io":{"identitytoken":"x"}}}'))
+    def test_no_manual_fingerprint_or_digest_prompt(self):
+        self.assertNotIn('Matches independently approved Edge public fingerprint',SOURCE)
+        self.assertNotIn('Reviewed carrier digest [production]',SOURCE)
+        self.assertNotIn('Independently approved private-input SHA256 [',SOURCE)
+        self.assertIn('c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e',SOURCE)
+        self.assertEqual(M.KEY_PIN,'f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36')
+    def test_embedded_exact_public_helper(self):
+        raw=SOURCE.split("cat > install-edge.py <<'EDGE_PUBLIC_HELPER'\n",1)[1].split("EDGE_PUBLIC_HELPER\n",1)[0].encode()
+        self.assertEqual(raw,pathlib.Path(__file__).with_name('install-edge.py').read_bytes())
+        self.assertEqual(M.sha(raw),M.HELPER_PIN)
+        ns={'__name__':'embedded_helper'};exec(compile(raw,'install-edge.py','exec'),ns)
+        self.assertEqual(ns['FILES'],{'install-edge.py','edge/controller.py','edge/decisions.json','edge/ownership.json','edge/release.py','edge/retired.json','edge/runtime.py','edge/sites.py','edge/transaction.py'})
     def test_shell_guard_order(self):
         self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py check'))
         self.assertLess(SOURCE.index('install-edge.py check'),SOURCE.index('Type START'))
