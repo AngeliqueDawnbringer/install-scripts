@@ -93,8 +93,8 @@ class EdgeShell(unittest.TestCase):
         self.assertIn('carrier="$prefix@$carrier_digest"',SOURCE)
         self.assertNotIn('carrier="$prefix:production"',SOURCE)
         # Exact immutable installer-only carrier, observed in signed readback.
-        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:de0d244014d353f3d19cc20b651ec416b6934dad9a402ba4640a1c187794c159'"])
-        self.assertNotIn("carrier_digest='' # HELD",SOURCE)
+        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311'"])
+        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'2c231ace752cdad750512ecda40d95e94473979569667730791462a2aa6131b9')
         self.assertIn('Invalid exact reviewed immutable Edge carrier',SOURCE)
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('exec sudo'))
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('docker compose version'))
@@ -102,14 +102,34 @@ class EdgeShell(unittest.TestCase):
         import copy
         old={'evidence':{'installer_archive_sha256':M.PREVIOUS_INSTALLER_SHA,'risk_expires_at':M.RISK_EXPIRY},'roles':['unchanged'],'installer_update':M.PREVIOUS_UPDATE}
         signed_old=M.sha(M.canonical(old))
-        ext=dict(M.PREVIOUS_UPDATE,previous_carrier=M.PREVIOUS_CARRIER,previous_carrier_sha256=M.PREVIOUS_CARRIER_SHA,previous_rich_sha256=signed_old,previous_signed_artifact_id=M.PREVIOUS_ARTIFACT_ID,previous_signed_artifact_sha256=M.PREVIOUS_ARTIFACT_SHA,previous_installer_sha256=M.PREVIOUS_INSTALLER_SHA,reviewed_at=M.PREVIOUS_UPDATE['reviewed_at']+1)
-        new=copy.deepcopy(old);new['evidence']['installer_archive_sha256']=M.ARCHIVE_PIN;new['installer_update']=ext
+        ext=dict(M.PREVIOUS_UPDATE,previous_carrier=M.PREVIOUS_CARRIER,previous_carrier_sha256=M.PREVIOUS_CARRIER_SHA,previous_rich_sha256=signed_old,previous_signed_artifact_id=M.PREVIOUS_ARTIFACT_ID,previous_signed_artifact_sha256=M.PREVIOUS_ARTIFACT_SHA,previous_installer_sha256=M.PREVIOUS_INSTALLER_SHA,reviewed_at=M.PREVIOUS_PUBLISHED_AT+1,expires_at=M.RISK_EXPIRY)
+        new=copy.deepcopy(old);new['evidence']['installer_archive_sha256']='e'*64;new['installer_update']=ext
         with patch.dict(N,PREVIOUS_RICH_SHA=signed_old):
             M.validate_installer_update(new,ext['reviewed_at']+1)
-            for field,val in [('previous_carrier','sha256:'+'f'*64),('previous_installer_sha256','f'*64),('previous_signed_artifact_id',1),('expires_at',M.RISK_EXPIRY+1),('reviewed_at',M.PREVIOUS_UPDATE['reviewed_at']-1),('role_rebuild',True)]:
+            for field,val in [('previous_carrier','sha256:'+'f'*64),('previous_installer_sha256','f'*64),('previous_signed_artifact_id',1),('expires_at',M.RISK_EXPIRY+1),('reviewed_at',M.PREVIOUS_PUBLISHED_AT),('role_rebuild',True)]:
                 with self.assertRaises(M.Hold):M.validate_installer_update(new|{'installer_update':ext|{field:val}},ext['reviewed_at']+1)
             with self.assertRaises(M.Hold):M.validate_installer_update(new|{'roles':['changed']},ext['reviewed_at']+1)
             with patch.dict(N,PREVIOUS_UPDATE=M.PREVIOUS_UPDATE|{'control_run':1}),self.assertRaises(M.Hold):M.validate_installer_update(new,ext['reviewed_at']+1)
+    def test_prior_short_expiry_historical_new_review_fresh(self):
+        import copy
+        old={'evidence':{'installer_archive_sha256':M.PREVIOUS_INSTALLER_SHA,'risk_expires_at':M.RISK_EXPIRY},'roles':['unchanged'],'installer_update':M.PREVIOUS_UPDATE}
+        signed_old=M.sha(M.canonical(old))
+        now=M.PREVIOUS_UPDATE['expires_at']+1
+        ext=dict(M.PREVIOUS_UPDATE,previous_carrier=M.PREVIOUS_CARRIER,previous_carrier_sha256=M.PREVIOUS_CARRIER_SHA,previous_rich_sha256=signed_old,previous_signed_artifact_id=M.PREVIOUS_ARTIFACT_ID,previous_signed_artifact_sha256=M.PREVIOUS_ARTIFACT_SHA,previous_installer_sha256=M.PREVIOUS_INSTALLER_SHA,reviewed_at=now,expires_at=now+3600)
+        new=copy.deepcopy(old);new['evidence']['installer_archive_sha256']='e'*64;new['installer_update']=ext
+        with patch.dict(N,PREVIOUS_RICH_SHA=signed_old):
+            M.validate_installer_update(new,now+1)
+            with self.assertRaises(M.Hold):M.validate_installer_update(new,ext['expires_at'])
+            with patch.dict(N,PREVIOUS_PUBLISHED_AT=M.PREVIOUS_UPDATE['expires_at']),self.assertRaises(M.Hold):M.validate_installer_update(new,now+1)
+    def test_held_template_refuses_before_effects(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            script=pathlib.Path(work)/'held.sh'
+            script.write_text(SOURCE.replace("carrier_digest='sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311'","carrier_digest='' # HELD"))
+            r=subprocess.run(['/bin/bash',str(script)],capture_output=True,text=True,timeout=5)
+        self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,'')
+        self.assertEqual(r.stderr.strip(),'HOLD: Invalid exact reviewed immutable Edge carrier.')
     def test_embedded_exact_public_helper(self):
         raw=SOURCE.split("cat > install-edge.py <<'EDGE_PUBLIC_HELPER'\n",1)[1].split("EDGE_PUBLIC_HELPER\n",1)[0].encode()
         self.assertEqual(raw,pathlib.Path(__file__).with_name('install-edge.py').read_bytes())
