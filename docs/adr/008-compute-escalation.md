@@ -15,6 +15,8 @@ Accepted 26 December 2026 for Dawnbringer; amended 29 December 2026 for the owne
 
 Runner labels route work. They do not isolate malicious code. Limit runner and workflow write access to trusted maintainers. Disable the validation workflow if the trust boundary changes. Never run public PRs on Drone1. Public installer CI remains hosted. A private repository without a commissioned Drone1 runner records that missing capability, then may use only the last-resort standard hosted screen/browser validation path above when exact budget, security and suite compatibility are verified. No shared persistent runner fallback or substitution to evade a required isolation boundary. Keep deployment timers, production branches and scheduled builds unchanged.
 
+For already approved repository-specific persistent Drone1 registrations and their commissioned rootless build engines, ephemeral isolation is a planned improvement rather than an expiry-based release gate. Retain all other controls, never claim ephemeral isolation when it is not established, and review capacity and improvement on 29 June 2027 (Europe/Stockholm). This date is not an expiry or automatic authorization for new registrations, shared runner identities, access, spending, or deployment. Historical assurance evidence remains immutable.
+
 Each job uses unique disposable resources. Cleanup targets only the current job. Record interrupted cleanup for operator review. Never prune the host. Roll back by disabling the additive workflow and reverting the validation files through review.
 
 ## Delivery stages and evidence
