@@ -1,0 +1,63 @@
+"""Offline tests of the exact one-command Shell frontend's embedded verifier."""
+import base64,datetime,hashlib,json,pathlib,time,unittest,types
+from unittest.mock import patch
+SOURCE=pathlib.Path(__file__).with_name('install-edge.sh').read_text()
+CODE=SOURCE.split("cat > bootstrap.py <<'PY'\n",1)[1].split("\nPY\n",1)[0]
+N={'__name__':'edge_shell_test'};exec(compile(CODE,'install-edge.sh:bootstrap','exec'),N)
+M=types.SimpleNamespace(**N)
+class EdgeShell(unittest.TestCase):
+    def fixture(self):
+        now=1780000000
+        archive=b'private synthetic bytes';pin=M.sha(archive)
+        v={'repo':M.REPO,'site':'dawnbringer-edge','branch':'staging','environment':'production','scope':M.SCOPE,'action_holds':M.HOLDS,'names':M.NAMES,'bases':[M.BASE,M.BASE],'sha':'1'*64,'evidence':'','run':42,'attempt':1,'time':now,'version':datetime.datetime.fromtimestamp(now,datetime.timezone.utc).strftime('%Y.%m.%d')+'-042.1','images':['sha256:'+'2'*64,'sha256:'+'3'*64],'image_ids':['sha256:'+'4'*64,'sha256:'+'5'*64]}
+        rich={k:v[k] for k in ('repo','branch','environment','version','sha','run','attempt','time','scope')};rich.update(holds=M.HOLDS,evidence={'installer_archive_sha256':pin},roles={role:{'package':M.NAMES[i],'manifest_digest':v['images'][i],'config_id':v['image_ids'][i]} for i,role in enumerate(('gateway','acme'))})
+        ref=M.PREFIX+'@sha256:'+'6'*64
+        return now,archive,pin,v,rich,ref
+    def obj(self,f):
+        now,a,p,v,r,ref=f;raw=M.canonical(r);v['evidence']=M.sha(raw)
+        labels={k:base64.b64encode(b).decode() for k,b in {'net.dawn.release':M.canonical(v),'net.dawn.signature':b's'*64,'net.dawn.evidence':raw,'net.dawn.installer':a}.items()}
+        return [{'RepoDigests':[ref],'Config':{'Labels':labels}}]
+    def run_case(self,f,obj=None,requested=None,verify=lambda *_:True,check=lambda *_:None):
+        now,a,p,v,r,ref=f
+        with patch.dict(N,ARCHIVE_PIN=p):return M.verify_carrier(obj or self.obj(f),requested or ref,b'key',now,verify,check)
+    def test_exact(self):
+        f=self.fixture();calls=[]
+        ref,v,a=self.run_case(f,verify=lambda *_:calls.append('signature') or True,check=lambda *_:calls.append('package'))
+        self.assertEqual((ref,v,a),(f[5],f[3],f[1]));self.assertEqual(calls,['signature','package'])
+    def test_no_package_when_bad_signature(self):
+        f=self.fixture()
+        with self.assertRaises(M.Hold):self.run_case(f,verify=lambda *_:False,check=lambda *_:self.fail('package touched'))
+    def test_wrong_digest(self):
+        f=self.fixture()
+        with self.assertRaises(M.Hold):self.run_case(f,requested=M.PREFIX+'@sha256:'+'9'*64)
+    def test_rich_substitution(self):
+        f=self.fixture();o=self.obj(f);o[0]['Config']['Labels']['net.dawn.evidence']=base64.b64encode(b'{}').decode()
+        with self.assertRaises(M.Hold):self.run_case(f,o)
+    def test_signed_foreign_role(self):
+        f=self.fixture();f[4]['roles']['gateway']['config_id']='sha256:'+'9'*64
+        with self.assertRaises(M.Hold):self.run_case(f)
+    def test_unsigned_archive_substitution(self):
+        f=self.fixture();o=self.obj(f);o[0]['Config']['Labels']['net.dawn.installer']=base64.b64encode(b'bad').decode()
+        with self.assertRaises(M.Hold):self.run_case(f,o)
+    def test_signed_unreviewed_archive(self):
+        f=self.fixture();f[4]['evidence']['installer_archive_sha256']='9'*64
+        with self.assertRaises(M.Hold):self.run_case(f)
+    def test_missing_installer(self):
+        f=self.fixture();o=self.obj(f);del o[0]['Config']['Labels']['net.dawn.installer']
+        with self.assertRaises(M.Hold):self.run_case(f,o)
+    def test_stale(self):
+        f=self.fixture();f[3]['time']-=604801
+        with self.assertRaises(M.Hold):self.run_case(f)
+    def test_seed_no_start_without_independent_pin(self):
+        f=self.fixture()
+        s=M.seed(f[5],f[3],b'key','');self.assertFalse(s['allow_start']);self.assertIsNone(s['private_inputs_sha256'])
+        s=M.seed(f[5],f[3],b'key','a'*64);self.assertTrue(s['allow_start']);self.assertEqual(s['private_inputs_sha256'],'a'*64)
+    def test_dedicated_auth(self):
+        M.auth(b'{"auths":{"ghcr.io":{"auth":"x"}}}')
+        for bad in (b'{"auths":{"ghcr.io":{"auth":"x"}},"credsStore":"pass"}',b'{"auths":{"example.com":{"auth":"x"}}}',b'{"auths":{"ghcr.io":{"auth":""}}}'):
+            with self.assertRaises(M.Hold):M.auth(bad)
+    def test_shell_guard_order(self):
+        self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py check'))
+        self.assertLess(SOURCE.index('install-edge.py check'),SOURCE.index('Type START'))
+        self.assertLess(SOURCE.index('Type START'),SOURCE.index('install-edge.py install'))
+        self.assertNotIn('systemctl stop',SOURCE);self.assertNotIn('iptables',SOURCE)

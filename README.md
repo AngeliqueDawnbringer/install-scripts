@@ -649,47 +649,33 @@ Single checks exit 2 if the core broker cannot be measured.
 
 ## Private Edge first installation (signed detection-only release)
 
-The public launcher is `install-edge.py`. It contains no private site routes,
-certificate material, service credentials or signing key. Obtain the exact
-independently reviewed **private** installer tar.gz and its separately supplied
-SHA256, actual signed immutable Edge release, and owner-approved root-private
-commissioning inputs from the Edge release owner. Do not fetch a private
-installer from an unverified branch or use a floating registry tag. The
-private installer verifies the release signature against the separately
-commissioned public key and verifies its exact source, image, routes,
-certificate/Cloudflare/mTLS inputs, container boundary and health before
-starting. A missing or incompatible release, certificate, route or trust
-receipt is a hold; no substitute image or package is installed.
-
-From the verified public installer source, run (replace paths and the
-independently supplied full archive SHA256):
+Download the reviewed `install-edge.sh` and verify its SHA256 against the
+reviewed installer release. Use the same public signing key and locally entered
+GHCR read-only credentials pattern as the other signed installers:
 
 ```bash
-sudo /usr/bin/python3 -I install-edge.py check /root/edge-installer.tar.gz "$EDGE_INSTALLER_SHA256" /etc/dawn-edge/commission.json
-sudo /usr/bin/python3 -I install-edge.py install /root/edge-installer.tar.gz "$EDGE_INSTALLER_SHA256" /etc/dawn-edge/commission.json
+sudo bash install-edge.sh --der "$K"
 ```
 
-Check first, complete the owner's separate actual start approval, and run
-install only when all required prerequisites and ports are available. The
-private archive's exact file list/manifest and independent archive SHA are
-verified before private code is executed from a root-private temporary
-directory. Existing GHCR read-only credentials and private commissioning
-files are prepared separately; never put them in this public checkout.
-No host package, firewall, sysctl, incumbent service, certificate-renewal
-or automatic updater changes are made by this launcher. The private
-installer owns the single stable `dawn-edge` Docker gateway, using the
-signed date-build tag. ACME is a separate dormant utility, not started by
-the first-install action.
+The shell checks the independently commissioned Edge public key, pulls the
+private signed carrier, verifies its immutable release, rich evidence and
+reviewed private package, and prepares local commissioning data automatically.
+No private route data, credentials or signing key are in the public installer.
+A missing signed carrier or independently approved private-input receipt holds
+before starting. If the private inputs have not yet been independently
+approved, the installer prepares a root-private review proposal and stops.
+Use the same reviewed command after that approval; never approve a measured
+hash merely because it was printed.
 
-The incumbent service handover is manual and outside this installer.
-After a healthy actual Edge start, independently check the expected
-sites, TLS, broker mTLS and protected routes. Verify the exact managed
-container with `sudo docker ps --filter name=^/dawn-edge$`. For a failed
-cutover, **only after confirming it is the exact newly installed Edge
-container**, stop that container with `sudo docker stop dawn-edge` and
-the owner restores the previous service manually. Do not delete images,
-volumes or private receipts. A stopped container is not a new successful
-installation; use the independently reviewed current Edge lifecycle/start
-procedure before restarting it. Do not run this fresh installer against an
-existing Edge installation. Never restart or reconfigure the incumbent
-through this launcher.
+Only after preflight passes, and if the owner chooses the cutover, manually
+stop the incumbent in a separate terminal. The installer asks for explicit
+START; it never stops, reconfigures, renews certificates for or modifies the
+incumbent, firewall or host settings. The single stable `dawn-edge` Docker
+gateway uses the signed date-build tag. ACME stays dormant. Verify actual
+sites, TLS, broker mTLS and protected routes after the start. If rollback is
+needed, confirm the exact newly installed Edge container, stop it with
+`sudo docker stop dawn-edge` and manually restore the incumbent. Preserve
+images, volumes and private receipts. Do not rerun this first-install command
+against an existing Edge installation.
+
+See [standard production installer interface](docs/adr/standard-production-installer-interface.md).

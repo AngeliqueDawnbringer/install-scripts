@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import new
 from test_edge_installer import EdgeLauncher  # register public Edge launcher in existing offline suite
+from test_edge_shell import EdgeShell
 
 class Staging(unittest.TestCase):
     def setUp(self):
