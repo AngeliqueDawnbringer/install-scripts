@@ -1,23 +1,19 @@
 #!/bin/bash
-# First Edge installation, signed private release, owner-managed handover.
+# Standard Edge installation from the signed private release.
 set +x
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8
 die() { echo "HOLD: $*" >&2; exit 1; }
-if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
 # Independently owner-commissioned public key; not a secret. The normal
 # download needs no argument or interactive fingerprint confirmation.
 key_der='MCowBQYDK2VwAyEApMCKPpEhQM7SFZ+wxlTrwH6hypyg339sgYPSTo496H0='
-carrier_digest=''
-if (( $# )); then
-    [[ $# == 2 ]] || die 'Use sudo bash edge.sh (or --carrier sha256:<reviewed digest>).'
-    case "$1" in
-      --der) [[ $2 == "$key_der" ]] || die 'Edge public key differs from the reviewed pin.' ;;
-      --carrier) [[ $2 =~ ^sha256:[a-f0-9]{64}$ && $2 != sha256:0000000000000000000000000000000000000000000000000000000000000000 ]] || die 'Expected exact reviewed immutable carrier digest.'; carrier_digest=$2 ;;
-      *) die 'Use sudo bash edge.sh (or --carrier sha256:<reviewed digest>).' ;;
-    esac
-fi
+carrier_digest='sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26'
+[[ $carrier_digest =~ ^sha256:[a-f0-9]{64}$ && $carrier_digest != sha256:$(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge carrier.'
+pin='45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c'
+[[ $pin =~ ^[a-f0-9]{64}$ && $pin != $(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge installer archive.'
+if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
+(( $# == 0 )) || die 'Use sudo bash edge.sh.'
 for tool in docker openssl python3 flock; do command -v "$tool" >/dev/null || die "Missing $tool"; done
 [[ $(uname -m) == x86_64 && -e /etc/debian_version ]] || die 'Requires amd64 Debian.'
 unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_AUTH_CONFIG
@@ -34,8 +30,7 @@ echo 'c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e  public.d
 openssl pkey -pubin -inform DER -in public.der -out public.pem
 echo 'f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36  public.pem' | sha256sum --strict -c -
 prefix=ghcr.io/angeliquedawnbringer/dawn-edge-release
-carrier="$prefix:production"
-[[ -z $carrier_digest ]] || carrier="$prefix@$carrier_digest"
+carrier="$prefix@$carrier_digest"
 # Exact reviewed public extractor, embedded so the normal installer is one
 # downloadable file. This contains no private package or route content.
 cat > install-edge.py <<'EDGE_PUBLIC_HELPER'
@@ -61,7 +56,8 @@ import tarfile
 
 FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
-    "edge/sites.py","edge/transaction.py"))
+    "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
+    "dawn-edge-production.service","dawn-edge-production.timer"))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
 MAX_MEMBER=1024*1024
@@ -127,17 +123,6 @@ def read_bundle(path):
          "Private archive changed while reading")
     return raw
 
-def commission_path(path):
-    p=Path(path).absolute()
-    need(p.resolve(strict=True)==p and not p.is_symlink(),"Commissioning path contains a symlink")
-    st=p.lstat()
-    need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and not stat.S_IMODE(st.st_mode)&0o077 and 0<st.st_size<=262144,
-         "Commissioning file must already be root-private")
-    for parent in p.parents:
-        st=parent.lstat()
-        need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not stat.S_IMODE(st.st_mode)&0o022,"Unsafe commissioning parent")
-    return p
-
 def extract(folder,contents):
     # New root-private temporary directory; paths are fixed and have already
     # been validated. Never use TarFile.extract/extractall.
@@ -149,25 +134,24 @@ def extract(folder,contents):
             f.write(contents[name])
         need(sha(dest.read_bytes())==sha(contents[name]),"Extracted installer bytes differ")
 
-def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,commission_check=commission_path,temp_root="/run"):
+def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("check","install"))
     parser.add_argument("bundle",type=Path)
     parser.add_argument("sha256",help="Independent exact private archive SHA256, not taken from the archive")
-    parser.add_argument("commission",type=Path)
+    parser.add_argument("carrier")
     a=parser.parse_args(argv)
     try:
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
-        commission=commission_check(a.commission)
+        need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")
         os.umask(0o077)
         with tempfile.TemporaryDirectory(prefix="dawn-edge-installer-",dir=temp_root) as tmp:
             root=Path(tmp);extract(root,contents)
             # Direct exact source execution; no normal import/cache, no shell,
             # no caller environment. The private reviewed adapter re-verifies
-            # its source pins, commission, carrier, image and all host inputs.
-            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.action,str(commission)],env=ENV,cwd=str(root),check=False)
-            need(type(result.returncode) is int and result.returncode==0,"Private installer held; inspect its local diagnostic")
+            # its source pins, carrier, image and all host inputs.
+            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.carrier],env=ENV,cwd=str(root),check=False)
+            need(type(result.returncode) is int and result.returncode==0,"Private installer held; see fixed phase above")
         return 0
     except (Hold,OSError) as exc:
         # Never print raw provider output or private paths/content.
@@ -178,7 +162,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,commission_check=commi
 if __name__=="__main__":
     raise SystemExit(main())
 EDGE_PUBLIC_HELPER
-echo "beb0556a82e8e838203f89c78b1cf6ee4784a7afb2f59dbad41813978da532f3  install-edge.py" | sha256sum --strict -c -
+echo "2ae96e8c548c02c70c1fd611652db9a151304849d4f02003ff5fcd209e8d3687  install-edge.py" | sha256sum --strict -c -
 # The embedded verifier is public-safe: no route data, keys or private package.
 cat > bootstrap.py <<'PY'
 import base64,datetime,hashlib,json,os,re,stat,subprocess,sys,time
@@ -194,9 +178,9 @@ ETC=Path('/etc/dawn-edge')
 ROOT_DOCKER=Path('/root/.docker/config.json')
 # Independent reviewed private byte identity. Update only by ordinary reviewed
 # public source change; a signed but unreviewed archive is not executable.
-ARCHIVE_PIN='e1ca5f7ef6b1208949b2767be1d33a053d580566b073c30806482165f8b7dfc0'
+ARCHIVE_PIN='45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c'
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
-HELPER_PIN='beb0556a82e8e838203f89c78b1cf6ee4784a7afb2f59dbad41813978da532f3'
+HELPER_PIN='2ae96e8c548c02c70c1fd611652db9a151304849d4f02003ff5fcd209e8d3687'
 ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8'}
 class Hold(ValueError): pass
 def need(ok):
@@ -227,12 +211,47 @@ def validate_carrier(raw,now):
     for k in ('images','image_ids'):
         need(type(v[k]) is list and len(v[k])==2 and all(digest(x) for x in v[k]) and len(set(v[k]))==2)
     return v
+ORIGINAL_TARGET='425ad623cf6ce0016f25bae32568493d472e9d7f5a1051317efea0219545b27e'
+ORIGINAL_ASSURANCE_ID=18110619016
+ORIGINAL_ASSURANCE_SHA='6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153'
+PREVIOUS_STAGE='17cb653a0dfa6c2b8428d0c44d6408f7da2fc4172a2707ef33db130a83b7670b'
+PREVIOUS_RUN=52549446650
+PREVIOUS_JOB=162587747018
+PREVIOUS_ARTIFACT_ID=18157151639
+PREVIOUS_ARTIFACT_SIZE=4852
+PREVIOUS_ARTIFACT_SHA='103e9c2719719c01e888ed2869fbab7ecf9996d41598aa16e802cbcfc17467d2'
+PREVIOUS_CARRIER='sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311'
+PREVIOUS_CARRIER_SHA='9e3d14e6f7fa5e7f7678debbae65c234914c4b1a6c6a051668211ffa58dfdc4b'
+PREVIOUS_RICH_SHA='93cd1a05b6c59063a5a5844baa7b49638bd557b355a1ca7edee2064af3c70636'
+PREVIOUS_INSTALLER_SHA='2c231ace752cdad750512ecda40d95e94473979569667730791462a2aa6131b9'
+PEM_SHA='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
+DER_SHA='c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e'
+RISK_EXPIRY=1799110882
+# Exact prior signed carrier update; reconstruct its actual canonical rich bytes.
+PREVIOUS_UPDATE={'control_revision': '17cb653a0dfa6c2b8428d0c44d6408f7da2fc4172a2707ef33db130a83b7670b', 'control_run': 52549446650, 'expires_at': 1799110882, 'installer_native_artifact_id': 18156915730, 'installer_native_artifact_sha256': '2b8bd6c5b20c11052a369aca8355c02c7dba2e747139a0b4254ae17e157119dc', 'installer_review_sha256': '7c153d995a1557e871332e88ec290d7def201b82ca066554a07b5f7930c6fc94', 'original_assurance_artifact_id': 18110619016, 'original_assurance_sha256': '6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153', 'previous_carrier': 'sha256:de0d244014d353f3d19cc20b651ec416b6934dad9a402ba4640a1c187794c159', 'previous_carrier_sha256': '58cecfbaa27e873e36b2b9732852d0827b5a07bc53fb2f6b2a4997d1c00a2eb7', 'previous_installer_sha256': 'c29ce307f629e7734996edbec955eafce2ad1a27fc1c6da7025adb3009c68e45', 'previous_rich_sha256': '99413ab26bf2630b0a5aa39a0ce4908dbef613d4ad8071883adb08f0617ac872', 'previous_signed_artifact_id': 18153296561, 'previous_signed_artifact_sha256': 'f728f48be2bb526905e0be16998807aecc2d3579be323f09ab222e8101274e97', 'reviewed_at': 1798557057, 'role_rebuild': False, 'role_rescan': False, 'schema': 'edge-installer-only-update-v1'}
+PREVIOUS_PUBLISHED_AT=1798557199
+def validate_installer_update(rich,now,fresh=True):
+    ext=rich.get('installer_update')
+    def require(ok):
+        if not ok: raise Hold('Exact installer-only association unproved')
+    require(type(ext) is dict and set(ext)=={'previous_signed_artifact_id', 'role_rescan', 'role_rebuild', 'installer_native_artifact_sha256', 'control_run', 'expires_at', 'previous_signed_artifact_sha256', 'installer_review_sha256', 'original_assurance_artifact_id', 'previous_installer_sha256', 'previous_carrier_sha256', 'previous_rich_sha256', 'original_assurance_sha256', 'previous_carrier', 'control_revision', 'installer_native_artifact_id', 'reviewed_at', 'schema'})
+    require(ext['schema']=='edge-installer-only-update-v1' and ext['previous_carrier']==PREVIOUS_CARRIER and ext['previous_rich_sha256']==PREVIOUS_RICH_SHA and ext['previous_carrier_sha256']==PREVIOUS_CARRIER_SHA and ext['previous_signed_artifact_id']==PREVIOUS_ARTIFACT_ID and ext['previous_signed_artifact_sha256']==PREVIOUS_ARTIFACT_SHA and ext['original_assurance_artifact_id']==ORIGINAL_ASSURANCE_ID and ext['original_assurance_sha256']==ORIGINAL_ASSURANCE_SHA and ext['previous_installer_sha256']==PREVIOUS_INSTALLER_SHA)
+    require(all(type(ext[k]) is str and re.fullmatch(r'(?!0+$)[a-f0-9]{64}',ext[k]) for k in ('installer_review_sha256','installer_native_artifact_sha256','control_revision')) and all(type(ext[k]) is int and ext[k]>0 for k in ('installer_native_artifact_id','control_run','reviewed_at','expires_at')))
+    # The immediate prior #17 review was valid when signed;
+    # its immutable historical expiry is not a new review's ceiling.
+    require(PREVIOUS_UPDATE['reviewed_at']<=PREVIOUS_PUBLISHED_AT<PREVIOUS_UPDATE['expires_at']<=RISK_EXPIRY)
+    require(PREVIOUS_PUBLISHED_AT<ext['reviewed_at']<=now+300 and ext['reviewed_at']<ext['expires_at']<=RISK_EXPIRY and (not fresh or now<ext['expires_at']) and ext['role_rebuild'] is False and ext['role_rescan'] is False)
+    evidence=rich.get('evidence')
+    require(type(evidence) is dict and type(evidence.get('installer_archive_sha256')) is str and re.fullmatch(r'(?!0+$)[a-f0-9]{64}',evidence['installer_archive_sha256']) and evidence['installer_archive_sha256']!=PREVIOUS_INSTALLER_SHA and evidence.get('risk_expires_at')==RISK_EXPIRY)
+    old=dict(rich);old['installer_update']=PREVIOUS_UPDATE;old['evidence']=dict(evidence,installer_archive_sha256=PREVIOUS_INSTALLER_SHA)
+    require(sha(json.dumps(old,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode())==PREVIOUS_RICH_SHA)
+
 def verify_carrier(obj,requested,key,now,verify,bundle_check):
     need(type(obj) is list and len(obj)==1 and type(obj[0]) is dict)
     row=obj[0];refs=row.get('RepoDigests')
     need(type(refs) is list and all(type(x) is str for x in refs) and len(set(refs))==len(refs))
     own=[x for x in refs if x.startswith(PREFIX+'@')]
-    need(len(own)==1 and digest(own[0].split('@',1)[1]) and (requested==PREFIX+':production' or requested==own[0]))
+    need(len(own)==1 and digest(own[0].split('@',1)[1]) and requested==own[0])
     labels=row['Config']['Labels'];need(type(labels) is dict)
     raw=decode(labels,'net.dawn.release',65536);sig=decode(labels,'net.dawn.signature',64);need(len(sig)==64)
     need(verify(raw,sig,key) is True) # before any archive decode or extraction
@@ -244,6 +263,7 @@ def verify_carrier(obj,requested,key,now,verify,bundle_check):
     roles=rich.get('roles');need(type(roles) is dict and set(roles)=={'gateway','acme'})
     for i,role in enumerate(('gateway','acme')):
         r=roles[role];need(type(r) is dict and r.get('package')==NAMES[i] and r.get('manifest_digest')==v['images'][i] and r.get('config_id')==v['image_ids'][i])
+    validate_installer_update(rich,now)
     evidence=rich.get('evidence');need(type(evidence) is dict and evidence.get('installer_archive_sha256')==ARCHIVE_PIN)
     # Exact current signed risk scope: never infer a fresh seven-day window
     # from carrier creation. This reviewed cutoff cannot be extended by a
@@ -272,11 +292,6 @@ def put_same(path,raw):
 def auth(raw):
     cfg=strict(raw);need(type(cfg) is dict and set(cfg)=={'auths'} and type(cfg['auths']) is dict and set(cfg['auths'])=={'ghcr.io'})
     a=cfg['auths']['ghcr.io'];need(type(a) is dict and set(a)=={'auth'} and type(a['auth']) is str and bool(a['auth']))
-def seed(carrier,v,key):
-    # The final reviewed private adapter alone derives and rechecks the
-    # exact owner-authorized managed source proof. No public seed supplies
-    # private content, arbitrary paths or a self-measured approval hash.
-    return {'schema':'edge-commission-seed-v3','carrier':carrier,'public_key':str(ETC/'public.pem'),'public_key_sha256':sha(key),'bases':v['bases'],'revision':v['sha'],'evidence_sha256':v['evidence'],'private_inputs':None,'private_inputs_sha256':None,'allow_start':True}
 def root_ghcr(raw):
     # Owner explicitly authorizes reuse of the existing root-local GHCR
     # read package credential. Copy ONLY an inline GHCR auth value. Never
@@ -320,15 +335,14 @@ def main(requested):
     for name in ('cli-plugins','config.json.bak'):
         need(not (ETC/name).exists() and not (ETC/name).is_symlink())
     put_same(ETC/'public.pem',key);put_same(ETC/'config.json',config)
-    content=canonical(seed(ref,v,key))+b'\n'
-    seedpath=ETC/('seed-'+sha(content)+'.json');put_same(seedpath,content)
-    Path('private.tar.gz').write_bytes(archive);Path('seed-path').write_text(str(seedpath))
+    need(ref==requested)
+    Path('private.tar.gz').write_bytes(archive)
     print('Verified signed Edge release '+v['version'])
 if __name__=='__main__':
     try:
         if sys.argv[1:]==['prepare-local']:raise SystemExit(prepare_local())
         main(*sys.argv[1:])
-    except Exception:raise SystemExit('HOLD: exact signed release, private archive or commissioning prerequisite failed') from None
+    except Exception:raise SystemExit('HOLD: exact signed release, private archive or local prerequisite failed') from None
 PY
 # Reuse the exact existing dedicated Edge credential, or only the explicitly
 # owner-authorized inline GHCR entry from the protected root Docker config.
@@ -336,7 +350,7 @@ PY
 if /usr/bin/python3 -I -B bootstrap.py prepare-local; then :
 else
     status=$?
-    [[ $status == 3 ]] || die 'Existing Edge commissioning or credential receipt is invalid.'
+    [[ $status == 3 ]] || die 'Existing Edge credential receipt is invalid.'
     read -r -s -p 'GHCR read:packages token: ' pat </dev/tty
     echo
     [[ -n $pat && $pat != github_pat_* ]] || die 'Use a classic package pull token.'
@@ -346,19 +360,7 @@ fi
 docker pull "$carrier" || die 'No signed Edge production carrier available; nothing installed.'
 docker image inspect "$carrier" > carrier.json
 /usr/bin/python3 -I -B bootstrap.py "$carrier"
-seed=$(cat seed-path)
-pin=$(sha256sum private.tar.gz);pin=${pin%% *}
-# Check first; the exact private adapter derives only the owner-approved
-# managed inputs and rechecks them. Missing or incompatible evidence holds.
-if ! /usr/bin/python3 -I -B install-edge.py check "$work/private.tar.gz" "$pin" "$seed"; then
-    die 'Preflight held. Do not stop or change the incumbent service.'
-fi
-echo 'Preflight passed. If you choose to proceed, manually stop the incumbent now in another terminal. This installer never stops it.'
-read -r -p 'Existing owner-approved fresh Edge start, ports free? Type START: ' answer </dev/tty
-[[ $answer == START ]] || die 'Cancelled; no Edge start.'
-# Recheck the exact same signed release against the current clock immediately
-# before entering the private installer. Never start under expired admission.
-# Any hold after the owner's manual stop requires their manual rollback.
-/usr/bin/python3 -I -B bootstrap.py "$carrier"
-[[ $(cat seed-path) == "$seed" ]] || die 'Exact checked seed changed.'
-/usr/bin/python3 -I -B install-edge.py install "$work/private.tar.gz" "$pin" "$seed"
+# Independently reviewed archive pin, also bound by signed carrier.
+
+printf '%s  %s\n' "$pin" private.tar.gz | sha256sum --strict -c -
+/usr/bin/python3 -I -B install-edge.py "$work/private.tar.gz" "$pin" "$carrier"
