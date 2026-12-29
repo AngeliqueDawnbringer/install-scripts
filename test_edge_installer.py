@@ -81,3 +81,13 @@ class EdgeLauncher(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(M.main([str(b),M.sha(raw),"ghcr.io/angeliquedawnbringer/dawn-edge-release@sha256:"+"1"*64],uid=lambda:0,runner=lambda *_a,**_k:types.SimpleNamespace(returncode=9),temp_root=td),1)
 if __name__=="__main__":unittest.main()
+
+
+class RouteArchiveMembership(unittest.TestCase):
+    def test_exact_route_member_pin_is_not_generic(self):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('compat',pathlib.Path(__file__).with_name('install-edge.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+        self.assertEqual(m.ROUTE_FILES-m.FILES,{'route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'})
+        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'984031109855ad41e40689d96a786baa7575aa78fa60547eef53a0761f5e5b2f')
+        with tempfile.TemporaryDirectory() as td:
+            self.assertRaises(m.Hold,m.extract,pathlib.Path(td),{'foreign.py':b'x'})
