@@ -646,3 +646,37 @@ release.json in that order. A null result means no stable measurement. A receipt
 an earlier deployment step and cannot establish current health, routing or worker activity.
 The recorded revision may advance without a change to the running image.
 Single checks exit 2 if the core broker cannot be measured.
+
+## Private Edge first installation (signed detection-only release)
+
+Download the reviewed `install-edge.sh` and verify its SHA256 against the
+reviewed installer release. The independently commissioned public signing key is already pinned in
+the reviewed installer; no key argument or fingerprint prompt is needed:
+
+```bash
+sudo bash edge.sh
+```
+
+Save the downloaded `install-edge.sh` as `edge.sh` if desired. The shell checks
+the exact pinned Edge public key, reuses an existing dedicated Edge registry
+credential or the owner-authorized inline GHCR credential from the protected
+root Docker configuration (no other credentials or settings), and asks for
+one hidden read-only token only if neither exists. It pulls the exact immutable
+signed carrier, verifies its release, rich evidence and private installer archive,
+and derives approved local configuration inside that private installer.
+No digest argument, commissioning descriptor, extra START prompt, private route
+data, credential or signing key is supplied through the public installer.
+
+Edge is a drop-in replacement. The installer does not inspect, stop or
+reconfigure the incumbent or probe port occupancy. Docker uses the signed
+`restart: unless-stopped` policy and owns binding/retry behavior; the operator
+controls the incumbent separately. An installed/restarting gateway is not
+evidence of operational health. Verify actual sites, TLS, broker mTLS and
+protected routes once healthy. The single stable `dawn-edge` Docker gateway
+uses the signed date-build tag. ACME stays dormant. If rollback is needed,
+confirm the exact newly installed Edge container, stop it with
+`sudo docker stop dawn-edge` and manually restore the incumbent. Preserve
+images, volumes and private receipts. An existing Edge installation is not
+overwritten by this initial installer.
+
+See [standard production installer interface](docs/adr/standard-production-installer-interface.md).
