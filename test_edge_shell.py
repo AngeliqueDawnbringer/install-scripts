@@ -19,7 +19,8 @@ class EdgeShell(unittest.TestCase):
         return [{'RepoDigests':[ref],'Config':{'Labels':labels}}]
     def run_case(self,f,obj=None,requested=None,verify=lambda *_:True,check=lambda *_:None):
         now,a,p,v,r,ref=f
-        with patch.dict(N,ARCHIVE_PIN=p):return M.verify_carrier(obj or self.obj(f),requested or ref,b'key',now,verify,check)
+        with patch.dict(N,ARCHIVE_PIN=p),patch.dict(N,validate_installer_update=lambda *_:None):
+            return M.verify_carrier(obj or self.obj(f),requested or ref,b'key',now,verify,check)
     def test_exact(self):
         f=self.fixture();calls=[]
         ref,v,a=self.run_case(f,verify=lambda *_:calls.append('signature') or True,check=lambda *_:calls.append('package'))
@@ -58,7 +59,7 @@ class EdgeShell(unittest.TestCase):
         obj=self.obj(f);now=f[4]['evidence']['risk_expires_at']
         # Make signed issue time sufficiently recent; exact cutoff boundary
         # must fail even though carrier freshness itself still passes.
-        with patch.dict(N,ARCHIVE_PIN=f[2]):
+        with patch.dict(N,ARCHIVE_PIN=f[2]),patch.dict(N,validate_installer_update=lambda *_:None):
             with self.assertRaises(M.Hold):M.verify_carrier(obj,f[5],b'key',now,lambda *_:True,lambda *_:self.fail('package touched'))
     def test_missing_invalid_or_extended_expiry(self):
         for bad in (None,True,1799110882.0,'1799110882',0,1799110883):
@@ -66,13 +67,10 @@ class EdgeShell(unittest.TestCase):
             if bad is None:del f[4]['evidence']['risk_expires_at']
             else:f[4]['evidence']['risk_expires_at']=bad
             with self.assertRaises(M.Hold):self.run_case(f,check=lambda *_:self.fail('package touched'))
-    def test_seed_exact_reviewed_managed_scope(self):
-        f=self.fixture();s=M.seed(f[5],f[3],b'key')
-        self.assertEqual(s['schema'],'edge-commission-seed-v3')
-        self.assertIsNone(s['private_inputs_sha256']);self.assertIsNone(s['private_inputs'])
-        self.assertTrue(s['allow_start'])
-        self.assertEqual(set(s),{'schema','carrier','public_key','public_key_sha256','bases','revision','evidence_sha256','private_inputs','private_inputs_sha256','allow_start'})
-        self.assertEqual(s['carrier'],f[5]);self.assertEqual(s['evidence_sha256'],f[3]['evidence'])
+    def test_no_legacy_commissioning_descriptor(self):
+        self.assertFalse(hasattr(M,'seed'))
+        for term in ('edge-commission-seed','seed-path','install-edge.py check','Type START'):
+            self.assertNotIn(term,SOURCE)
     def test_dedicated_auth(self):
         M.auth(b'{"auths":{"ghcr.io":{"auth":"x"}}}')
         for bad in (b'{"auths":{"ghcr.io":{"auth":"x"}},"credsStore":"pass"}',b'{"auths":{"example.com":{"auth":"x"}}}',b'{"auths":{"ghcr.io":{"auth":""}}}'):
@@ -91,10 +89,13 @@ class EdgeShell(unittest.TestCase):
         self.assertIn('c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e',SOURCE)
         self.assertEqual(M.KEY_PIN,'f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36')
     def test_normal_no_args_immutable_carrier(self):
-        self.assertIn("carrier_digest='sha256:3caafbc9e75d40d5d3b9a09ed6f2a04e818a2df25dc25fd01d524fea02086ad7'",SOURCE)
+        self.assertIn('(( $# == 0 ))',SOURCE)
         self.assertIn('carrier="$prefix@$carrier_digest"',SOURCE)
         self.assertNotIn('carrier="$prefix:production"',SOURCE)
-        self.assertNotIn("carrier_digest=''",SOURCE)
+        # Exact immutable installer-only carrier, observed in signed readback.
+        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:5ca86716c5bbe4eadb40d7b38c911713e24f723d2274525498008f541d48f00f'"])
+        self.assertNotIn("carrier_digest='' # HELD",SOURCE)
+        self.assertIn('Invalid exact reviewed immutable Edge carrier',SOURCE)
     def test_embedded_exact_public_helper(self):
         raw=SOURCE.split("cat > install-edge.py <<'EDGE_PUBLIC_HELPER'\n",1)[1].split("EDGE_PUBLIC_HELPER\n",1)[0].encode()
         self.assertEqual(raw,pathlib.Path(__file__).with_name('install-edge.py').read_bytes())
@@ -102,18 +103,17 @@ class EdgeShell(unittest.TestCase):
         ns={'__name__':'embedded_helper'};exec(compile(raw,'install-edge.py','exec'),ns)
         self.assertEqual(ns['FILES'],{'install-edge.py','edge/controller.py','edge/decisions.json','edge/ownership.json','edge/release.py','edge/retired.json','edge/runtime.py','edge/sites.py','edge/transaction.py'})
     def test_shell_guard_order(self):
-        self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py check'))
-        self.assertLess(SOURCE.index('install-edge.py check'),SOURCE.rindex('bootstrap.py "$carrier"'))
-        self.assertLess(SOURCE.rindex('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py install'))
-        self.assertNotIn('Type START',SOURCE)
-        self.assertNotIn('manually stop',SOURCE)
-        self.assertNotIn('systemctl stop',SOURCE);self.assertNotIn('iptables',SOURCE)
+        self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py "$work/private.tar.gz"'))
+        self.assertEqual(SOURCE.count('bootstrap.py "$carrier"'),1)
+        self.assertEqual(SOURCE.count('install-edge.py "$work/private.tar.gz"'),1)
+        for term in ('Type START','manually stop','systemctl stop','iptables','install-edge.py check','seed-path'):
+            self.assertNotIn(term,SOURCE)
     def test_only_missing_credential_prompt_and_pinned_archive(self):
         prompts=[line for line in SOURCE.splitlines() if 'read -r' in line]
         self.assertEqual(len(prompts),1)
         self.assertIn('GHCR read:packages token',prompts[0])
         self.assertIn("pin='"+M.ARCHIVE_PIN+"'",SOURCE)
-        self.assertEqual(SOURCE.count('sha256sum --strict -c -'),5)
+        self.assertEqual(SOURCE.count('sha256sum --strict -c -'),4)
         self.assertNotIn('pin=$(sha256sum',SOURCE)
-        self.assertLess(SOURCE.index("pin='"+M.ARCHIVE_PIN+"'"),SOURCE.index('install-edge.py check'))
-        self.assertLess(SOURCE.rindex('sha256sum --strict -c -'),SOURCE.index('install-edge.py install'))
+        self.assertLess(SOURCE.index("pin='"+M.ARCHIVE_PIN+"'"),SOURCE.index('install-edge.py "$work/private.tar.gz"'))
+        self.assertLess(SOURCE.rindex('sha256sum --strict -c -'),SOURCE.index('install-edge.py "$work/private.tar.gz"'))
