@@ -8,9 +8,9 @@ die() { echo "HOLD: $*" >&2; exit 1; }
 # Independently owner-commissioned public key; not a secret. The normal
 # download needs no argument or interactive fingerprint confirmation.
 key_der='MCowBQYDK2VwAyEApMCKPpEhQM7SFZ+wxlTrwH6hypyg339sgYPSTo496H0='
-carrier_digest='sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311'
+carrier_digest='sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26'
 [[ $carrier_digest =~ ^sha256:[a-f0-9]{64}$ && $carrier_digest != sha256:$(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge carrier.'
-pin='2c231ace752cdad750512ecda40d95e94473979569667730791462a2aa6131b9'
+pin='45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c'
 [[ $pin =~ ^[a-f0-9]{64}$ && $pin != $(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge installer archive.'
 if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
 (( $# == 0 )) || die 'Use sudo bash edge.sh.'
@@ -56,7 +56,8 @@ import tarfile
 
 FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
-    "edge/sites.py","edge/transaction.py"))
+    "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
+    "dawn-edge-production.service","dawn-edge-production.timer"))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
 MAX_MEMBER=1024*1024
@@ -161,7 +162,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
 if __name__=="__main__":
     raise SystemExit(main())
 EDGE_PUBLIC_HELPER
-echo "4f8734c8fa401ee3b3c71bdf4b5f8c3f74f51fb11a0685c3a7e2b701e7f9a787  install-edge.py" | sha256sum --strict -c -
+echo "2ae96e8c548c02c70c1fd611652db9a151304849d4f02003ff5fcd209e8d3687  install-edge.py" | sha256sum --strict -c -
 # The embedded verifier is public-safe: no route data, keys or private package.
 cat > bootstrap.py <<'PY'
 import base64,datetime,hashlib,json,os,re,stat,subprocess,sys,time
@@ -177,9 +178,9 @@ ETC=Path('/etc/dawn-edge')
 ROOT_DOCKER=Path('/root/.docker/config.json')
 # Independent reviewed private byte identity. Update only by ordinary reviewed
 # public source change; a signed but unreviewed archive is not executable.
-ARCHIVE_PIN='2c231ace752cdad750512ecda40d95e94473979569667730791462a2aa6131b9'
+ARCHIVE_PIN='45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c'
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
-HELPER_PIN='4f8734c8fa401ee3b3c71bdf4b5f8c3f74f51fb11a0685c3a7e2b701e7f9a787'
+HELPER_PIN='2ae96e8c548c02c70c1fd611652db9a151304849d4f02003ff5fcd209e8d3687'
 ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8'}
 class Hold(ValueError): pass
 def need(ok):
@@ -213,22 +214,22 @@ def validate_carrier(raw,now):
 ORIGINAL_TARGET='425ad623cf6ce0016f25bae32568493d472e9d7f5a1051317efea0219545b27e'
 ORIGINAL_ASSURANCE_ID=18110619016
 ORIGINAL_ASSURANCE_SHA='6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153'
-PREVIOUS_STAGE='5adc19ad02a8b1a7ba9a0d7024040def7a38aa589feb03be8f898eb3dc0afc55'
-PREVIOUS_RUN=52541450572
-PREVIOUS_JOB=162560152050
-PREVIOUS_ARTIFACT_ID=18153296561
-PREVIOUS_ARTIFACT_SIZE=4851
-PREVIOUS_ARTIFACT_SHA='f728f48be2bb526905e0be16998807aecc2d3579be323f09ab222e8101274e97'
-PREVIOUS_CARRIER='sha256:de0d244014d353f3d19cc20b651ec416b6934dad9a402ba4640a1c187794c159'
-PREVIOUS_CARRIER_SHA='58cecfbaa27e873e36b2b9732852d0827b5a07bc53fb2f6b2a4997d1c00a2eb7'
-PREVIOUS_RICH_SHA='99413ab26bf2630b0a5aa39a0ce4908dbef613d4ad8071883adb08f0617ac872'
-PREVIOUS_INSTALLER_SHA='c29ce307f629e7734996edbec955eafce2ad1a27fc1c6da7025adb3009c68e45'
+PREVIOUS_STAGE='17cb653a0dfa6c2b8428d0c44d6408f7da2fc4172a2707ef33db130a83b7670b'
+PREVIOUS_RUN=52549446650
+PREVIOUS_JOB=162587747018
+PREVIOUS_ARTIFACT_ID=18157151639
+PREVIOUS_ARTIFACT_SIZE=4852
+PREVIOUS_ARTIFACT_SHA='103e9c2719719c01e888ed2869fbab7ecf9996d41598aa16e802cbcfc17467d2'
+PREVIOUS_CARRIER='sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311'
+PREVIOUS_CARRIER_SHA='9e3d14e6f7fa5e7f7678debbae65c234914c4b1a6c6a051668211ffa58dfdc4b'
+PREVIOUS_RICH_SHA='93cd1a05b6c59063a5a5844baa7b49638bd557b355a1ca7edee2064af3c70636'
+PREVIOUS_INSTALLER_SHA='2c231ace752cdad750512ecda40d95e94473979569667730791462a2aa6131b9'
 PEM_SHA='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
 DER_SHA='c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e'
 RISK_EXPIRY=1799110882
 # Exact prior signed carrier update; reconstruct its actual canonical rich bytes.
-PREVIOUS_UPDATE={'control_revision': '5adc19ad02a8b1a7ba9a0d7024040def7a38aa589feb03be8f898eb3dc0afc55', 'control_run': 52541450572, 'expires_at': 1798558052, 'installer_native_artifact_id': 18150919890, 'installer_native_artifact_sha256': 'ff208d7a6fe44e015b10e0b02d29d73d086c8558a9e89cf3730d0f2a09925ee5', 'installer_review_sha256': 'a50152de976f96bdc018a7bbd2cfc2f36ab620c0ef0f7c4efd8165f68ff40b74', 'original_assurance_artifact_id': 18110619016, 'original_assurance_sha256': '6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153', 'previous_carrier': 'sha256:5ca86716c5bbe4eadb40d7b38c911713e24f723d2274525498008f541d48f00f', 'previous_carrier_sha256': '6070c80fc4df91a86611d36721b035762403326767c2a7c0d5082edc78ef7fdf', 'previous_installer_sha256': '716c6f2fd2639f08f8d99baca3f735e56e37bb9fd338bdc43b10d4a96600683b', 'previous_rich_sha256': '67e0ae2f654b8ae042028486d70131828acd6a73148fe7d1b5817492fa600f28', 'previous_signed_artifact_id': 18151220672, 'previous_signed_artifact_sha256': 'cb0736755cf003db3254ee97dd30572fd600232ba49f5c189c979a45465419e3', 'reviewed_at': 1798554452, 'role_rebuild': False, 'role_rescan': False, 'schema': 'edge-installer-only-update-v1'}
-PREVIOUS_PUBLISHED_AT=1798554588
+PREVIOUS_UPDATE={'control_revision': '17cb653a0dfa6c2b8428d0c44d6408f7da2fc4172a2707ef33db130a83b7670b', 'control_run': 52549446650, 'expires_at': 1799110882, 'installer_native_artifact_id': 18156915730, 'installer_native_artifact_sha256': '2b8bd6c5b20c11052a369aca8355c02c7dba2e747139a0b4254ae17e157119dc', 'installer_review_sha256': '7c153d995a1557e871332e88ec290d7def201b82ca066554a07b5f7930c6fc94', 'original_assurance_artifact_id': 18110619016, 'original_assurance_sha256': '6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153', 'previous_carrier': 'sha256:de0d244014d353f3d19cc20b651ec416b6934dad9a402ba4640a1c187794c159', 'previous_carrier_sha256': '58cecfbaa27e873e36b2b9732852d0827b5a07bc53fb2f6b2a4997d1c00a2eb7', 'previous_installer_sha256': 'c29ce307f629e7734996edbec955eafce2ad1a27fc1c6da7025adb3009c68e45', 'previous_rich_sha256': '99413ab26bf2630b0a5aa39a0ce4908dbef613d4ad8071883adb08f0617ac872', 'previous_signed_artifact_id': 18153296561, 'previous_signed_artifact_sha256': 'f728f48be2bb526905e0be16998807aecc2d3579be323f09ab222e8101274e97', 'reviewed_at': 1798557057, 'role_rebuild': False, 'role_rescan': False, 'schema': 'edge-installer-only-update-v1'}
+PREVIOUS_PUBLISHED_AT=1798557199
 def validate_installer_update(rich,now,fresh=True):
     ext=rich.get('installer_update')
     def require(ok):
@@ -236,7 +237,7 @@ def validate_installer_update(rich,now,fresh=True):
     require(type(ext) is dict and set(ext)=={'previous_signed_artifact_id', 'role_rescan', 'role_rebuild', 'installer_native_artifact_sha256', 'control_run', 'expires_at', 'previous_signed_artifact_sha256', 'installer_review_sha256', 'original_assurance_artifact_id', 'previous_installer_sha256', 'previous_carrier_sha256', 'previous_rich_sha256', 'original_assurance_sha256', 'previous_carrier', 'control_revision', 'installer_native_artifact_id', 'reviewed_at', 'schema'})
     require(ext['schema']=='edge-installer-only-update-v1' and ext['previous_carrier']==PREVIOUS_CARRIER and ext['previous_rich_sha256']==PREVIOUS_RICH_SHA and ext['previous_carrier_sha256']==PREVIOUS_CARRIER_SHA and ext['previous_signed_artifact_id']==PREVIOUS_ARTIFACT_ID and ext['previous_signed_artifact_sha256']==PREVIOUS_ARTIFACT_SHA and ext['original_assurance_artifact_id']==ORIGINAL_ASSURANCE_ID and ext['original_assurance_sha256']==ORIGINAL_ASSURANCE_SHA and ext['previous_installer_sha256']==PREVIOUS_INSTALLER_SHA)
     require(all(type(ext[k]) is str and re.fullmatch(r'(?!0+$)[a-f0-9]{64}',ext[k]) for k in ('installer_review_sha256','installer_native_artifact_sha256','control_revision')) and all(type(ext[k]) is int and ext[k]>0 for k in ('installer_native_artifact_id','control_run','reviewed_at','expires_at')))
-    # The immediate prior #15 review was short-lived and valid when signed;
+    # The immediate prior #17 review was valid when signed;
     # its immutable historical expiry is not a new review's ceiling.
     require(PREVIOUS_UPDATE['reviewed_at']<=PREVIOUS_PUBLISHED_AT<PREVIOUS_UPDATE['expires_at']<=RISK_EXPIRY)
     require(PREVIOUS_PUBLISHED_AT<ext['reviewed_at']<=now+300 and ext['reviewed_at']<ext['expires_at']<=RISK_EXPIRY and (not fresh or now<ext['expires_at']) and ext['role_rebuild'] is False and ext['role_rescan'] is False)

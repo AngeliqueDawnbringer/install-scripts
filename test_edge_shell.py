@@ -93,8 +93,8 @@ class EdgeShell(unittest.TestCase):
         self.assertIn('carrier="$prefix@$carrier_digest"',SOURCE)
         self.assertNotIn('carrier="$prefix:production"',SOURCE)
         # Exact immutable installer-only carrier, observed in signed readback.
-        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311'"])
-        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'2c231ace752cdad750512ecda40d95e94473979569667730791462a2aa6131b9')
+        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26'"])
+        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c')
         self.assertIn('Invalid exact reviewed immutable Edge carrier',SOURCE)
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('exec sudo'))
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('docker compose version'))
@@ -110,11 +110,12 @@ class EdgeShell(unittest.TestCase):
                 with self.assertRaises(M.Hold):M.validate_installer_update(new|{'installer_update':ext|{field:val}},ext['reviewed_at']+1)
             with self.assertRaises(M.Hold):M.validate_installer_update(new|{'roles':['changed']},ext['reviewed_at']+1)
             with patch.dict(N,PREVIOUS_UPDATE=M.PREVIOUS_UPDATE|{'control_run':1}),self.assertRaises(M.Hold):M.validate_installer_update(new,ext['reviewed_at']+1)
-    def test_prior_short_expiry_historical_new_review_fresh(self):
+    def test_immediate_prior_review_historical_new_review_fresh(self):
         import copy
         old={'evidence':{'installer_archive_sha256':M.PREVIOUS_INSTALLER_SHA,'risk_expires_at':M.RISK_EXPIRY},'roles':['unchanged'],'installer_update':M.PREVIOUS_UPDATE}
         signed_old=M.sha(M.canonical(old))
-        now=M.PREVIOUS_UPDATE['expires_at']+1
+        now=M.PREVIOUS_PUBLISHED_AT+1
+        self.assertEqual(M.PREVIOUS_UPDATE['expires_at'],M.RISK_EXPIRY)
         ext=dict(M.PREVIOUS_UPDATE,previous_carrier=M.PREVIOUS_CARRIER,previous_carrier_sha256=M.PREVIOUS_CARRIER_SHA,previous_rich_sha256=signed_old,previous_signed_artifact_id=M.PREVIOUS_ARTIFACT_ID,previous_signed_artifact_sha256=M.PREVIOUS_ARTIFACT_SHA,previous_installer_sha256=M.PREVIOUS_INSTALLER_SHA,reviewed_at=now,expires_at=now+3600)
         new=copy.deepcopy(old);new['evidence']['installer_archive_sha256']='e'*64;new['installer_update']=ext
         with patch.dict(N,PREVIOUS_RICH_SHA=signed_old):
@@ -126,7 +127,7 @@ class EdgeShell(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as work:
             script=pathlib.Path(work)/'held.sh'
-            script.write_text(SOURCE.replace("carrier_digest='sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311'","carrier_digest='' # HELD"))
+            script.write_text(SOURCE.replace("carrier_digest='sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26'","carrier_digest='' # HELD"))
             r=subprocess.run(['/bin/bash',str(script)],capture_output=True,text=True,timeout=5)
         self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,'')
         self.assertEqual(r.stderr.strip(),'HOLD: Invalid exact reviewed immutable Edge carrier.')
@@ -204,7 +205,19 @@ class EdgeShell(unittest.TestCase):
         self.assertEqual(raw,pathlib.Path(__file__).with_name('install-edge.py').read_bytes())
         self.assertEqual(M.sha(raw),M.HELPER_PIN)
         ns={'__name__':'embedded_helper'};exec(compile(raw,'install-edge.py','exec'),ns)
-        self.assertEqual(ns['FILES'],{'install-edge.py','edge/controller.py','edge/decisions.json','edge/ownership.json','edge/release.py','edge/retired.json','edge/runtime.py','edge/sites.py','edge/transaction.py'})
+        self.assertEqual(ns['FILES'],{'install-edge.py','edge/controller.py','edge/decisions.json','edge/ownership.json','edge/release.py','edge/retired.json','edge/runtime.py','edge/sites.py','edge/transaction.py','install_integration.py','update.py','update_contract.py','dawn-edge-production.service','dawn-edge-production.timer'})
+    def test_shell_external_embedded_helper_checksum_actual(self):
+        import subprocess,tempfile
+        raw=SOURCE.split("cat > install-edge.py <<'EDGE_PUBLIC_HELPER'\n",1)[1].split("EDGE_PUBLIC_HELPER\n",1)[0].encode()
+        lines=[line for line in SOURCE.splitlines() if line.startswith('echo ') and '  install-edge.py' in line and 'sha256sum --strict -c -' in line]
+        self.assertEqual(len(lines),1);self.assertIn(M.sha(raw),lines[0])
+        with tempfile.TemporaryDirectory() as work:
+            target=pathlib.Path(work)/'install-edge.py';target.write_bytes(raw)
+            invoke=lambda line:subprocess.run(['/bin/bash','-e','-c',line],cwd=work,capture_output=True,text=True,timeout=5)
+            self.assertEqual(invoke(lines[0]).returncode,0)
+            old='4f8734c8fa401ee3b3c71bdf4b5f8c3f74f51fb11a0685c3a7e2b701e7f9a787'
+            self.assertNotEqual(invoke(lines[0].replace(M.sha(raw),old)).returncode,0)
+            target.write_bytes(raw+b' ');self.assertNotEqual(invoke(lines[0]).returncode,0)
     def test_shell_guard_order(self):
         self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py "$work/private.tar.gz"'))
         self.assertEqual(SOURCE.count('bootstrap.py "$carrier"'),1)
