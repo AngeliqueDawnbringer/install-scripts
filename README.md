@@ -650,22 +650,21 @@ Single checks exit 2 if the core broker cannot be measured.
 ## Private Edge first installation (signed detection-only release)
 
 Download the reviewed `install-edge.sh` and verify its SHA256 against the
-reviewed installer release. Use the same public signing key and locally entered
-GHCR read-only credentials pattern as the other signed installers:
+reviewed installer release. The independently commissioned public signing key is already pinned in
+the reviewed installer; no key argument or fingerprint prompt is needed:
 
 ```bash
-sudo bash install-edge.sh --der "$K"
+sudo bash edge.sh
 ```
 
-The shell checks the independently commissioned Edge public key, pulls the
-private signed carrier, verifies its immutable release, rich evidence and
+Save the downloaded `install-edge.sh` as `edge.sh` if desired. The shell checks the exact pinned Edge public key, reuses an existing dedicated Edge registry credential, or the owner-authorized inline GHCR credential from the protected root Docker configuration (no other credentials or settings), and asks for one hidden read-only token only if neither exists, and pulls the
+private signed production carrier, verifies its immutable release, rich evidence and
 reviewed private package, and prepares local commissioning data automatically.
-No private route data, credentials or signing key are in the public installer.
-A missing signed carrier or independently approved private-input receipt holds
-before starting. If the private inputs have not yet been independently
-approved, the installer prepares a root-private review proposal and stops.
-Use the same reviewed command after that approval; never approve a measured
-hash merely because it was printed.
+An exact previously reviewed immutable carrier digest can be supplied as `--carrier sha256:…` when needed. No private route data, credentials or signing key are in the public installer.
+A missing signed carrier, controlled managed input or authorized certificate
+source holds before starting. The exact reviewed private installer derives
+and rechecks only the approved managed source scope automatically; no operator
+needs to construct a private manifest or approve a measured hash.
 
 Only after preflight passes, and if the owner chooses the cutover, manually
 stop the incumbent in a separate terminal. The installer asks for explicit
