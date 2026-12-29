@@ -657,24 +657,26 @@ the reviewed installer; no key argument or fingerprint prompt is needed:
 sudo bash edge.sh
 ```
 
-Save the downloaded `install-edge.sh` as `edge.sh` if desired. The shell checks the exact pinned Edge public key, reuses an existing dedicated Edge registry credential, or the owner-authorized inline GHCR credential from the protected root Docker configuration (no other credentials or settings), and asks for one hidden read-only token only if neither exists, and pulls the
-private signed production carrier, verifies its immutable release, rich evidence and
-reviewed private package, and prepares local commissioning data automatically.
-An exact previously reviewed immutable carrier digest can be supplied as `--carrier sha256:…` when needed. No private route data, credentials or signing key are in the public installer.
-A missing signed carrier, controlled managed input or authorized certificate
-source holds before starting. The exact reviewed private installer derives
-and rechecks only the approved managed source scope automatically; no operator
-needs to construct a private manifest or approve a measured hash.
+Save the downloaded `install-edge.sh` as `edge.sh` if desired. The shell checks
+the exact pinned Edge public key, reuses an existing dedicated Edge registry
+credential or the owner-authorized inline GHCR credential from the protected
+root Docker configuration (no other credentials or settings), and asks for
+one hidden read-only token only if neither exists. It pulls the exact immutable
+signed carrier, verifies its release, rich evidence and private installer archive,
+and derives approved local configuration inside that private installer.
+No digest argument, commissioning descriptor, extra START prompt, private route
+data, credential or signing key is supplied through the public installer.
 
-Only after preflight passes, and if the owner chooses the cutover, manually
-stop the incumbent in a separate terminal. The installer asks for explicit
-START; it never stops, reconfigures, renews certificates for or modifies the
-incumbent, firewall or host settings. The single stable `dawn-edge` Docker
-gateway uses the signed date-build tag. ACME stays dormant. Verify actual
-sites, TLS, broker mTLS and protected routes after the start. If rollback is
-needed, confirm the exact newly installed Edge container, stop it with
+Edge is a drop-in replacement. The installer does not inspect, stop or
+reconfigure the incumbent or probe port occupancy. Docker uses the signed
+`restart: unless-stopped` policy and owns binding/retry behavior; the operator
+controls the incumbent separately. An installed/restarting gateway is not
+evidence of operational health. Verify actual sites, TLS, broker mTLS and
+protected routes once healthy. The single stable `dawn-edge` Docker gateway
+uses the signed date-build tag. ACME stays dormant. If rollback is needed,
+confirm the exact newly installed Edge container, stop it with
 `sudo docker stop dawn-edge` and manually restore the incumbent. Preserve
-images, volumes and private receipts. Do not rerun this first-install command
-against an existing Edge installation.
+images, volumes and private receipts. An existing Edge installation is not
+overwritten by this initial installer.
 
 See [standard production installer interface](docs/adr/standard-production-installer-interface.md).
