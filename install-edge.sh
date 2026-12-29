@@ -107,6 +107,11 @@ def verify_carrier(obj,requested,key,now,verify,bundle_check):
     for i,role in enumerate(('gateway','acme')):
         r=roles[role];need(type(r) is dict and r.get('package')==NAMES[i] and r.get('manifest_digest')==v['images'][i] and r.get('config_id')==v['image_ids'][i])
     evidence=rich.get('evidence');need(type(evidence) is dict and evidence.get('installer_archive_sha256')==ARCHIVE_PIN)
+    # Exact current signed risk scope: never infer a fresh seven-day window
+    # from carrier creation. This reviewed cutoff cannot be extended by a
+    # later signed carrier without another reviewed source decision.
+    expires=evidence.get('risk_expires_at')
+    need(type(expires) is int and v['time']<expires<=1799110882 and now<expires)
     archive=decode(labels,'net.dawn.installer',4*1024*1024)
     need(sha(archive)==ARCHIVE_PIN);bundle_check(archive,ARCHIVE_PIN)
     return own[0],v,archive
@@ -171,4 +176,9 @@ fi
 echo 'Preflight passed. If you choose to proceed, manually stop the incumbent now in another terminal. This installer never stops it.'
 read -r -p 'Existing owner-approved fresh Edge start, ports free? Type START: ' answer </dev/tty
 [[ $answer == START ]] || die 'Cancelled; no Edge start.'
+# Recheck the exact same signed release against the current clock immediately
+# before entering the private installer. Never start under expired admission.
+# Any hold after the owner's manual stop requires their manual rollback.
+/usr/bin/python3 -I -B bootstrap.py "$carrier" "$approved"
+[[ $(cat seed-path) == "$seed" ]] || die 'Exact checked seed changed.'
 /usr/bin/python3 -I -B install-edge.py install "$work/private.tar.gz" "$pin" "$seed"

@@ -7,10 +7,10 @@ N={'__name__':'edge_shell_test'};exec(compile(CODE,'install-edge.sh:bootstrap','
 M=types.SimpleNamespace(**N)
 class EdgeShell(unittest.TestCase):
     def fixture(self):
-        now=1780000000
+        now=1799000000
         archive=b'private synthetic bytes';pin=M.sha(archive)
         v={'repo':M.REPO,'site':'dawnbringer-edge','branch':'staging','environment':'production','scope':M.SCOPE,'action_holds':M.HOLDS,'names':M.NAMES,'bases':[M.BASE,M.BASE],'sha':'1'*64,'evidence':'','run':42,'attempt':1,'time':now,'version':datetime.datetime.fromtimestamp(now,datetime.timezone.utc).strftime('%Y.%m.%d')+'-042.1','images':['sha256:'+'2'*64,'sha256:'+'3'*64],'image_ids':['sha256:'+'4'*64,'sha256:'+'5'*64]}
-        rich={k:v[k] for k in ('repo','branch','environment','version','sha','run','attempt','time','scope')};rich.update(holds=M.HOLDS,evidence={'installer_archive_sha256':pin},roles={role:{'package':M.NAMES[i],'manifest_digest':v['images'][i],'config_id':v['image_ids'][i]} for i,role in enumerate(('gateway','acme'))})
+        rich={k:v[k] for k in ('repo','branch','environment','version','sha','run','attempt','time','scope')};rich.update(holds=M.HOLDS,evidence={'installer_archive_sha256':pin,'risk_expires_at':1799110882},roles={role:{'package':M.NAMES[i],'manifest_digest':v['images'][i],'config_id':v['image_ids'][i]} for i,role in enumerate(('gateway','acme'))})
         ref=M.PREFIX+'@sha256:'+'6'*64
         return now,archive,pin,v,rich,ref
     def obj(self,f):
@@ -48,6 +48,24 @@ class EdgeShell(unittest.TestCase):
     def test_stale(self):
         f=self.fixture();f[3]['time']-=604801
         with self.assertRaises(M.Hold):self.run_case(f)
+    def test_expiry_boundary_and_archive_not_touched(self):
+        f=self.fixture()
+        f[4]['evidence']['risk_expires_at']=f[0]+1
+        self.run_case(f)
+        f[4]['evidence']['risk_expires_at']=f[0]
+        with self.assertRaises(M.Hold):self.run_case(f,check=lambda *_:self.fail('package touched'))
+        f[4]['evidence']['risk_expires_at']=1799110882
+        obj=self.obj(f);now=f[4]['evidence']['risk_expires_at']
+        # Make signed issue time sufficiently recent; exact cutoff boundary
+        # must fail even though carrier freshness itself still passes.
+        with patch.dict(N,ARCHIVE_PIN=f[2]):
+            with self.assertRaises(M.Hold):M.verify_carrier(obj,f[5],b'key',now,lambda *_:True,lambda *_:self.fail('package touched'))
+    def test_missing_invalid_or_extended_expiry(self):
+        for bad in (None,True,1799110882.0,'1799110882',0,1799110883):
+            f=self.fixture()
+            if bad is None:del f[4]['evidence']['risk_expires_at']
+            else:f[4]['evidence']['risk_expires_at']=bad
+            with self.assertRaises(M.Hold):self.run_case(f,check=lambda *_:self.fail('package touched'))
     def test_seed_no_start_without_independent_pin(self):
         f=self.fixture()
         s=M.seed(f[5],f[3],b'key','');self.assertFalse(s['allow_start']);self.assertIsNone(s['private_inputs_sha256'])
@@ -59,5 +77,6 @@ class EdgeShell(unittest.TestCase):
     def test_shell_guard_order(self):
         self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py check'))
         self.assertLess(SOURCE.index('install-edge.py check'),SOURCE.index('Type START'))
-        self.assertLess(SOURCE.index('Type START'),SOURCE.index('install-edge.py install'))
+        self.assertLess(SOURCE.index('Type START'),SOURCE.rindex('bootstrap.py "$carrier"'))
+        self.assertLess(SOURCE.rindex('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py install'))
         self.assertNotIn('systemctl stop',SOURCE);self.assertNotIn('iptables',SOURCE)
