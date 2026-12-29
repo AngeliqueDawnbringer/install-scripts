@@ -22,7 +22,7 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
-ROUTE_ARCHIVE_PIN='997ac5ff2b6e3d00f10c7b92e735a4c58330dd305298bdd2ad301749b3f9ecf0'
+ROUTE_ARCHIVE_PIN='62da12ac57dc33e617105297b53f46058fe8e097b52b729964728072584ce325'
 ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
@@ -32,6 +32,8 @@ MAX_TAR=3*1024*1024
 ORDER=('install-edge.py',*sorted(FILES-{'install-edge.py'}))
 HEX=re.compile(r"(?!0+$)[a-f0-9]{64}")
 ENV={"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":"/root","LANG":"C.UTF-8"}
+# Held until the exact signed private mode-aware successor is published.
+MODE_SELECTOR_COMMISSIONED=True
 
 class Hold(ValueError):
     pass
@@ -103,12 +105,19 @@ def extract(folder,contents):
         need(sha(dest.read_bytes())==sha(contents[name]),"Extracted installer bytes differ")
 
 def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument("bundle",type=Path)
     parser.add_argument("sha256",help="Independent exact private archive SHA256, not taken from the archive")
     parser.add_argument("carrier")
-    a=parser.parse_args(argv)
+    args=list(sys.argv[1:] if argv is None else argv)
+    # Exact suffix only; argparse option abbreviation or repeated flags
+    # must not silently become a mode selection. No caller mode from env.
+    selector=args[3:]
+    if len(args) not in (3,4) or selector not in ([],["--normal"],["--strict"]):
+        parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict]")
+    a=parser.parse_args(args[:3])
     try:
+        need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256==ROUTE_ARCHIVE_PIN),"Require the exact signed mode-aware successor")
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
         need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")
@@ -118,7 +127,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
             # Direct exact source execution; no normal import/cache, no shell,
             # no caller environment. The private reviewed adapter re-verifies
             # its source pins, carrier, image and all host inputs.
-            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.carrier],env=ENV,cwd=str(root),check=False)
+            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.carrier,*selector],env=ENV,cwd=str(root),check=False)
             need(type(result.returncode) is int and result.returncode==0,"Private installer held; see fixed phase above")
         return 0
     except (Hold,OSError) as exc:
