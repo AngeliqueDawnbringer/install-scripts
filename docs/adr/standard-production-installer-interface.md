@@ -18,11 +18,23 @@ and exact scoped immutable image/package/evidence identity before extraction,
 and mechanically create local commissioning inputs from independently approved
 evidence. Never accept a newly measured digest as its own approval.
 
-A first-install invocation must give a clear preflight outcome, stop on missing
-evidence or incompatible state, and distinguish preparation from actual start.
-A manual separately authorized incumbent handover remains outside the script:
-never stop or rewrite an existing service, alter firewall policy, change private
-permissions or start dormant utility roles simply to make preflight pass.
-A signed package is not proof of installation or operational health.
-Internal implementation and separately reviewed role-specific lifecycle remain
-unchanged by this interface decision.
+A first-install invocation performs its exact internal preflight and continues
+to the reviewed installation without a second confirmation or handover prompt.
+The one sudo invocation is the owner's explicit request to install; request only
+a genuinely missing local package credential. Existing service handling stays
+outside the installer: never inspect or manage an incumbent for handover,
+stop or rewrite it, alter firewall policy, change private permissions or start
+dormant utility roles. Independently approved read-only configuration inputs
+(such as the Edge Cloudflare Client CA) and real port-binding safety remain
+part of the existing private signed adapter, not incumbent-service management.
+
+Distribute the exact reviewed immutable download and its independently supplied
+SHA256 checksum, using the existing download-and-verify pattern. Verify the
+source manifest, pinned signing key, carrier signature and signed private archive
+before execution; do not use a freshly measured hash as its own authority.
+The initial Edge download pins the independently reviewed immutable carrier
+digest directly; no mutable production tag is assumed or required.
+A signed package is not proof of installation or operational health. Existing
+first-install collision safeguards and separately reviewed role-specific
+lifecycle remain unchanged; an already installed instance is not overwritten
+or claimed upgraded by a first-install rerun.
