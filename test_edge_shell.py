@@ -139,7 +139,7 @@ class EdgeShell(unittest.TestCase):
         self.assertEqual(set(ns['LINEAGES']),set('api.dawnbringer.net broker.dawnbringer.net cdns.cloud dawn-family-jeanie.dawnbringer.net dawn-family-tino.dawnbringer.net dawnbringer.net new.dawnbringer.net oceandns.nl respectmyprivacy.net sedoexperts.nl serveroffline.net techshift-ecdsa techshift.eu'.split()))
         self.assertIn("run('/etc/letsencrypt',0,33,",helper)
         self.assertNotIn('systemctl',helper);self.assertNotIn('nginx',helper)
-        for attack in ('none','wrong-lineage','historical-hardlink','historical-symlink','missing-current','foreign-owner','zero','leading-zero','acl-ancestor','acl-directory'):
+        for attack in ('none','absolute','wrong-lineage','absolute-cross-lineage','absolute-traversal','absolute-foreign-root','historical-hardlink','historical-symlink','missing-current','foreign-owner','zero','leading-zero','acl-ancestor','acl-directory'):
             with self.subTest(attack=attack),tempfile.TemporaryDirectory() as work:
                 root=pathlib.Path(work)/'letsencrypt';root.mkdir(mode=0o700)
                 live=root/'live';archive=root/'archive';live.mkdir(mode=0o700);archive.mkdir(mode=0o700)
@@ -151,7 +151,13 @@ class EdgeShell(unittest.TestCase):
                     (l/'privkey.pem').symlink_to('../../archive/'+domain+'/privkey2.pem')
                 unrelated=archive/'unrelated.pem';unrelated.write_bytes(b'untouched');unrelated.chmod(0o644)
                 last=ns['LINEAGES'][-1];l=live/last/'privkey.pem';hist=archive/last/'privkey1.pem'
+                if attack=='absolute':
+                    for domain in ('dawnbringer.net','techshift.eu'):
+                        link=live/domain/'privkey.pem';link.unlink();link.symlink_to(archive/domain/'privkey2.pem')
                 if attack=='wrong-lineage':l.unlink();l.symlink_to('../../archive/dawnbringer.net/privkey2.pem')
+                if attack=='absolute-cross-lineage':l.unlink();l.symlink_to(archive/'dawnbringer.net'/'privkey2.pem')
+                if attack=='absolute-traversal':l.unlink();l.symlink_to(str(archive/last)+'/../'+last+'/privkey2.pem')
+                if attack=='absolute-foreign-root':l.unlink();l.symlink_to(str(root.parent/'elsewhere'/last/'privkey2.pem'))
                 if attack=='historical-hardlink':os.link(hist,root/'extra-hardlink')
                 if attack=='historical-symlink':hist.unlink();hist.symlink_to(unrelated)
                 if attack=='missing-current':(archive/last/'privkey2.pem').unlink()
@@ -176,7 +182,7 @@ class EdgeShell(unittest.TestCase):
                 def mode(path):return stat.S_IMODE(path.stat().st_mode)
                 first=archive/ns['LINEAGES'][0]
                 with patch.object(pathlib.Path,'lstat',rooted_lstat),patch.object(os,'stat',foreign_stat),patch.object(os,'listxattr',xattrs),contextlib.redirect_stdout(io.StringIO()) as output:
-                    if attack=='none':
+                    if attack in ('none','absolute'):
                         ns['run'](root,owner,gid,True);self.assertEqual(mode(first/'privkey1.pem'),0o644)
                         self.assertIn('26 key permission changes needed; no changes made.',output.getvalue())
                         ns['run'](root,owner,gid,False);ns['run'](root,owner,gid,False)
@@ -184,6 +190,9 @@ class EdgeShell(unittest.TestCase):
                             self.assertEqual(mode(archive/domain/'privkey1.pem'),0o600)
                             self.assertEqual(mode(archive/domain/'privkey2.pem'),0o640)
                             self.assertEqual((archive/domain/'privkey2.pem').stat().st_gid,gid)
+                        if attack=='absolute':
+                            for domain in ('dawnbringer.net','techshift.eu'):
+                                self.assertEqual(os.readlink(live/domain/'privkey.pem'),str(archive/domain/'privkey2.pem'))
                     else:
                         with self.assertRaises((ValueError,OSError)):ns['run'](root,owner,gid,False)
                         self.assertEqual(mode(first/'privkey1.pem'),0o644)

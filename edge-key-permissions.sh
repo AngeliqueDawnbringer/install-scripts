@@ -50,13 +50,18 @@ def open_dir(stack,base,name,owner):
     safe_dir(os.fstat(fd),owner);no_extended_access(fd)
     return fd
 
-def exact_link(fd,owner,domain):
+def exact_link(fd,owner,domain,root):
     st=os.stat('privkey.pem',dir_fd=fd,follow_symlinks=False)
     need(stat.S_ISLNK(st.st_mode) and st.st_uid==owner and st.st_nlink==1)
     target=os.readlink('privkey.pem',dir_fd=fd)
-    prefix='../../archive/'+domain+'/'
-    need(target.startswith(prefix) and KEY.fullmatch(target[len(prefix):]))
-    return identity(st),target[len(prefix):]
+    # Certbot may retain either the canonical relative or canonical absolute
+    # symlink. Both must identify this exact lineage's archive leaf; never
+    # resolve or follow an arbitrary target, normalise traversal, or change it.
+    prefixes=('../../archive/'+domain+'/',str(Path(root)/'archive'/domain)+'/')
+    matches=[target[len(prefix):] for prefix in prefixes
+             if target.startswith(prefix) and KEY.fullmatch(target[len(prefix):])]
+    need(len(matches)==1)
+    return identity(st),matches[0]
 
 def open_key(stack,fd,name,owner):
     before=os.stat(name,dir_fd=fd,follow_symlinks=False)
@@ -85,7 +90,7 @@ def plan(root,owner,stack):
     rows=[]
     for domain in LINEAGES:
         l=open_dir(stack,live,domain,owner);a=open_dir(stack,archive,domain,owner)
-        link_id,current=exact_link(l,owner,domain)
+        link_id,current=exact_link(l,owner,domain,root)
         names=key_names(a)
         need(current in names and 0<len(names)<=1024)
         keys=[]
@@ -95,9 +100,9 @@ def plan(root,owner,stack):
         rows.append((domain,l,a,link_id,current,keys))
     return rows
 
-def revalidate(rows,owner):
+def revalidate(rows,owner,root):
     for domain,l,a,link_id,current,keys in rows:
-        need(exact_link(l,owner,domain)==(link_id,current))
+        need(exact_link(l,owner,domain,root)==(link_id,current))
         need(key_names(a)==[x[0] for x in keys])
         for name,key,ident in keys:
             need(identity(os.fstat(key))==ident and identity(os.stat(name,dir_fd=a,follow_symlinks=False))==ident)
@@ -106,7 +111,7 @@ def run(root,owner,gid,check):
     with ExitStack() as stack:
         rows=plan(root,owner,stack)
         # Revalidate every lineage and inode before the first permission change.
-        revalidate(rows,owner)
+        revalidate(rows,owner,root)
         if not check:
             # Remove historical access first; never change historical ownership.
             for domain,l,a,link_id,current,keys in rows:
@@ -115,7 +120,7 @@ def run(root,owner,gid,check):
                         need(identity(os.fstat(key))==ident and identity(os.stat(name,dir_fd=a,follow_symlinks=False))==ident)
                         if stat.S_IMODE(os.fstat(key).st_mode)!=0o600:os.fchmod(key,0o600)
             for domain,l,a,link_id,current,keys in rows:
-                need(exact_link(l,owner,domain)==(link_id,current))
+                need(exact_link(l,owner,domain,root)==(link_id,current))
                 key,ident=next((key,ident) for name,key,ident in keys if name==current)
                 st=os.fstat(key)
                 need(identity(st)==ident and identity(os.stat(current,dir_fd=a,follow_symlinks=False))==ident)
@@ -125,7 +130,7 @@ def run(root,owner,gid,check):
                     os.fchmod(key,0o600);os.fchown(key,-1,gid);os.fchmod(key,0o640)
                 elif stat.S_IMODE(st.st_mode)!=0o640:os.fchmod(key,0o640)
         for domain,l,a,link_id,current,keys in rows:
-            need(exact_link(l,owner,domain)==(link_id,current))
+            need(exact_link(l,owner,domain,root)==(link_id,current))
             for name,key,ident in keys:
                 st=os.fstat(key);pathst=os.stat(name,dir_fd=a,follow_symlinks=False)
                 safe_file(st,owner)
