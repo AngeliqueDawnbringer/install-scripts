@@ -225,6 +225,8 @@ Record a snapshot before and after the development deadline on both machines. Wa
 
 If the public verifier reports intermittent HTTP 502 or 503, collect the time and failing route. From a trusted checkout of a tested installer revision, verify `SHA256SUMS` and run `sudo /usr/bin/python3 -I archive_health.py` once. The helper samples the exact staging website and cache containers by Compose labels, counts predefined failure types in at most 500 Docker log lines per service from the preceding hour, and makes four local HTTP GETs via the staging cache on port 18081. It prints only fixed route names, timing, HTTP status, allowlisted cache state, restart count, last OOM flag and aggregate failure counts. It never outputs raw log lines, response bodies, request headers, tokens or container environments.
 
+HTTP 200 alone does not establish a healthy archive. The archive HTML must include its heading, show-all source and closing tag. A published feed must be a readable JSON envelope with no duplicate keys or nonfinite values, nonempty distinct numeric article links, and a count consistent with its own response. The latest feed has at most five primary cards and four additional cards, with a matching `more` flag; the first archive page has up to 50 cards and show-all has the reported full count. Run the independent public verifier to compare ordering and membership across pages. Do not equate separate requests with one immutable publication snapshot.
+
 The helper also reads up to 32 site deployment events from the past hour. Compare UTC times and full revisions with the failing request and the active website marker. A build start and successful checks bound the deployment interval. They do not prove an outage occurred during replacement. A rollback request requires an independent check of the running version. Missing journal entries leave the timing unknown. Raw journal messages stay private.
 
 Compare loopback results with the separately observed public staging response. An application-format 503 or database exception suggests a website runtime or data-connection issue. Upstream connection or timeout counts suggest a proxy-to-website issue. If loopback works but the public endpoint fails, investigate the existing public proxy path separately. Cache BYPASS is expected for an unsupported or filtered query and is not proof of the cause of a 503. A successful sample does not close an intermittent incident. No previous errors may remain in the sampled logs after a container replacement or log rotation. Missing evidence is reported as UNKNOWN or null. Exit status 2 means at least one route failed the bounded check. Keep the report private. This helper does not alter host nginx, services, timers or databases.
@@ -644,3 +646,35 @@ release.json in that order. A null result means no stable measurement. A receipt
 an earlier deployment step and cannot establish current health, routing or worker activity.
 The recorded revision may advance without a change to the running image.
 Single checks exit 2 if the core broker cannot be measured.
+
+## Private Edge first installation (signed detection-only release)
+
+Download the reviewed `install-edge.sh` and verify its SHA256 against the
+reviewed installer release. The independently commissioned public signing key is already pinned in
+the reviewed installer; no key argument or fingerprint prompt is needed:
+
+```bash
+sudo bash edge.sh
+```
+
+Save the downloaded `install-edge.sh` as `edge.sh` if desired. The shell checks the exact pinned Edge public key, reuses an existing dedicated Edge registry credential, or the owner-authorized inline GHCR credential from the protected root Docker configuration (no other credentials or settings), and asks for one hidden read-only token only if neither exists, and pulls the
+private signed production carrier, verifies its immutable release, rich evidence and
+reviewed private package, and prepares local commissioning data automatically.
+An exact previously reviewed immutable carrier digest can be supplied as `--carrier sha256:…` when needed. No private route data, credentials or signing key are in the public installer.
+A missing signed carrier, controlled managed input or authorized certificate
+source holds before starting. The exact reviewed private installer derives
+and rechecks only the approved managed source scope automatically; no operator
+needs to construct a private manifest or approve a measured hash.
+
+Only after preflight passes, and if the owner chooses the cutover, manually
+stop the incumbent in a separate terminal. The installer asks for explicit
+START; it never stops, reconfigures, renews certificates for or modifies the
+incumbent, firewall or host settings. The single stable `dawn-edge` Docker
+gateway uses the signed date-build tag. ACME stays dormant. Verify actual
+sites, TLS, broker mTLS and protected routes after the start. If rollback is
+needed, confirm the exact newly installed Edge container, stop it with
+`sudo docker stop dawn-edge` and manually restore the incumbent. Preserve
+images, volumes and private receipts. Do not rerun this first-install command
+against an existing Edge installation.
+
+See [standard production installer interface](docs/adr/standard-production-installer-interface.md).

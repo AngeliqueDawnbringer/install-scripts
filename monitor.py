@@ -189,7 +189,7 @@ def timer_state(name,expected):
 # Upper bound for this sprint only. Earlier host deadlines still take precedence.
 SPRINT_END=1798250217
 PATCH_SHA='38953085ac68c152b9f0879b58f9d4051a1280effdf35c6d20aeb87a7c59b774'
-DEV_SHA='70262bc7c85fe88dbf97824cf6ff411ebd7be430984674dfc89c150027380275'
+DEV_SHA='16e8bc20091499ae776d4392825ebaf7364c098547cf25958a093e021f965899'
 
 WORKER_SHA='129f297af7c4a9a10076ab0e99c3af9f7b6e84140fe191941ce3e7de1d382cb1'
 ORIGINAL_WORKER_SHA='272d840a36c7f0e4b9b992e475e3a30688c6daf6744f2427f869983aa5f317ff'
@@ -202,11 +202,12 @@ def updater_digest(path,mode,owner=0):
         parent=path.parent.stat()
         if parent.st_uid!=owner or parent.st_mode&0o022:return None
         info=path.lstat()
+        limit=262144 if path.name=='dev.py' else 131072
         if (not stat.S_ISREG(info.st_mode) or info.st_uid!=owner or info.st_nlink!=1
-                or stat.S_IMODE(info.st_mode)!=mode or not 0<info.st_size<=131072):return None
+                or stat.S_IMODE(info.st_mode)!=mode or not 0<info.st_size<=limit):return None
         with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
             if os.fstat(f.fileno())!=info:return None
-            raw=f.read(131073)
+            raw=f.read(limit+1)
             end=os.fstat(f.fileno())
         if len(raw)!=info.st_size or (end.st_mtime_ns,end.st_ctime_ns)!=(info.st_mtime_ns,info.st_ctime_ns):
             return None
@@ -250,7 +251,7 @@ def dev_version(path=Path('/opt/dawn-dev/dev.py')):
     """Report a fingerprint, never the updater's contents."""
     import hashlib
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size>131072:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size>262144:
             return 'UNKNOWN installer'
         digest=hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
@@ -606,6 +607,50 @@ def container_build(filters,paths):
 # Keep this implementation identical in site.py and monitor.py: the installed
 # development agent is standalone and cannot import the diagnostic module.
 DRONE_RECOVERY_ORIGINAL_INC_SHA='77dfff636032e87ecf2d42eb0b8e26f3c5f54bb9814ad151f05dbb59a9e16d2a'
+CORE_SOURCE_SUCCESSOR='3faa880421cb2d4cd550b40fe57b1d5e9278741ad580f4b4e04d1a2dee3ffef1'
+CORE_BROKER_SHA='a11bed220fcbf3dbc0aaa217a9c5afb8cd6c46bf0324df919e67423d0c30fa08'
+TRANSITION='api-source-transition-v1'
+PROXY_MOUNT_FORMAT='{{range .Mounts}}{{if eq .Destination "/proxy-token"}}{{.Type}}|{{.Source}}|{{.RW}}{{end}}{{end}}'
+PROXY_ENV_FORMAT='{{range .Config.Env}}{{if eq (index (split . "=") 0) "DAWN_PROXY_TOKEN_FILE"}}{{println .}}{{end}}{{end}}'
+PROXY_CHECK="from pathlib import Path; import os; assert os.environ.get('DAWN_PROXY_TOKEN_FILE')=='/proxy-token'; f=Path('/proxy-token').open('rb'); b=f.read(4097); assert 0<len(b)<=4096 and b.strip() and b.strip().isascii(); print('ok')"
+def proxy_mount_verified(read_cmd,cid):
+    return (re.fullmatch('[a-f0-9]{64}',cid) is not None and
+        read_cmd('docker','inspect','--format',PROXY_MOUNT_FORMAT,cid)=='bind|/var/lib/dawn-api/proxy/broker|false' and
+        read_cmd('docker','inspect','--format',PROXY_ENV_FORMAT,cid)=='DAWN_PROXY_TOKEN_FILE=/proxy-token' and
+        read_cmd('docker','exec',cid,'python3','-I','-c',PROXY_CHECK)=='ok')
+
+def transition_valid(start,done,old_rev,old_image,receipt_sha,permanent_sha,deadline,earliest,now):
+    if type(start) is not dict or type(done) is not dict:return False
+    expected=dict(schema='dawn-api-exact-source-transition-v1',predecessor=old_rev,successor=CORE_SOURCE_SUCCESSOR,
+                  old_image=old_image,new_image=start.get('new_image'),recovery_done_sha256=receipt_sha,
+                  permanent_done_sha256=permanent_sha,deadline=int(deadline),started=start.get('started'))
+    return (start==expected and type(start.get('new_image')) is str and re.fullmatch('sha256:[a-f0-9]{64}',start['new_image']) is not None
+            and start['new_image']!=old_image and type(start.get('started')) is int
+            and type(done.get('verified')) is int and done==dict(start,verified=done['verified'])
+            and earliest<=start['started']<=done['verified']<=now and done['verified']<int(deadline))
+
+def core_transition_canon(v):
+    return json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()+b'\n'
+def core_transition_hash(v):
+    return __import__('hashlib').sha256(core_transition_canon(v)).hexdigest()
+def core_transition_journal_valid(a,j):
+    if type(j) is not dict or set(j)!={'schema','attempt_sha256','old_tag','new_tag','history','old_role_ids'}:return False
+    if type(j['old_tag']) is not str or re.fullmatch('dawn-api-local:(?:[a-f0-9]{40}|[a-f0-9]{64}|patch-current|dev-blue|dev-green)',j['old_tag']) is None:return False
+    expected_tag='dawn-api-local:dev-green' if j['old_tag']=='dawn-api-local:dev-blue' else 'dawn-api-local:dev-blue'
+    h=j['history'];ids=j['old_role_ids']
+    hx=lambda v:type(v) is str and re.fullmatch('[a-f0-9]{64}',v) is not None
+    return (j['schema']=='dawn-api-core-source-journal-v1' and j['attempt_sha256']==core_transition_hash(a)
+        and j['new_tag']==expected_tag and type(h) is dict and set(h)=={'standby','recovery_done_sha256','permanent_done_sha256','workers_config_sha256','authority_sha256'}
+        and all(hx(x) for x in h.values()) and h['recovery_done_sha256']==a.get('recovery_done_sha256') and h['permanent_done_sha256']==a.get('permanent_done_sha256')
+        and type(ids) is dict and set(ids)=={'public','broker','observer'} and all(hx(x) for x in ids.values()) and len(set(ids.values()))==3)
+def core_transition_rollback_valid(a,j,r,rev,img,recovery_sha,permanent_sha,deadline,earliest,now):
+    if type(a) is not dict or type(r) is not dict or type(r.get('verified')) is not int:return False
+    # The attempt itself has the identical typed predecessor/current anchors;
+    # synthesize only a validation-time bound for this shape check, not a receipt.
+    if not transition_valid(a,dict(a,verified=a.get('started')),rev,img,recovery_sha,permanent_sha,deadline,earliest,now):return False
+    return (core_transition_journal_valid(a,j) and r==dict(schema='dawn-api-core-source-rollback-v1',
+        attempt_sha256=core_transition_hash(a),journal_sha256=core_transition_hash(j),verified=r['verified'])
+        and a['started']<=r['verified']<=now)
 
 def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_root=Path('/var/backups')):
     """Match the exact reviewed recovery and current standby runtime, read-only."""
@@ -691,7 +736,20 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
                 return 'pilot_unconfirmed'
             if hashlib.sha256(fixed(Path(backup_path)/'standby.py',65536)).hexdigest()!='501fbdd75f28ae6cd3c0e150639fb5fc8d34969d982f06ef232e16537fc58c71':return 'pilot_unconfirmed'
         # Match the original host and deadline, never extend the window.
-        if (fixed(dev/'until').decode().strip()!=cutoff or fixed(dev/'api-active').decode().strip()!=rev or
+        active_revision=fixed(dev/'api-active').decode().strip()
+        split=active_revision==CORE_SOURCE_SUCCESSOR
+        transition_paths=tuple(dev/(TRANSITION+suffix) for suffix in ('.attempt','.journal','.done','.rolled-back'))
+        load_transition=lambda:tuple(fixed(p,16384,private=True) if not absent(p) else None for p in transition_paths)
+        split_before=load_transition()
+        rolled=active_revision==rev and all(split_before[i] is not None for i in (0,1,3)) and split_before[2] is None
+        if split:
+            # Preserve exact historical evidence. This review does not authorize
+            # any new GitHub scheduler/admin/pilot or migration operation.
+            if not successor or pilot or not all(split_before[i] is not None for i in (0,1,2)) or split_before[3] is not None:return 'recovery_unconfirmed'
+        elif active_revision!=rev or (any(v is not None for v in split_before) and not rolled):
+            return 'recovery_unconfirmed'
+        if rolled and (not successor or pilot):return 'recovery_unconfirmed'
+        if (fixed(dev/'until').decode().strip()!=cutoff or
                 fixed(dev/'release-window').decode().strip()!=cutoff):
             return 'recovery_unconfirmed'
         approval=json.loads(fixed(dev/'migration-approval.json',65536,private=True))
@@ -730,6 +788,15 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
         if config!=reviewed_config or config!=fixed(conf/'workers.inc',65536):return 'recovery_unconfirmed'
         image=fixed(base/'image').decode().strip()
         if not re.fullmatch('sha256:[a-f0-9]{64}',image):return 'recovery_unconfirmed'
+        core_image=image
+        if split or rolled:
+            split_start,split_journal=map(json.loads,split_before[:2])
+            if not core_transition_journal_valid(split_start,split_journal):return 'recovery_unconfirmed'
+            chain_args=(rev,image,hashlib.sha256(before[2]).hexdigest(),hashlib.sha256(next_before[1]).hexdigest(),cutoff,done2['verified'],when)
+            if split:
+                if not transition_valid(split_start,json.loads(split_before[2]),*chain_args):return 'recovery_unconfirmed'
+                core_image=split_start['new_image']
+            elif not core_transition_rollback_valid(split_start,split_journal,json.loads(split_before[3]),*chain_args):return 'recovery_unconfirmed'
         core_cmd=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
                   '--filter','label=com.docker.compose.service=broker')
         ext_cmd=('docker','ps','--no-trunc','-q','--filter','name=^/dawn-drone-standby$')
@@ -739,7 +806,7 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
         core_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.Health.Status}} {{.State.StartedAt}}',core)
         ext_inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.StartedAt}}',extra)
         core_before,ext_before=read_cmd(*core_inspect),read_cmd(*ext_inspect)
-        if not (re.fullmatch(re.escape(image)+' true healthy [0-9T:Z.+-]+',core_before) and
+        if not (re.fullmatch(re.escape(core_image)+' true healthy [0-9T:Z.+-]+',core_before) and
                 re.fullmatch(re.escape(image)+' true [0-9T:Z.+-]+',ext_before)):
             return 'recovery_unconfirmed'
         identity_cmd=('docker','inspect','--format','{{range .Config.Env}}{{if eq (index (split . "=") 0) "DRONE_FP"}}{{println .}}{{end}}{{end}}',extra)
@@ -749,6 +816,20 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
              'a612028b018fc057ae91e973f82b62891830524e9f9aa58518fa4745bb0005ff',
              'd3b966ed8d4e323657cd320521d64711c6268b0858b3f40880327f9184bb48dc',
              '38c3f495dfb158fb0da85da0f7ff3d2899f311b141796b2f72ad8297c3d4221e')))
+        split_siblings=[]
+        if split:
+            expected_core['/app/broker.py']=CORE_BROKER_SHA
+            if not proxy_mount_verified(read_cmd,core):return 'recovery_unconfirmed'
+            for role in ('public','observer'):
+                cmd=('docker','ps','--no-trunc','-q','--filter','label=com.docker.compose.project=dawn-api',
+                     '--filter','label=com.docker.compose.service='+role)
+                cid=read_cmd(*cmd)
+                if not re.fullmatch('[a-f0-9]{64}',cid) or cid in (core,extra) or any(row[1]==cid for row in split_siblings):return 'recovery_unconfirmed'
+                inspect=('docker','inspect','--format','{{.Image}} {{.State.Running}} {{.State.Health.Status}} {{.State.StartedAt}}',cid)
+                status=read_cmd(*inspect)
+                if not re.fullmatch(re.escape(core_image)+' true healthy [0-9T:Z.+-]+',status):return 'recovery_unconfirmed'
+                if read_cmd('docker','exec',cid,'sha256sum',*expected_core).splitlines()!=[h+'  '+p for p,h in expected_core.items()]:return 'recovery_unconfirmed'
+                split_siblings.append((cmd,cid,inspect,status))
         expected_ext={'/dawn-extension/standby.py':'1295d4eed7243f6e630cf4af317d61b4733aaca33e1e6af5d153c9a458c1b4ee',
                       '/dawn-extension/dawn_orders.py':'e2c0fe500601a67d2acf109980195f20184f850b4c14499a9eb7aac5bcba5cfc',
                       '/dawn-extension/release.json':'c7c294e110f343f89dd7573a3a2c6da8ba31bb232474fa366805a2fd6d3f0345'}
@@ -778,7 +859,7 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
                     '-o','/dev/null','-w','%{http_code}','http://localhost/exchange')!='403':
             return 'recovery_unconfirmed'
         if (snapshot()!=before or fixed(archive,private=True)!=before[0] or
-            fixed(dev/'api-active').decode().strip()!=rev or fixed(dev/'until').decode().strip()!=cutoff or
+            fixed(dev/'api-active').decode().strip()!=active_revision or fixed(dev/'until').decode().strip()!=cutoff or
             fixed(conf/'workers.inc',65536)!=config or
             json.loads(fixed(dev/'migration-approval.json',65536,private=True))!=approval or
             fixed(dev/'release-window').decode().strip()!=cutoff or
@@ -792,6 +873,14 @@ def drone_recovery_status(dev, state, conf, read_cmd, now=None, pilot_backup_roo
         if successor:
             if (fixed(permanent_attempt,private=True),fixed(permanent,private=True))!=next_before:return 'permanent_unconfirmed'
             if pilot and ((fixed(pilot_attempt,private=True),fixed(pilot_done,private=True))!=pilot_before or read_cmd(*ctl_inspect)!=ctl_before):return 'pilot_unconfirmed'
+            if split or rolled:
+                if load_transition()!=split_before or not proxy_mount_verified(read_cmd,core):return 'recovery_unconfirmed'
+            if split:
+                for cmd,cid,inspect,status in split_siblings:
+                    if read_cmd(*cmd)!=cid or read_cmd(*inspect)!=status:return 'recovery_unconfirmed'
+                # This distinct result is observational only; legacy protected
+                # grant callers continue to require exact permanent_verified.
+                return 'permanent_source_verified'
             return 'permanent_verified'
         return 'recovery_verified'
     except (OSError,ValueError,TypeError,KeyError,AttributeError,sp.SubprocessError):
@@ -813,7 +902,7 @@ def broker_status(dev=Path('/opt/dawn-dev')):
     elif (dev/'drone-standby-v1.done').is_file():receipt='recorded'
     if read(dev/'api-active')!=rev:
         valid=False
-        if receipt in ('recovery_verified','permanent_verified'):receipt='recovery_unconfirmed'
+        if receipt in ('recovery_verified','permanent_verified','permanent_source_verified'):receipt='recovery_unconfirmed'
     return dict(observed_utc=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
                 recorded_revision=rev if valid else None,broker=core,standby=extra,standby_receipt=receipt)
 
