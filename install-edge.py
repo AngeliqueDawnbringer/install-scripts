@@ -22,6 +22,8 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
+ROUTE_ARCHIVE_PIN='984031109855ad41e40689d96a786baa7575aa78fa60547eef53a0761f5e5b2f'
+ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
 MAX_MEMBER=1024*1024
@@ -43,6 +45,8 @@ def sha(raw):
 def verified_bundle(raw,pin):
     need(type(raw) is bytes and 0<len(raw)<=MAX_ARCHIVE and type(pin) is str and HEX.fullmatch(pin) and sha(raw)==pin,
          "Private archive SHA256 differs from the independently supplied pin")
+    files=ROUTE_FILES if pin==ROUTE_ARCHIVE_PIN else FILES
+    order=('install-edge.py',*sorted(files-{'install-edge.py'}))
     try:
         # Bounded decompression before parsing any member; no filesystem use.
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
@@ -51,7 +55,7 @@ def verified_bundle(raw,pin):
         with tarfile.open(fileobj=io.BytesIO(tar),mode="r:") as t:
             infos=t.getmembers()
             names=[x.name for x in infos]
-            need(len(names)==len(FILES)+1 and set(names)==FILES|{MANIFEST},"Unexpected or duplicate private archive members")
+            need(len(names)==len(files)+1 and set(names)==files|{MANIFEST},"Unexpected or duplicate private archive members")
             need(sum(x.size for x in infos)<=MAX_TOTAL,"Private archive too large")
             need(len(tar)-t.offset>=1024 and not any(tar[t.offset:]),"Unexpected private tar trailer")
             contents={}
@@ -66,7 +70,7 @@ def verified_bundle(raw,pin):
     except (tarfile.TarError,gzip.BadGzipFile,EOFError,OSError) as e:
         raise Hold("Malformed private archive") from e
     manifest=contents.pop(MANIFEST)
-    expected=b"".join((sha(contents[name])+"  "+name+"\n").encode("ascii") for name in ORDER)
+    expected=b"".join((sha(contents[name])+"  "+name+"\n").encode("ascii") for name in order)
     need(manifest==expected,"Private installer manifest not exact")
     return contents
 
@@ -90,9 +94,9 @@ def read_bundle(path):
 def extract(folder,contents):
     # New root-private temporary directory; paths are fixed and have already
     # been validated. Never use TarFile.extract/extractall.
-    need(set(contents)==FILES,"Unexpected installer contents")
+    need(set(contents) in (FILES,ROUTE_FILES),"Unexpected installer contents")
     (folder/"edge").mkdir(mode=0o700)
-    for name in sorted(FILES):
+    for name in sorted(contents):
         dest=folder/name
         with os.fdopen(os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as f:
             f.write(contents[name])
