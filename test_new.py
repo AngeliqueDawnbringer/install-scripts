@@ -70,13 +70,13 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'235fde833df0b6e83f5b52d59b0de1045c48df79e373f993d29a2d7494749dbb',
+            expected={'adopt-controller.py':'25d54b361b6f5a0e248024142c6383ea821650a134fbad58f533e5d93c85ce1f',
                 'candidate/web-update.py':'b3c5aed128a716478b863714c9a59818d1c48ba4a8a07dcff5d4deb946f2fa8c',
                 'candidate/roll.py':'49b9956265e46f552800ba1317670b5290f03908c7aba8a6ce2e4ded1442bcfe'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
             for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
-            self.assertIn("EDGE_MANIFEST_SHA='66d582e89947606119a52c250937d862f1b983ff0b579aed061d766c3618f7ed'",(root/'adopt-controller.py').read_text())
-            self.assertIn("EDGE_SHA='392e31262d4fcc2cdb54f956e989c490acd91416c700d7dffb43d317e9451726'",(root/'adopt-controller.py').read_text())
+            self.assertIn("EDGE_MANIFEST_SHA='a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632'",(root/'adopt-controller.py').read_text())
+            self.assertIn("EDGE_SHA='2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505'",(root/'adopt-controller.py').read_text())
         outer=self.source.split('main() {',1)[1]
         self.assertIn('web|jeanie|tino)',outer)
         self.assertIn('/usr/bin/python3 -I -B "$work/adopt-controller.py" "$role"',outer)
@@ -85,7 +85,7 @@ class AppRouteInstaller(unittest.TestCase):
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
             old_pin='0e0c22bfc349745b5c2e01604f51eb6408a627be731b84b8709633cfe69b612c'
-            bad=self.source.replace('235fde833df0b6e83f5b52d59b0de1045c48df79e373f993d29a2d7494749dbb',old_pin)
+            bad=self.source.replace('25d54b361b6f5a0e248024142c6383ea821650a134fbad58f533e5d93c85ce1f',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
