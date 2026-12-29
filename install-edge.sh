@@ -1,5 +1,5 @@
 #!/bin/bash
-# First Edge installation, signed private release, owner-managed handover.
+# Standard Edge installation from the signed private release.
 set +x
 set -euo pipefail
 umask 077
@@ -9,7 +9,7 @@ if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
 # Independently owner-commissioned public key; not a secret. The normal
 # download needs no argument or interactive fingerprint confirmation.
 key_der='MCowBQYDK2VwAyEApMCKPpEhQM7SFZ+wxlTrwH6hypyg339sgYPSTo496H0='
-carrier_digest=''
+carrier_digest='sha256:3caafbc9e75d40d5d3b9a09ed6f2a04e818a2df25dc25fd01d524fea02086ad7'
 if (( $# )); then
     [[ $# == 2 ]] || die 'Use sudo bash edge.sh (or --carrier sha256:<reviewed digest>).'
     case "$1" in
@@ -34,8 +34,7 @@ echo 'c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e  public.d
 openssl pkey -pubin -inform DER -in public.der -out public.pem
 echo 'f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36  public.pem' | sha256sum --strict -c -
 prefix=ghcr.io/angeliquedawnbringer/dawn-edge-release
-carrier="$prefix:production"
-[[ -z $carrier_digest ]] || carrier="$prefix@$carrier_digest"
+carrier="$prefix@$carrier_digest"
 # Exact reviewed public extractor, embedded so the normal installer is one
 # downloadable file. This contains no private package or route content.
 cat > install-edge.py <<'EDGE_PUBLIC_HELPER'
@@ -347,18 +346,19 @@ docker pull "$carrier" || die 'No signed Edge production carrier available; noth
 docker image inspect "$carrier" > carrier.json
 /usr/bin/python3 -I -B bootstrap.py "$carrier"
 seed=$(cat seed-path)
-pin=$(sha256sum private.tar.gz);pin=${pin%% *}
-# Check first; the exact private adapter derives only the owner-approved
-# managed inputs and rechecks them. Missing or incompatible evidence holds.
+# The archive pin is independently reviewed in source and also bound by the
+# signed carrier. Never pass a merely self-measured archive digest as trust.
+pin='e1ca5f7ef6b1208949b2767be1d33a053d580566b073c30806482165f8b7dfc0'
+printf '%s  %s\n' "$pin" private.tar.gz | sha256sum --strict -c -
+# The private signed adapter requires an exact internal check marker. The
+# single normal invocation creates and validates it; no operator ceremony.
+# Real port availability remains enforced by the actual private install.
 if ! /usr/bin/python3 -I -B install-edge.py check "$work/private.tar.gz" "$pin" "$seed"; then
-    die 'Preflight held. Do not stop or change the incumbent service.'
+    die 'Edge preflight held; no Edge start.'
 fi
-echo 'Preflight passed. If you choose to proceed, manually stop the incumbent now in another terminal. This installer never stops it.'
-read -r -p 'Existing owner-approved fresh Edge start, ports free? Type START: ' answer </dev/tty
-[[ $answer == START ]] || die 'Cancelled; no Edge start.'
-# Recheck the exact same signed release against the current clock immediately
-# before entering the private installer. Never start under expired admission.
-# Any hold after the owner's manual stop requires their manual rollback.
+# Recheck identical signed carrier, local seed and archive immediately before
+# the private install. Any real conflict or expired evidence holds.
 /usr/bin/python3 -I -B bootstrap.py "$carrier"
 [[ $(cat seed-path) == "$seed" ]] || die 'Exact checked seed changed.'
+printf '%s  %s\n' "$pin" private.tar.gz | sha256sum --strict -c -
 /usr/bin/python3 -I -B install-edge.py install "$work/private.tar.gz" "$pin" "$seed"

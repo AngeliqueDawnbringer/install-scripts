@@ -90,6 +90,11 @@ class EdgeShell(unittest.TestCase):
         self.assertNotIn('Independently approved private-input SHA256 [',SOURCE)
         self.assertIn('c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e',SOURCE)
         self.assertEqual(M.KEY_PIN,'f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36')
+    def test_normal_no_args_immutable_carrier(self):
+        self.assertIn("carrier_digest='sha256:3caafbc9e75d40d5d3b9a09ed6f2a04e818a2df25dc25fd01d524fea02086ad7'",SOURCE)
+        self.assertIn('carrier="$prefix@$carrier_digest"',SOURCE)
+        self.assertNotIn('carrier="$prefix:production"',SOURCE)
+        self.assertNotIn("carrier_digest=''",SOURCE)
     def test_embedded_exact_public_helper(self):
         raw=SOURCE.split("cat > install-edge.py <<'EDGE_PUBLIC_HELPER'\n",1)[1].split("EDGE_PUBLIC_HELPER\n",1)[0].encode()
         self.assertEqual(raw,pathlib.Path(__file__).with_name('install-edge.py').read_bytes())
@@ -98,7 +103,17 @@ class EdgeShell(unittest.TestCase):
         self.assertEqual(ns['FILES'],{'install-edge.py','edge/controller.py','edge/decisions.json','edge/ownership.json','edge/release.py','edge/retired.json','edge/runtime.py','edge/sites.py','edge/transaction.py'})
     def test_shell_guard_order(self):
         self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py check'))
-        self.assertLess(SOURCE.index('install-edge.py check'),SOURCE.index('Type START'))
-        self.assertLess(SOURCE.index('Type START'),SOURCE.rindex('bootstrap.py "$carrier"'))
+        self.assertLess(SOURCE.index('install-edge.py check'),SOURCE.rindex('bootstrap.py "$carrier"'))
         self.assertLess(SOURCE.rindex('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py install'))
+        self.assertNotIn('Type START',SOURCE)
+        self.assertNotIn('manually stop',SOURCE)
         self.assertNotIn('systemctl stop',SOURCE);self.assertNotIn('iptables',SOURCE)
+    def test_only_missing_credential_prompt_and_pinned_archive(self):
+        prompts=[line for line in SOURCE.splitlines() if 'read -r' in line]
+        self.assertEqual(len(prompts),1)
+        self.assertIn('GHCR read:packages token',prompts[0])
+        self.assertIn("pin='"+M.ARCHIVE_PIN+"'",SOURCE)
+        self.assertEqual(SOURCE.count('sha256sum --strict -c -'),5)
+        self.assertNotIn('pin=$(sha256sum',SOURCE)
+        self.assertLess(SOURCE.index("pin='"+M.ARCHIVE_PIN+"'"),SOURCE.index('install-edge.py check'))
+        self.assertLess(SOURCE.rindex('sha256sum --strict -c -'),SOURCE.index('install-edge.py install'))
