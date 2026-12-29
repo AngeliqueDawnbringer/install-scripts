@@ -80,7 +80,7 @@ if __name__ == '__main__':
     args.add_argument('--chromium', required=True)
     opt = args.parse_args()
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=opt.chromium)
+        browser = pw.chromium.launch(executable_path=opt.chromium, chromium_sandbox=True)
         for origin in (fixtures.ed.LOCAL, fixtures.ed.PRIVATE):
             for width in (320, 375, 1280):
                 for mode in ('edit', 'cover', 'restore'):

@@ -95,7 +95,7 @@ def main():
                             (v,Path(__file__).with_name('verify_release.py'))]:
         assert Path(module.__file__).samefile(expected)
     with amp.sync_playwright() as pw:
-        with pw.chromium.launch(executable_path=opt.chromium) as browser:
+        with pw.chromium.launch(executable_path=opt.chromium, chromium_sandbox=True) as browser:
             for n in (320,375,1280):
                 for state in ('empty','partial'):exercise(browser,opt.fixtures,b,v,amp,n,state)
 
