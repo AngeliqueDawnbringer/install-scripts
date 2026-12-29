@@ -646,3 +646,35 @@ release.json in that order. A null result means no stable measurement. A receipt
 an earlier deployment step and cannot establish current health, routing or worker activity.
 The recorded revision may advance without a change to the running image.
 Single checks exit 2 if the core broker cannot be measured.
+
+## Private Edge first installation (signed detection-only release)
+
+Download the reviewed `install-edge.sh` and verify its SHA256 against the
+reviewed installer release. The independently commissioned public signing key is already pinned in
+the reviewed installer; no key argument or fingerprint prompt is needed:
+
+```bash
+sudo bash edge.sh
+```
+
+Save the downloaded `install-edge.sh` as `edge.sh` if desired. The shell checks the exact pinned Edge public key, reuses an existing dedicated Edge registry credential, or the owner-authorized inline GHCR credential from the protected root Docker configuration (no other credentials or settings), and asks for one hidden read-only token only if neither exists, and pulls the
+private signed production carrier, verifies its immutable release, rich evidence and
+reviewed private package, and prepares local commissioning data automatically.
+An exact previously reviewed immutable carrier digest can be supplied as `--carrier sha256:…` when needed. No private route data, credentials or signing key are in the public installer.
+A missing signed carrier, controlled managed input or authorized certificate
+source holds before starting. The exact reviewed private installer derives
+and rechecks only the approved managed source scope automatically; no operator
+needs to construct a private manifest or approve a measured hash.
+
+Only after preflight passes, and if the owner chooses the cutover, manually
+stop the incumbent in a separate terminal. The installer asks for explicit
+START; it never stops, reconfigures, renews certificates for or modifies the
+incumbent, firewall or host settings. The single stable `dawn-edge` Docker
+gateway uses the signed date-build tag. ACME stays dormant. Verify actual
+sites, TLS, broker mTLS and protected routes after the start. If rollback is
+needed, confirm the exact newly installed Edge container, stop it with
+`sudo docker stop dawn-edge` and manually restore the incumbent. Preserve
+images, volumes and private receipts. Do not rerun this first-install command
+against an existing Edge installation.
+
+See [standard production installer interface](docs/adr/standard-production-installer-interface.md).
