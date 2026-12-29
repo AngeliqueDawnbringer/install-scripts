@@ -152,7 +152,7 @@ docker() {
     def test_explicit_migration_embedded_identity_and_scope(self):
         first,helper=split_installer()
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),FIRST_SHA)
-        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'129f6a04890b4841100da4bffc78229815dd578c055a895c683bc6f4525a8d7a')
+        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'a9173a1ac1f158ab5fc995f029af17db85384b356f90335ece9acb5342bd1b2c')
         self.assertNotRegex(helper,r'(?im)\b(?:gh|git|scp|ssh|curl|wget)\b|actions/|GITHUB_TOKEN|docker build')
         self.assertIn("['/usr/bin/docker','pull',CHANNEL]",helper)
         self.assertNotIn("['/usr/bin/docker','run'",helper)
@@ -161,10 +161,10 @@ docker() {
         ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
         self.assertEqual(ns['NEW'],'b6b110d04807b7945848fcf0656747adbd0d6f4eb9e22ed296793812930ae6e4')
         self.assertEqual(len(ns['PINS']),10)
-        self.assertEqual(ns['EDGE_MANIFEST'],'66d582e89947606119a52c250937d862f1b983ff0b579aed061d766c3618f7ed')
-        self.assertEqual(ns['EDGE_UPDATER'],'392e31262d4fcc2cdb54f956e989c490acd91416c700d7dffb43d317e9451726')
-        self.assertEqual(ns['EDGE_CARRIER'],'sha256:9fb47fb00de1c9a27eb5bd365001f15929832be4e259cca36b06351ed5fe1ed5')
-        self.assertEqual(ns['EDGE_ARCHIVE'],'62da12ac57dc33e617105297b53f46058fe8e097b52b729964728072584ce325')
+        self.assertEqual(ns['EDGE_MANIFEST'],'a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632')
+        self.assertEqual(ns['EDGE_UPDATER'],'2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505')
+        self.assertEqual(ns['EDGE_CARRIER'],'sha256:4ae4ebd633b6eba146673062d48fd8cb763d891684f1d7884c90c47a2c33a58c')
+        self.assertEqual(ns['EDGE_ARCHIVE'],'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
         self.assertEqual(len(ns['EDGE_SOURCE_FILES']),20)
         self.assertEqual(ns['CHANNEL'],'ghcr.io/angeliquedawnbringer/techshift-web-release:production')
 

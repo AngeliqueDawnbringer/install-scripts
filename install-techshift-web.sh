@@ -17,10 +17,10 @@ P=pathlib.Path
 BASE=P('/opt/techshift-web-production'); D=P('/var/lib/techshift-web-production'); ETC=P('/etc/techshift-web-production')
 UNIT=P('/etc/systemd/system')
 EDGE_SOURCE_BASE=P('/opt/dawn-edge-production')
-EDGE_CARRIER='sha256:9fb47fb00de1c9a27eb5bd365001f15929832be4e259cca36b06351ed5fe1ed5'
-EDGE_ARCHIVE='62da12ac57dc33e617105297b53f46058fe8e097b52b729964728072584ce325'
-EDGE_MANIFEST='66d582e89947606119a52c250937d862f1b983ff0b579aed061d766c3618f7ed'
-EDGE_UPDATER='392e31262d4fcc2cdb54f956e989c490acd91416c700d7dffb43d317e9451726'
+EDGE_CARRIER='sha256:4ae4ebd633b6eba146673062d48fd8cb763d891684f1d7884c90c47a2c33a58c'
+EDGE_ARCHIVE='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+EDGE_MANIFEST='a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632'
+EDGE_UPDATER='2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505'
 EDGE_SOURCE_FILES=frozenset(['dawn-edge-production.service', 'dawn-edge-production.timer', 'edge/controller.py', 'edge/decisions.json', 'edge/ownership.json', 'edge/release.py', 'edge/retired.json', 'edge/runtime.py', 'edge/sites.py', 'edge/transaction.py', 'install-edge.py', 'install_integration.py', 'route-nginx.conf', 'route_authority.py', 'route_handoff.py', 'route_local.py', 'route_runtime.py', 'route_store.py', 'update.py', 'update_contract.py'])
 REPO='AngeliqueDawnbringer/techshiftab'; CHANNEL='ghcr.io/angeliquedawnbringer/techshift-web-release:production'
 CARRIER=CHANNEL.rsplit(':',1)[0]

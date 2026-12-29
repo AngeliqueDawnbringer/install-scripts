@@ -117,6 +117,6 @@ class RouteArchiveMembership(unittest.TestCase):
         import importlib.util
         spec=importlib.util.spec_from_file_location('compat',pathlib.Path(__file__).with_name('install-edge.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
         self.assertEqual(m.ROUTE_FILES-m.FILES,{'route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'})
-        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'62da12ac57dc33e617105297b53f46058fe8e097b52b729964728072584ce325')
+        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
         with tempfile.TemporaryDirectory() as td:
             self.assertRaises(m.Hold,m.extract,pathlib.Path(td),{'foreign.py':b'x'})
