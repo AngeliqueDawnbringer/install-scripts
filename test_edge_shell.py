@@ -130,6 +130,66 @@ class EdgeShell(unittest.TestCase):
             r=subprocess.run(['/bin/bash',str(script)],capture_output=True,text=True,timeout=5)
         self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,'')
         self.assertEqual(r.stderr.strip(),'HOLD: Invalid exact reviewed immutable Edge carrier.')
+    def test_edge_key_permission_helper_offline_scope(self):
+        import contextlib,io,os,stat,tempfile
+        helper=pathlib.Path(__file__).with_name('edge-key-permissions.sh').read_text()
+        code=helper.split("<<'PYTHON'\n",1)[1].split("\nPYTHON\n",1)[0]
+        ns={'__name__':'edge_permissions_test'};exec(compile(code,'edge-key-permissions.sh','exec'),ns)
+        self.assertEqual(len(ns['LINEAGES']),13)
+        self.assertEqual(set(ns['LINEAGES']),set('api.dawnbringer.net broker.dawnbringer.net cdns.cloud dawn-family-jeanie.dawnbringer.net dawn-family-tino.dawnbringer.net dawnbringer.net new.dawnbringer.net oceandns.nl respectmyprivacy.net sedoexperts.nl serveroffline.net techshift-ecdsa techshift.eu'.split()))
+        self.assertIn("run('/etc/letsencrypt',0,33,",helper)
+        self.assertNotIn('systemctl',helper);self.assertNotIn('nginx',helper)
+        for attack in ('none','wrong-lineage','historical-hardlink','historical-symlink','missing-current','foreign-owner','zero','leading-zero','acl-ancestor','acl-directory'):
+            with self.subTest(attack=attack),tempfile.TemporaryDirectory() as work:
+                root=pathlib.Path(work)/'letsencrypt';root.mkdir(mode=0o700)
+                live=root/'live';archive=root/'archive';live.mkdir(mode=0o700);archive.mkdir(mode=0o700)
+                owner=os.geteuid();gid=33 if owner==0 else os.getegid()
+                for domain in ns['LINEAGES']:
+                    l=live/domain;a=archive/domain;l.mkdir(mode=0o700);a.mkdir(mode=0o700)
+                    for key in ('privkey1.pem','privkey2.pem'):
+                        f=a/key;f.write_bytes(b'synthetic-not-a-key');f.chmod(0o644)
+                    (l/'privkey.pem').symlink_to('../../archive/'+domain+'/privkey2.pem')
+                unrelated=archive/'unrelated.pem';unrelated.write_bytes(b'untouched');unrelated.chmod(0o644)
+                last=ns['LINEAGES'][-1];l=live/last/'privkey.pem';hist=archive/last/'privkey1.pem'
+                if attack=='wrong-lineage':l.unlink();l.symlink_to('../../archive/dawnbringer.net/privkey2.pem')
+                if attack=='historical-hardlink':os.link(hist,root/'extra-hardlink')
+                if attack=='historical-symlink':hist.unlink();hist.symlink_to(unrelated)
+                if attack=='missing-current':(archive/last/'privkey2.pem').unlink()
+                if attack in ('zero','leading-zero'):(archive/last/('privkey0.pem' if attack=='zero' else 'privkey01.pem')).write_bytes(b'synthetic')
+                original_xattrs=os.listxattr
+                def xattrs(path,*args,**kwargs):
+                    if attack=='acl-ancestor' and path==root.parent:return ['system.posix_acl_default']
+                    if attack=='acl-directory' and type(path) is int and stat.S_ISDIR(os.fstat(path).st_mode):return ['system.posix_acl_access']
+                    return original_xattrs(path,*args,**kwargs)
+                original_lstat=pathlib.Path.lstat
+                original_stat=os.stat
+                def rooted_lstat(path):
+                    # Only outside disposable fixture ancestors are synthetic;
+                    # actual fixture dirs, symlinks, inodes and mode changes are real.
+                    if path in root.parents:return original_lstat(root)
+                    return original_lstat(path)
+                def foreign_stat(name,*args,**kwargs):
+                    st=original_stat(name,*args,**kwargs)
+                    if attack=='foreign-owner' and name=='privkey1.pem' and kwargs.get('dir_fd') is not None:
+                        a=list(st);a[4]=owner+1;return os.stat_result(a)
+                    return st
+                def mode(path):return stat.S_IMODE(path.stat().st_mode)
+                first=archive/ns['LINEAGES'][0]
+                with patch.object(pathlib.Path,'lstat',rooted_lstat),patch.object(os,'stat',foreign_stat),patch.object(os,'listxattr',xattrs),contextlib.redirect_stdout(io.StringIO()) as output:
+                    if attack=='none':
+                        ns['run'](root,owner,gid,True);self.assertEqual(mode(first/'privkey1.pem'),0o644)
+                        self.assertIn('26 key permission changes needed; no changes made.',output.getvalue())
+                        ns['run'](root,owner,gid,False);ns['run'](root,owner,gid,False)
+                        for domain in ns['LINEAGES']:
+                            self.assertEqual(mode(archive/domain/'privkey1.pem'),0o600)
+                            self.assertEqual(mode(archive/domain/'privkey2.pem'),0o640)
+                            self.assertEqual((archive/domain/'privkey2.pem').stat().st_gid,gid)
+                    else:
+                        with self.assertRaises((ValueError,OSError)):ns['run'](root,owner,gid,False)
+                        self.assertEqual(mode(first/'privkey1.pem'),0o644)
+                        self.assertEqual(mode(first/'privkey2.pem'),0o644)
+                self.assertEqual(mode(unrelated),0o644)
+
     def test_embedded_exact_public_helper(self):
         raw=SOURCE.split("cat > install-edge.py <<'EDGE_PUBLIC_HELPER'\n",1)[1].split("EDGE_PUBLIC_HELPER\n",1)[0].encode()
         self.assertEqual(raw,pathlib.Path(__file__).with_name('install-edge.py').read_bytes())
