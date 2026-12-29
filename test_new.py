@@ -5,7 +5,7 @@ from unittest.mock import patch
 import new
 from test_edge_installer import EdgeLauncher  # register public Edge launcher in existing offline suite
 from test_edge_shell import EdgeShell
-from test_techshift_bootstrap import Console as TechShiftBootstrapCompatibility  # register exact focused tests in the existing ordinary suite
+from test_techshift_bootstrap import Console as TechShiftBootstrapCompatibility
 
 class Staging(unittest.TestCase):
     def setUp(self):
@@ -92,4 +92,33 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             bad=self.source.replace("<<'ADOPT_CONTROLLER'\n","<<'ADOPT_CONTROLLER'\nAAAA",1)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
+class EdgeSourceDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('edge-source-check.sh')).read_text()
+        code=src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0]
+        ns={'__name__':'fixture'};exec(compile(code,'edge-source-check.sh','exec'),ns)
+        return src,code,ns
+    def test_exact_pins_and_fixed_read_only_entrypoint(self):
+        import ast,subprocess
+        src,code,ns=self.source()
+        subprocess.run(['/bin/bash','-n',str(Path(__file__).with_name('edge-source-check.sh'))],check=True)
+        self.assertIn('EUID != 0 || $# != 0',src)
+        self.assertEqual(ns['OLD_MANIFEST_SHA'],'cf09686705bddf2316a397758fe85954584ebf0e98f29564a0cc0d8001e05fac')
+        self.assertEqual(ns['NEW_ARCHIVE'],'62da12ac57dc33e617105297b53f46058fe8e097b52b729964728072584ce325')
+        self.assertEqual(ns['NEW'],'sha256:9fb47fb00de1c9a27eb5bd365001f15929832be4e259cca36b06351ed5fe1ed5')
+        forbidden={'write','write_bytes','write_text','mkdir','unlink','replace','rename','save','mode_write','migrate_v8','verify_release','pull','tick'}
+        self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr in forbidden for n in ast.walk(ast.parse(code))))
+        calls=[n for n in ast.walk(ast.parse(code)) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='read_carrier']
+        self.assertEqual(len(calls),3)
+        self.assertTrue(all(any(k.arg=='pull' and isinstance(k.value,ast.Constant) and k.value.value is False for k in n.keywords) for n in calls))
+    def test_fixed_phase_and_no_raw_private_output(self):
+        import contextlib,io
+        _,_,ns=self.source();out,err=io.StringIO(),io.StringIO()
+        def fail():
+            ns['PHASE']='PRIOR_SOURCE_RECEIPTS';print('private fixture output');raise RuntimeError('private fixture error')
+        with patch.dict(ns,{'main':fail}),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):self.assertEqual(ns['entry'](),1)
+        self.assertEqual(out.getvalue(),'HOLD PRIOR_SOURCE_RECEIPTS; no raw private diagnostics\n');self.assertEqual(err.getvalue(),'')
+        out=io.StringIO()
+        with patch.dict(ns,{'main':lambda:None}),contextlib.redirect_stdout(out):self.assertEqual(ns['entry'](),0)
+        self.assertEqual(out.getvalue(),'PASS READ_ONLY_MIGRATION_PREFLIGHT; no source or runtime change\n')
 if __name__=='__main__': unittest.main()
