@@ -49,4 +49,46 @@ server { listen 80; listen 443 ssl; listen [::]:80; listen [::]:443 ssl; }
             with self.assertRaisesRegex(RuntimeError,'test'): new.main()
             lock.return_value.close()
         self.assertEqual(new.SITE.read_text(),new.MARK+'previous')
+class AppRouteInstaller(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+        self.subprocess=subprocess
+        self.root=Path(__file__).resolve().parent
+        self.source=(self.root/'install-app-route.sh').read_text()
+        self.assertTrue(self.source.endswith('main "$@"\n'))
+    def unpack(self, text, dest):
+        # Exercise only the actual launcher extraction/checksum function
+        # with disposable scratch. Do not execute main/root adoption.
+        isolated=text.rsplit('main "$@"\n',1)[0]+'unpack "$1"\n'
+        return self.subprocess.run(['/bin/bash','-c',isolated,'fixture',str(dest)],
+            env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=10)
+    def test_exact_package_and_single_role_admission(self):
+        import hashlib
+        subprocess=self.subprocess
+        subprocess.run(['/bin/bash','-n',str(self.root/'install-app-route.sh')],check=True)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);result=self.unpack(self.source,root)
+            self.assertEqual(result.returncode,0,result.stderr)
+            expected={'adopt-controller.py':'235fde833df0b6e83f5b52d59b0de1045c48df79e373f993d29a2d7494749dbb',
+                'candidate/web-update.py':'b3c5aed128a716478b863714c9a59818d1c48ba4a8a07dcff5d4deb946f2fa8c',
+                'candidate/roll.py':'49b9956265e46f552800ba1317670b5290f03908c7aba8a6ce2e4ded1442bcfe'}
+            self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
+            for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
+            self.assertIn("EDGE_MANIFEST_SHA='66d582e89947606119a52c250937d862f1b983ff0b579aed061d766c3618f7ed'",(root/'adopt-controller.py').read_text())
+            self.assertIn("EDGE_SHA='392e31262d4fcc2cdb54f956e989c490acd91416c700d7dffb43d317e9451726'",(root/'adopt-controller.py').read_text())
+        outer=self.source.split('main() {',1)[1]
+        self.assertIn('web|jeanie|tino)',outer)
+        self.assertIn('/usr/bin/python3 -I -B "$work/adopt-controller.py" "$role"',outer)
+        for token in ('systemctl','nginx','docker','curl','wget','apt-get','sudo rm','route-commit'):
+            self.assertNotIn(token,outer)
+    def test_old_or_corrupt_pin_fails_before_invocation(self):
+        with tempfile.TemporaryDirectory() as d:
+            old_pin='0e0c22bfc349745b5c2e01604f51eb6408a627be731b84b8709633cfe69b612c'
+            bad=self.source.replace('235fde833df0b6e83f5b52d59b0de1045c48df79e373f993d29a2d7494749dbb',old_pin)
+            self.assertNotEqual(bad,self.source)
+            self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
+        # Replacing embedded bytes while retaining pinned hash must also fail.
+        with tempfile.TemporaryDirectory() as d:
+            bad=self.source.replace("<<'ADOPT_CONTROLLER'\n","<<'ADOPT_CONTROLLER'\nAAAA",1)
+            self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
 if __name__=='__main__': unittest.main()
