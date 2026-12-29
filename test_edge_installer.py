@@ -49,7 +49,7 @@ class EdgeLauncher(unittest.TestCase):
     def test_oversize(self):
         files=self.files();files["install-edge.py"]=b"x"*(M.MAX_MEMBER+1);raw=self.archive(files)
         with self.assertRaises(M.Hold):M.verified_bundle(raw,M.sha(raw))
-    def test_entrypoint_check_and_install(self):
+    def test_entrypoint_only_immutable_install(self):
         with tempfile.TemporaryDirectory() as td:
             p=pathlib.Path(td);b=p/"private.tar.gz";raw=self.archive();b.write_bytes(raw);calls=[]
             def run(args,**kw):
@@ -58,12 +58,13 @@ class EdgeLauncher(unittest.TestCase):
                 self.assertEqual(pathlib.Path(kw["cwd"])/"install-edge.py",pathlib.Path(args[3]))
                 self.assertEqual({q.relative_to(kw["cwd"]).as_posix() for q in pathlib.Path(kw["cwd"]).rglob("*") if q.is_file()},set(M.FILES))
                 return types.SimpleNamespace(returncode=0)
-            for action in ("check","install"):
-                self.assertEqual(M.main([action,str(b),M.sha(raw),str(p/"commission.json")],uid=lambda:0,runner=run,commission_check=lambda x:x,temp_root=td),0)
-                self.assertEqual(calls[-1][-2],action);self.assertFalse(pathlib.Path(calls[-1][3]).exists())
+            carrier="ghcr.io/angeliquedawnbringer/dawn-edge-release@sha256:"+"1"*64
+            self.assertEqual(M.main([str(b),M.sha(raw),carrier],uid=lambda:0,runner=run,temp_root=td),0)
+            self.assertEqual(calls[-1][-1],carrier);self.assertFalse(pathlib.Path(calls[-1][3]).exists())
             with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(M.main(["install",str(b),"f"*64,str(p/"commission.json")],uid=lambda:0,runner=run,commission_check=lambda x:x,temp_root=td),1)
-            self.assertEqual(len(calls),2)
+                self.assertEqual(M.main([str(b),"f"*64,carrier],uid=lambda:0,runner=run,temp_root=td),1)
+                self.assertEqual(M.main([str(b),M.sha(raw),"ghcr.io/angeliquedawnbringer/dawn-edge-release:production"],uid=lambda:0,runner=run,temp_root=td),1)
+            self.assertEqual(len(calls),1)
     def test_read_symlink(self):
         with tempfile.TemporaryDirectory() as td:
             p=pathlib.Path(td);b=p/"bundle";b.write_bytes(b"fixture");a=p/"alias";a.symlink_to(b)
@@ -72,5 +73,5 @@ class EdgeLauncher(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p=pathlib.Path(td);b=p/"private.tar.gz";raw=self.archive();b.write_bytes(raw)
             with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(M.main(["install",str(b),M.sha(raw),str(p/"commission.json")],uid=lambda:0,runner=lambda *_a,**_k:types.SimpleNamespace(returncode=9),commission_check=lambda x:x,temp_root=td),1)
+                self.assertEqual(M.main([str(b),M.sha(raw),"ghcr.io/angeliquedawnbringer/dawn-edge-release@sha256:"+"1"*64],uid=lambda:0,runner=lambda *_a,**_k:types.SimpleNamespace(returncode=9),temp_root=td),1)
 if __name__=="__main__":unittest.main()

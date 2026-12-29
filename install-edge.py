@@ -86,17 +86,6 @@ def read_bundle(path):
          "Private archive changed while reading")
     return raw
 
-def commission_path(path):
-    p=Path(path).absolute()
-    need(p.resolve(strict=True)==p and not p.is_symlink(),"Commissioning path contains a symlink")
-    st=p.lstat()
-    need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and not stat.S_IMODE(st.st_mode)&0o077 and 0<st.st_size<=262144,
-         "Commissioning file must already be root-private")
-    for parent in p.parents:
-        st=parent.lstat()
-        need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not stat.S_IMODE(st.st_mode)&0o022,"Unsafe commissioning parent")
-    return p
-
 def extract(folder,contents):
     # New root-private temporary directory; paths are fixed and have already
     # been validated. Never use TarFile.extract/extractall.
@@ -108,25 +97,24 @@ def extract(folder,contents):
             f.write(contents[name])
         need(sha(dest.read_bytes())==sha(contents[name]),"Extracted installer bytes differ")
 
-def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,commission_check=commission_path,temp_root="/run"):
+def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action",choices=("check","install"))
     parser.add_argument("bundle",type=Path)
     parser.add_argument("sha256",help="Independent exact private archive SHA256, not taken from the archive")
-    parser.add_argument("commission",type=Path)
+    parser.add_argument("carrier")
     a=parser.parse_args(argv)
     try:
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
-        commission=commission_check(a.commission)
+        need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")
         os.umask(0o077)
         with tempfile.TemporaryDirectory(prefix="dawn-edge-installer-",dir=temp_root) as tmp:
             root=Path(tmp);extract(root,contents)
             # Direct exact source execution; no normal import/cache, no shell,
             # no caller environment. The private reviewed adapter re-verifies
-            # its source pins, commission, carrier, image and all host inputs.
-            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.action,str(commission)],env=ENV,cwd=str(root),check=False)
-            need(type(result.returncode) is int and result.returncode==0,"Private installer held; inspect its local diagnostic")
+            # its source pins, carrier, image and all host inputs.
+            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.carrier],env=ENV,cwd=str(root),check=False)
+            need(type(result.returncode) is int and result.returncode==0,"Private installer held; see fixed phase above")
         return 0
     except (Hold,OSError) as exc:
         # Never print raw provider output or private paths/content.
