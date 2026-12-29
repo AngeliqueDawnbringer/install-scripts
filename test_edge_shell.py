@@ -218,6 +218,72 @@ class EdgeShell(unittest.TestCase):
             old='4f8734c8fa401ee3b3c71bdf4b5f8c3f74f51fb11a0685c3a7e2b701e7f9a787'
             self.assertNotEqual(invoke(lines[0].replace(M.sha(raw),old)).returncode,0)
             target.write_bytes(raw+b' ');self.assertNotEqual(invoke(lines[0]).returncode,0)
+    def test_lineage_diagnostic_metadata_only_predicates(self):
+        import os,stat,tempfile
+        from pathlib import Path
+        source=Path(__file__).with_name('edge-lineage-check.sh').read_text()
+        code=source.split("<<'PYTHON'\n",1)[1].split('\nPYTHON\n',1)[0]
+        N={'__name__':'fixture'};exec(compile(code,'lineage-check','exec'),N)
+        for attack,expected in [('valid',None),('archive-extra',('ARCHIVE_NAMES','FILE_SET')),('missing-live',('LIVE_NAMES','FILE_SET')),('wrong-link',('CHAIN','LINK_TARGET')),('recipient',('CERT','RECIPIENT_READ')),('private',('PRIVKEY','KEY_WORLD')),('hardlink',('ARCHIVE_PRIVKEY','NLINK')),('empty',('ARCHIVE_CERT','SIZE')),('parent-acl',('ARCHIVE_DIR','ACL_CAP')),('archive-mode',('ARCHIVE_DIR','WRITE_MODE'))]:
+            with self.subTest(attack=attack),tempfile.TemporaryDirectory() as work:
+                root=Path(work)/'letsencrypt';root.mkdir(mode=0o700)
+                live=root/'live';archive=root/'archive';live.mkdir(mode=0o700);archive.mkdir(mode=0o700)
+                owner=os.geteuid()
+                for domain in N['LINEAGES']:
+                    l=live/domain;a=archive/domain;l.mkdir(mode=0o755);a.mkdir(mode=0o755)
+                    for kind in N['LEAVES']:
+                        file=a/(kind+'1.pem');file.write_bytes(b'not-key');file.chmod(0o644 if kind!='privkey' else 0o640)
+                        # Ordinary test process may not set group 33; fixture mock below models
+                        # recipient GID only for private leaves, never contents.
+                        link=l/(kind+'.pem');link.symlink_to('../../archive/'+domain+'/'+kind+'1.pem')
+                for domain in ('dawnbringer.net','techshift.eu'):
+                    link=live/domain/'privkey.pem';link.unlink();link.symlink_to(archive/domain/'privkey1.pem')
+                domain=N['LINEAGES'][-1];l=live/domain;a=archive/domain
+                if attack=='archive-extra':(a/'README').write_bytes(b'x')
+                if attack=='missing-live':(l/'chain.pem').unlink()
+                if attack=='wrong-link':(l/'chain.pem').unlink();(l/'chain.pem').symlink_to(archive/'dawnbringer.net'/'chain1.pem')
+                if attack=='recipient':(a/'cert1.pem').chmod(0o600)
+                if attack=='private':(a/'privkey1.pem').chmod(0o644)
+                if attack=='hardlink':os.link(a/'privkey1.pem',root/'hardlink')
+                if attack=='empty':(a/'cert1.pem').write_bytes(b'')
+                if attack=='archive-mode':a.chmod(0o775)
+                original=Path.lstat;original_xattrs=os.listxattr
+                def metadata(path):
+                    if path in root.parents:return original(root)
+                    st=original(path)
+                    if stat.S_ISREG(st.st_mode) and path.name.startswith('privkey'):
+                        # Test only: preserve metadata fields essential for checks, bind group.
+                        fields=list(st);fields[5]=33;return os.stat_result(fields)
+                    return st
+                def xattrs(path,*args,**kwargs):
+                    if attack=='parent-acl' and path==a:return ['system.posix_acl_default']
+                    return original_xattrs(path,*args,**kwargs)
+                with patch.object(Path,'lstat',metadata),patch.object(os,'listxattr',xattrs),patch('builtins.open',side_effect=AssertionError('file open forbidden')),patch.object(Path,'open',side_effect=AssertionError('file open forbidden')):
+                    result=N['inspect'](root,owner)
+                if expected is None:self.assertFalse(any(c for row in result.values() for c in row.values()))
+                else:self.assertIn(expected[1],result[domain][expected[0]])
+
+    def test_lineage_diagnostic_runtime_missing_and_unsafe_metadata(self):
+        import os,stat,tempfile
+        from pathlib import Path
+        source=Path(__file__).with_name('edge-lineage-check.sh').read_text()
+        code=source.split("<<'PYTHON'\n",1)[1].split('\nPYTHON\n',1)[0]
+        N={'__name__':'fixture'};exec(compile(code,'lineage-check','exec'),N)
+        with tempfile.TemporaryDirectory() as work:
+            root=Path(work)/'dawn-edge';root.mkdir(mode=0o700);owner=os.geteuid()
+            original=Path.lstat
+            def metadata(path):
+                return original(root) if path in root.parents else original(path)
+            with patch.object(Path,'lstat',metadata),patch('builtins.open',side_effect=AssertionError('file open forbidden')),patch.object(Path,'open',side_effect=AssertionError('file open forbidden')):
+                count,row=N['runtime_metadata'](root,owner);self.assertEqual(count,0);self.assertFalse(any(row.values()))
+                cand=root/('runtime-'+'a'*64);cand.mkdir(mode=0o700)
+                (cand/'public-candidate').mkdir(mode=0o755)
+                count,row=N['runtime_metadata'](root,owner);self.assertEqual(count,1);self.assertIn('METADATA',row['PRIVATE_DIR'])
+                (cand/'runtime-private').mkdir(mode=0o750)
+                count,row=N['runtime_metadata'](root,owner);self.assertFalse(any(row.values()))
+                (cand/'runtime-private').chmod(0o770)
+                count,row=N['runtime_metadata'](root,owner);self.assertIn('WRITE_MODE',row['PRIVATE_DIR'])
+
     def test_shell_guard_order(self):
         self.assertLess(SOURCE.index('bootstrap.py "$carrier"'),SOURCE.index('install-edge.py "$work/private.tar.gz"'))
         self.assertEqual(SOURCE.count('bootstrap.py "$carrier"'),1)
