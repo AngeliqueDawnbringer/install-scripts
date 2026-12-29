@@ -20,7 +20,8 @@ import tarfile
 
 FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
-    "edge/sites.py","edge/transaction.py"))
+    "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
+    "dawn-edge-production.service","dawn-edge-production.timer"))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
 MAX_MEMBER=1024*1024

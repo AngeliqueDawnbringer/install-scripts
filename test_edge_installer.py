@@ -25,6 +25,12 @@ class EdgeLauncher(unittest.TestCase):
         for f in (lambda x:x.pop("edge/release.py"),lambda x:x.update({"../outside":b"x"}),lambda x:x.update({"extra":b"x"})):
             files=self.files();f(files);raw=self.archive(files)
             with self.assertRaises(M.Hold):M.verified_bundle(raw,M.sha(raw))
+    def test_combined_updater_bundle_exact_members_and_missing_rejections(self):
+        additional={'install_integration.py','update.py','update_contract.py','dawn-edge-production.service','dawn-edge-production.timer'}
+        self.assertTrue(additional<=M.FILES);self.assertEqual(len(M.FILES),14)
+        for name in sorted(additional):
+            files=self.files();files.pop(name);raw=self.archive(files)
+            with self.subTest(name=name),self.assertRaises(M.Hold):M.verified_bundle(raw,M.sha(raw))
     def test_symlink_duplicate(self):
         def link(t):
             i=tarfile.TarInfo("edge/release.py");i.type=tarfile.SYMTYPE;i.linkname="outside";t.addfile(i)
