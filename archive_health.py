@@ -2,6 +2,7 @@
 from collections import Counter
 import http.client
 import json
+import math
 import os
 import re
 import subprocess
@@ -65,6 +66,68 @@ def container_evidence(role):
             'oom_killed': match[1]=='true' if match else None,
             'signals': classify_logs(logs) if logs is not None else None}
 
+def _unique_json(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError('duplicate key')
+        obj[key] = value
+    return obj
+
+def _invalid_constant(_):
+    raise ValueError('nonfinite constant')
+
+def _finite_float(value):
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError('nonfinite value')
+    return result
+
+def response_failure(path, body):
+    """Report a fixed reason only, even when a proxy returned an error with HTTP 200."""
+    if path == '/blog/?size=all':
+        if (b'Article archive' not in body or b'/api/articles/page/1?size=all' not in body
+                or not body.rstrip().endswith(b'</html>')):
+            return 'incomplete archive HTML'
+        return None
+    if path not in dict(ROUTES).values():
+        raise ValueError('unknown route')
+    try:
+        feed = json.loads(body.decode('utf-8'), object_pairs_hook=_unique_json,
+                          parse_constant=_invalid_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError, OverflowError):
+        return 'invalid feed JSON'
+    items = feed.get('items') if isinstance(feed,dict) else None
+    if not isinstance(items,list) or len(items)!=1 or not isinstance(items[0],dict):
+        return 'invalid feed envelope'
+    item = items[0]
+    cards = item.get('cards')
+    if not isinstance(cards,list) or not cards:
+        return 'missing feed cards'
+    if path == '/api/articles/latest':
+        # Latest reads at most nine rows: five primary and up to four additional.
+        # Exact homeFeed contract has no total; do not invent one or compare a
+        # separate request that may have crossed a publication generation.
+        later = item.get('additional')
+        more = item.get('more')
+        if (len(cards)>5 or not isinstance(later,list) or len(later)>4
+                or (later and len(cards)!=5) or type(more) is not bool
+                or more != (len(cards)+len(later)>3)):
+            return 'latest feed count mismatch'
+        cards = cards + later
+    ids = set()
+    for card in cards:
+        url = card.get('url') if isinstance(card,dict) else None
+        match = isinstance(url,str) and re.fullmatch(r'/blog/([1-9][0-9]*)/[^/?#]+/',url)
+        if not match or match[1] in ids:
+            return 'invalid or repeated article link'
+        ids.add(match[1])
+    if path != '/api/articles/latest':
+        total = item.get('total')
+        if type(total) is not int or len(cards)!=(total if path.endswith('=all') else min(total,50)):
+            return 'archive count mismatch'
+    return None
+
 def probe(path):
     if path not in dict(ROUTES).values():
         raise ValueError('unknown route')
@@ -80,6 +143,10 @@ def probe(path):
         body = answer.read(2_000_001)
         if len(body)>2_000_000:
             result['failure'] = 'oversized response'
+        elif answer.status == 200:
+            reason = response_failure(path, body)
+            if reason:
+                result['failure'] = reason
         elif answer.status == 503:
             # PHP publishes this exact generic body. Other bodies remain private.
             result['failure'] = ('application format' if body ==
