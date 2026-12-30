@@ -1,0 +1,12 @@
+[Socket]
+ListenStream=/run/dawn-edge-fixture-allocator/control.sock
+SocketUser=root
+SocketGroup=1001
+SocketMode=0660
+DirectoryMode=0750
+FileDescriptorName=fixture-control
+Accept=no
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
