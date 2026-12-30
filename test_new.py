@@ -70,9 +70,9 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448',
+            expected={'adopt-controller.py':'fe02262ee3c97327cff43f1890293c0aeaad33e407d4434137736f372a7bba26',
                 'candidate/web-update.py':'7ea4741bcf1656675c2df508c10057813b3b43b58373e103a5c7ecba6ab22ed0',
-                'candidate/roll.py':'49b9956265e46f552800ba1317670b5290f03908c7aba8a6ce2e4ded1442bcfe'}
+                'candidate/roll.py':'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
             for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
             self.assertIn("EDGE_MANIFEST_SHA='a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632'",(root/'adopt-controller.py').read_text())
@@ -114,14 +114,31 @@ class AppRouteInstaller(unittest.TestCase):
                 (Path(work)/'last-poll').unlink();actions.clear();v['hardening']=hp;v['sha']='b'*40;w['tick']('update');self.assertEqual(actions,['status'])
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
-            old_pin='0e0c22bfc349745b5c2e01604f51eb6408a627be731b84b8709633cfe69b612c'
-            bad=self.source.replace('cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448',old_pin)
+            old_pin='cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448'
+            bad=self.source.replace('fe02262ee3c97327cff43f1890293c0aeaad33e407d4434137736f372a7bba26',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
         with tempfile.TemporaryDirectory() as d:
             bad=self.source.replace("<<'ADOPT_CONTROLLER'\n","<<'ADOPT_CONTROLLER'\nAAAA",1)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
+    def test_family_hardening_fixed_profile_and_inert_actions(self):
+        import sys,ast
+        hp={'schema':1,'profile':'updater-systemd-v1'}
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            ns={'__name__':'fixture'};exec(compile((root/'adopt-controller.py').read_bytes(),'adopt','exec'),ns)
+            for role in ('jeanie','tino'):
+                self.assertIn('49b9956265e46f552800ba1317670b5290f03908c7aba8a6ce2e4ded1442bcfe',ns['APP'][role][-1])
+                b=(root/'candidate/roll.py').read_bytes();w={'__name__':'fixture'}
+                with patch.object(sys,'argv',['roll.py',role]):exec(compile(b,'roll','exec'),w)
+                self.assertFalse(w['hardening_profile']({}));self.assertTrue(w['hardening_profile']({'hardening':hp}));self.assertEqual(len(w['HARDENING_FIELDS']),8);self.assertTrue(all(v=='yes' for v in w['HARDENING_FIELDS'].values()))
+                for bad in ({'schema':True,'profile':'updater-systemd-v1'},{'schema':1,'profile':'foreign'},dict(hp,unit='ssh.service'),None):
+                    with self.assertRaises(RuntimeError):w['hardening_profile']({'hardening':bad})
+                with patch.dict(w,{'run':lambda *a: self.fail('unexpected host operation')}):
+                    w['ensure_hardening']({},'dawn-production@'+role+'.service')
+                    with self.assertRaises(RuntimeError):w['ensure_hardening']({'hardening':hp},'ssh.service')
+                tick=next(x for x in ast.parse(b).body if isinstance(x,ast.FunctionDef) and x.name=='family_tick');self.assertEqual(sum(isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='ensure_hardening' for x in ast.walk(tick)),2)
 class EdgeSourceDiagnostic(unittest.TestCase):
     def source(self):
         src=(Path(__file__).with_name('edge-source-check.sh')).read_text()
@@ -151,7 +168,6 @@ class EdgeSourceDiagnostic(unittest.TestCase):
         out=io.StringIO()
         with patch.dict(ns,{'main':lambda:None}),contextlib.redirect_stdout(out):self.assertEqual(ns['entry'](),0)
         self.assertEqual(out.getvalue(),'PASS READ_ONLY_MIGRATION_PREFLIGHT; no source or runtime change\n')
-
 class TechShiftRouteDiagnostic(unittest.TestCase):
     def source(self):
         src=(Path(__file__).with_name('techshift-route-check.sh')).read_text()
@@ -178,7 +194,6 @@ class TechShiftRouteDiagnostic(unittest.TestCase):
             out=ns['frames'](e)
         self.assertEqual(out,['update.py:<module>:2','update.py:sentinel:1'])
         self.assertNotIn('PRIVATE_FIXTURE',str(out))
-
 
 class TechShiftAdoptionDiagnostic(unittest.TestCase):
     def source(self):
