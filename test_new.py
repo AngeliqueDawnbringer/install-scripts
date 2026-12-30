@@ -5,6 +5,8 @@ from unittest.mock import patch
 import new
 from test_edge_installer import EdgeLauncher  # register public Edge launcher in existing offline suite
 from test_edge_shell import EdgeShell
+from test_edge_first_v3_check import Diagnostic as EdgeFirstV3Diagnostic
+from test_techshift_bootstrap import Console as TechShiftBootstrapCompatibility
 
 class Staging(unittest.TestCase):
     def setUp(self):
@@ -49,4 +51,260 @@ server { listen 80; listen 443 ssl; listen [::]:80; listen [::]:443 ssl; }
             with self.assertRaisesRegex(RuntimeError,'test'): new.main()
             lock.return_value.close()
         self.assertEqual(new.SITE.read_text(),new.MARK+'previous')
+class AppRouteInstaller(unittest.TestCase):
+    def setUp(self):
+        import subprocess
+        self.subprocess=subprocess
+        self.root=Path(__file__).resolve().parent
+        self.source=(self.root/'install-app-route.sh').read_text()
+        self.assertTrue(self.source.endswith('main "$@"\n'))
+    def unpack(self, text, dest):
+        # Exercise only the actual launcher extraction/checksum function
+        # with disposable scratch. Do not execute main/root adoption.
+        isolated=text.rsplit('main "$@"\n',1)[0]+'unpack "$1"\n'
+        return self.subprocess.run(['/bin/bash','-c',isolated,'fixture',str(dest)],
+            env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=10)
+    def test_exact_package_and_single_role_admission(self):
+        import hashlib
+        subprocess=self.subprocess
+        subprocess.run(['/bin/bash','-n',str(self.root/'install-app-route.sh')],check=True)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);result=self.unpack(self.source,root)
+            self.assertEqual(result.returncode,0,result.stderr)
+            expected={'adopt-controller.py':'894afe59dfe1c2f7794ce7f547a0b398a6540eadd9f2d8df3ff0ac6b5c073725',
+                'candidate/web-update.py':'a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',
+                'candidate/roll.py':'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec'}
+            self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
+            for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
+            self.assertIn("EDGE_MANIFEST_SHA='a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632'",(root/'adopt-controller.py').read_text())
+            self.assertIn("EDGE_SHA='2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505'",(root/'adopt-controller.py').read_text())
+        outer=self.source.split('main() {',1)[1]
+        self.assertIn('web|jeanie|tino)',outer)
+        self.assertIn('/usr/bin/python3 -I -B "$work/adopt-controller.py" "$role"',outer)
+        for token in ('systemctl','nginx','docker','curl','wget','apt-get','sudo rm','route-commit'):
+            self.assertNotIn(token,outer)
+    def test_hardened_web_predecessor_and_signed_selector_preserved(self):
+        import ast,sys
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            raw=(root/'adopt-controller.py').read_bytes();ns={'__name__':'fixture'};exec(compile(raw,'adopt','exec'),ns)
+            self.assertIn('ba4bf22980b239a8347e4957d3e4862b7d26652a0ff4bb3e4a6f1bb44147d3c1',ns['APP']['web'][-1])
+            self.assertNotIn('ba4bf22980b239a8347e4957d3e4862b7d26652a0ff4bb3e4a6f1bb44147d3c1',ns['APP']['jeanie'][-1])
+            code=(root/'candidate/web-update.py').read_bytes();w={'__name__':'fixture'};exec(compile(code,'web','exec'),w)
+            hp={'schema':1,'profile':'updater-systemd-v1'}
+            self.assertFalse(w['hardening_profile']({}));self.assertTrue(w['hardening_profile']({'hardening':hp}))
+            for bad in ({'schema':True,'profile':'updater-systemd-v1'},{'schema':1,'profile':'foreign'},{'schema':1,'profile':'updater-systemd-v1','extra':True},None):
+                with self.assertRaises(RuntimeError):w['hardening_profile']({'hardening':bad})
+            self.assertEqual(len(w['HARDENING_FIELDS']),8)
+            self.assertTrue(all(v=='yes' for v in w['HARDENING_FIELDS'].values()))
+            # Adoption status and rollback must never invoke hardening writes.
+            tick=next(n for n in ast.parse(code).body if isinstance(n,ast.FunctionDef) and n.name=='tick')
+            calls=[n for n in ast.walk(tick) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='ensure_hardening']
+            self.assertEqual(len(calls),2)
+            state={'active':'blue','versions':{'blue':'a'*40},'order':[1,1]}
+            actions=[]
+            fakepath=type('P',(),{'is_file':lambda self:True})()
+            with patch.dict(w,{'STATE':fakepath,'trusted':lambda p: b'{}','route_json':lambda b:state,'guard':lambda:None,'route_unchanged':lambda s:actions.append('status'),'ensure_hardening':lambda *a:actions.append('hardening'),'route_promote':lambda *a,**k:actions.append('rollback')}):
+                w['tick']('status');self.assertEqual(actions,['status'])
+                state['previous']='green';w['tick']('rollback');self.assertEqual(actions,['status','rollback'])
+            # Existing same-order active update applies only the exact signed profile after role readback.
+            v={'run':1,'attempt':1,'sha':'a'*40,'hardening':hp};actions.clear()
+            with tempfile.TemporaryDirectory() as work, patch.dict(w,{'STATE':fakepath,'D':Path(work),'trusted':lambda p:b'{}','route_json':lambda b:state,'guard':lambda:None,'healthy':lambda slot:None,'verify_live_build':lambda s:None,'route_unchanged':lambda s:actions.append('status'),'release':lambda:v,'route_version':lambda v:None,'route_signed':lambda s,slot,expected:actions.append('signed'),'ensure_hardening':lambda *a:actions.append('hardening')}):
+                w['tick']('update');self.assertEqual(actions,['status','signed','hardening'])
+                (Path(work)/'last-poll').unlink();actions.clear();v.pop('hardening');w['tick']('update');self.assertEqual(actions,['status'])
+                (Path(work)/'last-poll').unlink();actions.clear();v['hardening']=hp;v['sha']='b'*40;w['tick']('update');self.assertEqual(actions,['status'])
+    def test_cache_transport_and_exact_web_recovery_pair(self):
+        import copy,hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            a={'__name__':'fixture'};exec(compile((root/'adopt-controller.py').read_bytes(),'adopt','exec'),a)
+            w={'__name__':'fixture'};exec(compile((root/'candidate/web-update.py').read_bytes(),'web','exec'),w)
+            prior='7ea4741bcf1656675c2df508c10057813b3b43b58373e103a5c7ecba6ab22ed0'
+            self.assertIn(prior,a['APP']['web'][-1]);self.assertNotIn(prior,a['APP']['jeanie'][-1])
+            self.assertEqual(a['APP']['jeanie'][4],'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec')
+            self.assertEqual(a['APP']['jeanie'][4],a['APP']['tino'][4])
+            fake=type('Local',(),{'read':lambda self,p:p})()
+            new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA']);gate=a['WEB_EDGE_RECOVERY_GATE'];producer=a['WEB_EDGE_RECOVERY_PRODUCER'];diagnostics=a['WEB_EDGE_RECOVERY_DIAGNOSTICS'];package_pin=a['WEB_EDGE_RECOVERY_PACKAGE_PIN']
+            self.assertEqual(package_pin,('b3b3bcda2e68ef466e7b484de1ae615d92ef20c65e4da5019918086e2301edbf', '8afddad8f8b8277facfd0c1766bb382a94eaf76846a8b0987fdaec08ca3f7d87'))
+            self.assertEqual(diagnostics,('660432b6f91d89dec49b4dfcf37f401f7dd779094535655b903399a4cd15bb82', '1cdbff60e1420a3a8d651bf21823fbb6fd8d8502c856dd1ddd2655819856a814'))
+            self.assertEqual(producer,('316ed15cfec0d1d9c65bd8b906cae37854c415fb82b204cb95e44c4be3b56e0b','c2c48c28cbccab3456dfd555d90fd5eadcd1680ea3ec2f3cccbc8555638def28'))
+            self.assertEqual(gate,('a78492240d672cf78f0a156efc66e7ce812bba9848166a7b23ba788e44190e36','7ef0b2f935b04f9924145a7cc050010b743bd3767bb602abe05e96bc4cc420b9'))
+            for hashes,app,allowed in ((new,'web',True),(new,'jeanie',False),(new,'tino',False),(old,'web',True),(old,'jeanie',True),((new[0],old[1]),'web',False),((old[0],new[1]),'web',False),(gate,'web',True),(gate,'jeanie',False),(gate,'tino',False),((gate[0],new[1]),'web',False),((new[0],gate[1]),'web',False),((gate[0],old[1]),'web',False),((old[0],gate[1]),'web',False),(('0'*64,'1'*64),'web',False),(producer,'web',True),(producer,'jeanie',False),(producer,'tino',False),((producer[0],gate[1]),'web',False),((gate[0],producer[1]),'web',False),((producer[0],new[1]),'web',False),((new[0],producer[1]),'web',False),((producer[0],old[1]),'web',False),((old[0],producer[1]),'web',False),(diagnostics,'web',True),(diagnostics,'jeanie',False),(diagnostics,'tino',False),*((pair,'web',False) for prior_pair in (old,new,gate,producer) for pair in ((diagnostics[0],prior_pair[1]),(prior_pair[0],diagnostics[1]))),(package_pin,'web',True),(package_pin,'jeanie',False),(package_pin,'tino',False),*((pair,'web',False) for prior_pair in (old,new,gate,producer,diagnostics) for pair in ((package_pin[0],prior_pair[1]),(prior_pair[0],package_pin[1])))):
+                with patch.dict(a,{'sha':lambda x:hashes[0] if x==a['EDGE'] else hashes[1]}):
+                    if allowed:a['edge_source'](fake,app)
+                    else:
+                        with self.assertRaises(RuntimeError):a['edge_source'](fake,app)
+            config=b'error_page 502 /_gateway.html;\nlocation = /_gateway.html {\n}\nlocation / {\n}\nlocation ~ ^/(blog/ {\n}\n'
+            revision='a'*40;digest='sha256:'+'b'*64;image_id='sha256:'+'c'*64
+            ref=w['ROOT']+'-cache@'+digest
+            image={'Id':image_id,'RepoDigests':[ref],'Config':{'Labels':{'org.opencontainers.image.revision':revision,'org.opencontainers.image.source':'https://github.com/AngeliqueDawnbringer/dawnbringer.net','net.dawn.role':'cache','net.dawn.cache-config':'web-cache-config-v1'}}}
+            manifest=(hashlib.sha256(config).hexdigest()+'  /srv/dawn/cache.conf\n').encode()
+            v={'cache':digest,'sha':revision};settings=(False,{},b'legacy','old')
+            def check(row,parts,again=None,retained=None):
+                rows=iter([row,again if again is not None else row]);raw=iter(parts)
+                with patch.dict(w,{'docker':lambda *x,**k:None,'route_image':lambda x:next(rows),'cache_config_member':lambda *x:next(raw),'owned':lambda *x:retained}):
+                    return w['signed_cache'](v,settings)
+            self.assertEqual(check(image,[config,manifest]),(False,{},config,image_id))
+            for bad in ([config,b'wrong'],[b'other',manifest]):
+                with self.assertRaises(RuntimeError):check(image,bad)
+            row=copy.deepcopy(image);row['Config']['Labels']['net.dawn.cache-config']=None
+            with self.assertRaises(RuntimeError):check(row,[])
+            row=copy.deepcopy(image);row['Id']='sha256:'+'d'*64
+            with self.assertRaises(RuntimeError):check(image,[config,manifest],row)
+            row=copy.deepcopy(image);del row['Config']['Labels']['net.dawn.cache-config']
+            self.assertEqual(check(row,[]),(False,{},b'legacy',image_id))
+            retained={'Image':image_id,'Config':{'Labels':{w['marker']:'blue'}}}
+            with self.assertRaises(RuntimeError):check(row,[],image,retained)
+            rendered=w['slot_config'](config,'blue',revision)
+            self.assertEqual(rendered.count(b'add_header X-Dawn-Build'),3)
+            self.assertEqual(rendered.count(b'fastcgi_hide_header X-Dawn-Build'),2)
+    def test_old_or_corrupt_pin_fails_before_invocation(self):
+        with tempfile.TemporaryDirectory() as d:
+            old_pin='cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448'
+            bad=self.source.replace('894afe59dfe1c2f7794ce7f547a0b398a6540eadd9f2d8df3ff0ac6b5c073725',old_pin)
+            self.assertNotEqual(bad,self.source)
+            self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
+        # Replacing embedded bytes while retaining pinned hash must also fail.
+        with tempfile.TemporaryDirectory() as d:
+            bad=self.source.replace("<<'ADOPT_CONTROLLER'\n","<<'ADOPT_CONTROLLER'\nAAAA",1)
+            self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
+    def test_family_hardening_fixed_profile_and_inert_actions(self):
+        import sys,ast
+        hp={'schema':1,'profile':'updater-systemd-v1'}
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            ns={'__name__':'fixture'};exec(compile((root/'adopt-controller.py').read_bytes(),'adopt','exec'),ns)
+            for role in ('jeanie','tino'):
+                self.assertIn('49b9956265e46f552800ba1317670b5290f03908c7aba8a6ce2e4ded1442bcfe',ns['APP'][role][-1])
+                b=(root/'candidate/roll.py').read_bytes();w={'__name__':'fixture'}
+                with patch.object(sys,'argv',['roll.py',role]):exec(compile(b,'roll','exec'),w)
+                self.assertFalse(w['hardening_profile']({}));self.assertTrue(w['hardening_profile']({'hardening':hp}));self.assertEqual(len(w['HARDENING_FIELDS']),8);self.assertTrue(all(v=='yes' for v in w['HARDENING_FIELDS'].values()))
+                for bad in ({'schema':True,'profile':'updater-systemd-v1'},{'schema':1,'profile':'foreign'},dict(hp,unit='ssh.service'),None):
+                    with self.assertRaises(RuntimeError):w['hardening_profile']({'hardening':bad})
+                with patch.dict(w,{'run':lambda *a: self.fail('unexpected host operation')}):
+                    w['ensure_hardening']({},'dawn-production@'+role+'.service')
+                    with self.assertRaises(RuntimeError):w['ensure_hardening']({'hardening':hp},'ssh.service')
+                tick=next(x for x in ast.parse(b).body if isinstance(x,ast.FunctionDef) and x.name=='family_tick');self.assertEqual(sum(isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='ensure_hardening' for x in ast.walk(tick)),2)
+class EdgeSourceDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('edge-source-check.sh')).read_text()
+        code=src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0]
+        ns={'__name__':'fixture'};exec(compile(code,'edge-source-check.sh','exec'),ns)
+        return src,code,ns
+    def test_exact_pins_and_fixed_read_only_entrypoint(self):
+        import ast,subprocess
+        src,code,ns=self.source()
+        subprocess.run(['/bin/bash','-n',str(Path(__file__).with_name('edge-source-check.sh'))],check=True)
+        self.assertIn('EUID != 0 || $# != 0',src)
+        self.assertEqual(ns['OLD_MANIFEST_SHA'],'cf09686705bddf2316a397758fe85954584ebf0e98f29564a0cc0d8001e05fac')
+        self.assertEqual(ns['NEW_ARCHIVE'],'62da12ac57dc33e617105297b53f46058fe8e097b52b729964728072584ce325')
+        self.assertEqual(ns['NEW'],'sha256:9fb47fb00de1c9a27eb5bd365001f15929832be4e259cca36b06351ed5fe1ed5')
+        forbidden={'write','write_bytes','write_text','mkdir','unlink','replace','rename','save','mode_write','migrate_v8','verify_release','pull','tick'}
+        self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr in forbidden for n in ast.walk(ast.parse(code))))
+        calls=[n for n in ast.walk(ast.parse(code)) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='read_carrier']
+        self.assertEqual(len(calls),3)
+        self.assertTrue(all(any(k.arg=='pull' and isinstance(k.value,ast.Constant) and k.value.value is False for k in n.keywords) for n in calls))
+    def test_fixed_phase_and_no_raw_private_output(self):
+        import contextlib,io
+        _,_,ns=self.source();out,err=io.StringIO(),io.StringIO()
+        def fail():
+            ns['PHASE']='PRIOR_SOURCE_RECEIPTS';print('private fixture output');raise RuntimeError('private fixture error')
+        with patch.dict(ns,{'main':fail}),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):self.assertEqual(ns['entry'](),1)
+        self.assertEqual(out.getvalue(),'HOLD PRIOR_SOURCE_RECEIPTS; no raw private diagnostics\n');self.assertEqual(err.getvalue(),'')
+        out=io.StringIO()
+        with patch.dict(ns,{'main':lambda:None}),contextlib.redirect_stdout(out):self.assertEqual(ns['entry'](),0)
+        self.assertEqual(out.getvalue(),'PASS READ_ONLY_MIGRATION_PREFLIGHT; no source or runtime change\n')
+class TechShiftRouteDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('techshift-route-check.sh')).read_text()
+        code=src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0]
+        ns={'__name__':'fixture'};exec(compile(code,'techshift-route-check.sh','exec'),ns)
+        return src,ns
+    def test_fixed_source_and_stable_request(self):
+        import json,subprocess
+        src,ns=self.source()
+        subprocess.run(['/bin/bash','-n',str(Path(__file__).with_name('techshift-route-check.sh'))],check=True)
+        self.assertIn('/usr/bin/python3 -IB',src)
+        self.assertEqual(ns['UPDATE_SHA'],'2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505')
+        self.assertEqual(ns['MANIFEST_SHA'],'a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632')
+        q=dict(schema='dawn-edge-route-request-v1',app='techshift',nonce='fixture',old={'slot':'green'},new={'slot':'green'},rollback=False)
+        ns['stable'](json.dumps(q).encode())
+        for bad in [dict(q,rollback=True),dict(q,app='web'),dict(q,new={'slot':'blue'})]:
+            with self.assertRaises(ValueError):ns['stable'](json.dumps(bad).encode())
+        with self.assertRaises(ValueError):ns['stable'](b'{"app":"web","app":"techshift"}')
+    def test_safe_traceback_only(self):
+        _,ns=self.source()
+        try:
+            exec(compile("def sentinel(): raise ValueError('PRIVATE_FIXTURE')\nsentinel()",str(ns['BASE']/'update.py'),'exec'),{})
+        except ValueError as e:
+            out=ns['frames'](e)
+        self.assertEqual(out,['update.py:<module>:2','update.py:sentinel:1'])
+        self.assertNotIn('PRIVATE_FIXTURE',str(out))
+
+class TechShiftAdoptionDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('techshift-upgrade-check.sh')).read_text()
+        code=src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0]
+        ns={'__name__':'fixture'};exec(compile(code,'techshift-upgrade-check.sh','exec'),ns)
+        return src,ns
+    def test_exact_shell_and_no_adoption_write(self):
+        import ast,subprocess
+        src,ns=self.source()
+        subprocess.run(['/bin/bash','-n',str(Path(__file__).with_name('techshift-upgrade-check.sh'))],check=True)
+        self.assertEqual(ns['SHELL_SHA'],'38d42dfc70380a72c3bf0b1067d54980a47f5d0a3377fc582191cf8c8ad8e2cb')
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'ts.sh';p.write_bytes((Path(__file__).with_name('install-techshift-web.sh')).read_bytes())
+            with patch.object(ns['Path'],'cwd',return_value=Path(td)):
+                b=ns['local_shell']();m=ns['module']('fixture_adopter',b,ns['SOURCE'])
+                self.assertEqual(m.NEW,ns['SITE_SHA']);self.assertEqual(m.EDGE_UPDATER,ns['EDGE_SHA'])
+                p.write_bytes(p.read_bytes()+b'\n')
+                with self.assertRaises(ValueError):ns['local_shell']()
+        tree=ast.parse(src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0])
+        self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr in {'upgrade','replace_code','atomic','validate_runtime','unchanged','write_bytes','write_text','mkdir','unlink','rename','replace'} for n in ast.walk(tree)))
+    def test_native_child_and_receipt(self):
+        import json,types
+        _,ns=self.source();raw=b'fixture';request={'nonce':'a'*64,'old':{'slot':'green','revision':'b'*64}}
+        mod=types.SimpleNamespace(route_json=json.loads,RECEIPT_SCHEMA='dawn-edge-route-receipt-v1')
+        q=dict(schema=mod.RECEIPT_SCHEMA,app='techshift',nonce=request['nonce'],phase='stable',slot='green',revision='b'*64,request_sha256=ns['sha'](raw),generation_sha256='c'*64)
+        result=types.SimpleNamespace(returncode=0,stdout=json.dumps(q).encode(),stderr=b'')
+        self.assertEqual(ns['receipt'](mod,result,request,raw),q)
+        for bad in [dict(q,slot='blue'),dict(q,phase='prepared'),dict(q,request_sha256='d'*64)]:
+            result.stdout=json.dumps(bad).encode()
+            with self.assertRaises(ValueError):ns['receipt'](mod,result,request,raw)
+        with patch.object(ns['subprocess'],'run',return_value=result) as run:
+            ns['route_child'](9)
+            argv=run.call_args.args[0];kw=run.call_args.kwargs
+            self.assertEqual(argv,['/usr/bin/python3','-I',ns['EDGE'],'route-status','--request',ns['REQUEST']])
+            self.assertEqual(kw['pass_fds'],(9,));self.assertEqual(kw['env']['DAWN_EDGE_APP_LOCK_FDS'],'9')
+            ns['route_child'](9,True);self.assertEqual(run.call_args.args[0][:3],['/usr/bin/python3','-IB','-c'])
+
+
+class TechShiftChildDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('techshift-child-check.py')).read_text()
+        ns={'__name__':'fixture'};exec(compile(src,'techshift-child-check.py','exec'),ns)
+        return ns
+    def test_exact_child_and_bounded_output(self):
+        import types
+        ns=self.source();compile(ns['child_program'](),'<child>','exec')
+        self.assertEqual(ns['UPDATE_SHA'],'2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505')
+        self.assertEqual(ns['MANIFEST_SHA'],'a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632')
+        result=types.SimpleNamespace(returncode=1,stdout=b'HOLD CHILD_MAIN ValueError\nroute_local.py:inherited_lock:65\n')
+        self.assertEqual(ns['checked_output'](result)[1],'route_local.py:inherited_lock:65')
+        for bad in (b'HOLD CHILD_MAIN ValueError\nPRIVATE_FIXTURE',b'HOLD CHILD_MAIN ValueError\n/etc/secret:foo:1',b'HOLD CHILD_MAIN ValueError\nupdate.py:secret fixture:1',b'x'*4097):
+            result.stdout=bad
+            with self.assertRaises((ValueError,UnicodeError)):ns['checked_output'](result)
+        result.returncode=0;result.stdout=b'PASS CHILD_MAIN\n'
+        self.assertEqual(ns['checked_output'](result),['PASS CHILD_MAIN'])
+    def test_actual_duplicate_ofd_inherited_without_write(self):
+        import fcntl,subprocess
+        with tempfile.TemporaryFile() as f:
+            fcntl.flock(f.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+            fd=fcntl.fcntl(f.fileno(),fcntl.F_DUPFD_CLOEXEC,9)
+            try:
+                code="import os,fcntl,sys; f=int(sys.argv[1]); assert f>=9; assert os.fstat(f).st_ino==int(sys.argv[2]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)"
+                p=subprocess.run(['/usr/bin/python3','-IB','-c',code,str(fd),str(os.fstat(f.fileno()).st_ino)],pass_fds=(fd,),capture_output=True,timeout=10)
+                self.assertEqual(p.returncode,0);self.assertEqual(os.fstat(f.fileno()).st_size,0)
+            finally:os.close(fd)
+
 if __name__=='__main__': unittest.main()

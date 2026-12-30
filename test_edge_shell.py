@@ -89,12 +89,13 @@ class EdgeShell(unittest.TestCase):
         self.assertIn('c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e',SOURCE)
         self.assertEqual(M.KEY_PIN,'f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36')
     def test_normal_no_args_immutable_carrier(self):
-        self.assertIn('(( $# == 0 ))',SOURCE)
+        self.assertIn('case "$#" in\n  0) ;;',SOURCE)
+        self.assertIn('mode_selector=()',SOURCE)
         self.assertIn('carrier="$prefix@$carrier_digest"',SOURCE)
         self.assertNotIn('carrier="$prefix:production"',SOURCE)
         # Exact immutable installer-only carrier, observed in signed readback.
-        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26'"])
-        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c')
+        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:38e231aa7593c094437d821de5f3597f97d740382fb1ba073bb8745667940726'"])
+        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'2fceb751eb8c029133a9998092d7e1cb45c7996e991674e13eb88310b4d67d48')
         self.assertIn('Invalid exact reviewed immutable Edge carrier',SOURCE)
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('exec sudo'))
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('docker compose version'))
@@ -127,7 +128,7 @@ class EdgeShell(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as work:
             script=pathlib.Path(work)/'held.sh'
-            script.write_text(SOURCE.replace("carrier_digest='sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26'","carrier_digest='' # HELD"))
+            script.write_text(SOURCE.replace("carrier_digest='sha256:38e231aa7593c094437d821de5f3597f97d740382fb1ba073bb8745667940726'","carrier_digest='' # HELD"))
             r=subprocess.run(['/bin/bash',str(script)],capture_output=True,text=True,timeout=5)
         self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,'')
         self.assertEqual(r.stderr.strip(),'HOLD: Invalid exact reviewed immutable Edge carrier.')
@@ -206,6 +207,19 @@ class EdgeShell(unittest.TestCase):
         self.assertEqual(M.sha(raw),M.HELPER_PIN)
         ns={'__name__':'embedded_helper'};exec(compile(raw,'install-edge.py','exec'),ns)
         self.assertEqual(ns['FILES'],{'install-edge.py','edge/controller.py','edge/decisions.json','edge/ownership.json','edge/release.py','edge/retired.json','edge/runtime.py','edge/sites.py','edge/transaction.py','install_integration.py','update.py','update_contract.py','dawn-edge-production.service','dawn-edge-production.timer'})
+    def test_shell_exact_mode_argument_admission(self):
+        import subprocess
+        part=SOURCE.split("mode_selector=()\n",1)[1].split("if (( EUID != 0 ))",1)[0]
+        code='die() { exit 7; }\nmode_selector=()\n'+part+'printf "%s" "${mode_selector[@]}"'
+        for args,expected in (([],b''),(['--normal'],b'--normal'),(['--strict'],b'--strict'),(['--verbose'],b'--verbose'),(['--debug'],b'--debug'),(['--strict','--debug'],b'--strict--debug'),(['--debug','--normal'],b'--debug--normal'),(['--verbose','--strict'],b'--verbose--strict')):
+            q=subprocess.run(['/bin/bash','-c',code,'fixture',*args],capture_output=True,check=True)
+            self.assertEqual(q.stdout,expected)
+        for args in (['--nor'],['--strict=true'],[''],['host.invalid'],['--strict','--normal'],['--normal','--normal'],['--','--strict'],['--verbose','--debug'],['--debug','--debug'],['--verb'],['--normal','--verbose','--debug']):
+            q=subprocess.run(['/bin/bash','-c',code,'fixture',*args],capture_output=True)
+            self.assertEqual(q.returncode,7)
+        self.assertIn('mode_selector_commissioned=true',SOURCE)
+        self.assertIn('install-edge.py "$work/private.tar.gz" "$pin" "$carrier" "${mode_selector[@]}"',SOURCE)
+        self.assertLess(SOURCE.index('mode_selector_commissioned=true'),SOURCE.index('if (( EUID != 0 ))'))
     def test_shell_external_embedded_helper_checksum_actual(self):
         import subprocess,tempfile
         raw=SOURCE.split("cat > install-edge.py <<'EDGE_PUBLIC_HELPER'\n",1)[1].split("EDGE_PUBLIC_HELPER\n",1)[0].encode()
