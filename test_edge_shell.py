@@ -94,8 +94,8 @@ class EdgeShell(unittest.TestCase):
         self.assertIn('carrier="$prefix@$carrier_digest"',SOURCE)
         self.assertNotIn('carrier="$prefix:production"',SOURCE)
         # Exact immutable installer-only carrier, observed in signed readback.
-        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:c491687b1fc6c244e149e7c5ee630edb6497110dbe089e4df7777384b3866c37'"])
-        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'1154b2bbe244489926d2d5b09684422ecfd5c27f5098e9a1661dab9c253e6ac0')
+        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:4da6807f70ec9e054dac3669cfc56445553951ce675b7423ba3bf171d1d5da2a'"])
+        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'e33a695133e468b770a18cbb5e83ded2e734f8f8a310f7ad2a73cebaaaec215e')
         self.assertIn('Invalid exact reviewed immutable Edge carrier',SOURCE)
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('exec sudo'))
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('docker compose version'))
@@ -128,7 +128,7 @@ class EdgeShell(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as work:
             script=pathlib.Path(work)/'held.sh'
-            script.write_text(SOURCE.replace("carrier_digest='sha256:c491687b1fc6c244e149e7c5ee630edb6497110dbe089e4df7777384b3866c37'","carrier_digest='' # HELD"))
+            script.write_text(SOURCE.replace("carrier_digest='sha256:4da6807f70ec9e054dac3669cfc56445553951ce675b7423ba3bf171d1d5da2a'","carrier_digest='' # HELD"))
             r=subprocess.run(['/bin/bash',str(script)],capture_output=True,text=True,timeout=5)
         self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,'')
         self.assertEqual(r.stderr.strip(),'HOLD: Invalid exact reviewed immutable Edge carrier.')
