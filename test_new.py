@@ -179,4 +179,42 @@ class TechShiftRouteDiagnostic(unittest.TestCase):
         self.assertEqual(out,['update.py:<module>:2','update.py:sentinel:1'])
         self.assertNotIn('PRIVATE_FIXTURE',str(out))
 
+
+class TechShiftAdoptionDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('techshift-upgrade-check.sh')).read_text()
+        code=src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0]
+        ns={'__name__':'fixture'};exec(compile(code,'techshift-upgrade-check.sh','exec'),ns)
+        return src,ns
+    def test_exact_shell_and_no_adoption_write(self):
+        import ast,subprocess
+        src,ns=self.source()
+        subprocess.run(['/bin/bash','-n',str(Path(__file__).with_name('techshift-upgrade-check.sh'))],check=True)
+        self.assertEqual(ns['SHELL_SHA'],'38d42dfc70380a72c3bf0b1067d54980a47f5d0a3377fc582191cf8c8ad8e2cb')
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'ts.sh';p.write_bytes((Path(__file__).with_name('install-techshift-web.sh')).read_bytes())
+            with patch.object(ns['Path'],'cwd',return_value=Path(td)):
+                b=ns['local_shell']();m=ns['module']('fixture_adopter',b,ns['SOURCE'])
+                self.assertEqual(m.NEW,ns['SITE_SHA']);self.assertEqual(m.EDGE_UPDATER,ns['EDGE_SHA'])
+                p.write_bytes(p.read_bytes()+b'\n')
+                with self.assertRaises(ValueError):ns['local_shell']()
+        tree=ast.parse(src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0])
+        self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr in {'upgrade','replace_code','atomic','validate_runtime','unchanged','write_bytes','write_text','mkdir','unlink','rename','replace'} for n in ast.walk(tree)))
+    def test_native_child_and_receipt(self):
+        import json,types
+        _,ns=self.source();raw=b'fixture';request={'nonce':'a'*64,'old':{'slot':'green','revision':'b'*64}}
+        mod=types.SimpleNamespace(route_json=json.loads,RECEIPT_SCHEMA='dawn-edge-route-receipt-v1')
+        q=dict(schema=mod.RECEIPT_SCHEMA,app='techshift',nonce=request['nonce'],phase='stable',slot='green',revision='b'*64,request_sha256=ns['sha'](raw),generation_sha256='c'*64)
+        result=types.SimpleNamespace(returncode=0,stdout=json.dumps(q).encode(),stderr=b'')
+        self.assertEqual(ns['receipt'](mod,result,request,raw),q)
+        for bad in [dict(q,slot='blue'),dict(q,phase='prepared'),dict(q,request_sha256='d'*64)]:
+            result.stdout=json.dumps(bad).encode()
+            with self.assertRaises(ValueError):ns['receipt'](mod,result,request,raw)
+        with patch.object(ns['subprocess'],'run',return_value=result) as run:
+            ns['route_child'](9)
+            argv=run.call_args.args[0];kw=run.call_args.kwargs
+            self.assertEqual(argv,['/usr/bin/python3','-I',ns['EDGE'],'route-status','--request',ns['REQUEST']])
+            self.assertEqual(kw['pass_fds'],(9,));self.assertEqual(kw['env']['DAWN_EDGE_APP_LOCK_FDS'],'9')
+            ns['route_child'](9,True);self.assertEqual(run.call_args.args[0][:3],['/usr/bin/python3','-IB','-c'])
+
 if __name__=='__main__': unittest.main()
