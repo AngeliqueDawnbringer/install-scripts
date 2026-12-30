@@ -151,4 +151,32 @@ class EdgeSourceDiagnostic(unittest.TestCase):
         out=io.StringIO()
         with patch.dict(ns,{'main':lambda:None}),contextlib.redirect_stdout(out):self.assertEqual(ns['entry'](),0)
         self.assertEqual(out.getvalue(),'PASS READ_ONLY_MIGRATION_PREFLIGHT; no source or runtime change\n')
+
+class TechShiftRouteDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('techshift-route-check.sh')).read_text()
+        code=src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0]
+        ns={'__name__':'fixture'};exec(compile(code,'techshift-route-check.sh','exec'),ns)
+        return src,ns
+    def test_fixed_source_and_stable_request(self):
+        import json,subprocess
+        src,ns=self.source()
+        subprocess.run(['/bin/bash','-n',str(Path(__file__).with_name('techshift-route-check.sh'))],check=True)
+        self.assertIn('/usr/bin/python3 -IB',src)
+        self.assertEqual(ns['UPDATE_SHA'],'2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505')
+        self.assertEqual(ns['MANIFEST_SHA'],'a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632')
+        q=dict(schema='dawn-edge-route-request-v1',app='techshift',nonce='fixture',old={'slot':'green'},new={'slot':'green'},rollback=False)
+        ns['stable'](json.dumps(q).encode())
+        for bad in [dict(q,rollback=True),dict(q,app='web'),dict(q,new={'slot':'blue'})]:
+            with self.assertRaises(ValueError):ns['stable'](json.dumps(bad).encode())
+        with self.assertRaises(ValueError):ns['stable'](b'{"app":"web","app":"techshift"}')
+    def test_safe_traceback_only(self):
+        _,ns=self.source()
+        try:
+            exec(compile("def sentinel(): raise ValueError('PRIVATE_FIXTURE')\nsentinel()",str(ns['BASE']/'update.py'),'exec'),{})
+        except ValueError as e:
+            out=ns['frames'](e)
+        self.assertEqual(out,['update.py:<module>:2','update.py:sentinel:1'])
+        self.assertNotIn('PRIVATE_FIXTURE',str(out))
+
 if __name__=='__main__': unittest.main()
