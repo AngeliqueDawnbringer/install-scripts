@@ -8,9 +8,9 @@ die() { echo "HOLD: $*" >&2; exit 1; }
 # Independently owner-commissioned public key; not a secret. The normal
 # download needs no argument or interactive fingerprint confirmation.
 key_der='MCowBQYDK2VwAyEApMCKPpEhQM7SFZ+wxlTrwH6hypyg339sgYPSTo496H0='
-carrier_digest='sha256:efd2c9f71d226234830aa664fc125eb5e998704bffc9164ef2ee722ff7f229cf'
+carrier_digest='sha256:5997137e1cbaadc0a8e25e7b5039753486e792d0adb64cf6281fe481c7de0ca0'
 [[ $carrier_digest =~ ^sha256:[a-f0-9]{64}$ && $carrier_digest != sha256:$(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge carrier.'
-pin='cbda357727ec77d13a15a46dfcd8cb1df8fe4dd775871dffb7b18c9ac88f6d64'
+pin='d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c'
 [[ $pin =~ ^[a-f0-9]{64}$ && $pin != $(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge installer archive.'
 mode_selector=()
 case "$#" in
@@ -69,7 +69,7 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
 V2_ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
-ROUTE_ARCHIVE_PIN='cbda357727ec77d13a15a46dfcd8cb1df8fe4dd775871dffb7b18c9ac88f6d64'
+ROUTE_ARCHIVE_PIN='d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c'
 ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
 API_ROUTE_FILES=ROUTE_FILES|frozenset(('api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'))
 MANIFEST="SHA256SUMS"
@@ -187,7 +187,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
 if __name__=="__main__":
     raise SystemExit(main())
 EDGE_PUBLIC_HELPER
-echo "8fc47734ca1b8a884c2b4778279d3c50e2db4efb13f6cbef00e82ca6e3dbce49  install-edge.py" | sha256sum --strict -c -
+echo "25f5f399adf87bf7f497db2c2e70cbeff7fcaef0bf3ae8749ef811d005f33f35  install-edge.py" | sha256sum --strict -c -
 # The embedded verifier is public-safe: no route data, keys or private package.
 cat > bootstrap.py <<'PY'
 import base64,datetime,hashlib,json,os,re,stat,subprocess,sys,time
@@ -203,9 +203,9 @@ ETC=Path('/etc/dawn-edge')
 ROOT_DOCKER=Path('/root/.docker/config.json')
 # Independent reviewed private byte identity. Update only by ordinary reviewed
 # public source change; a signed but unreviewed archive is not executable.
-ARCHIVE_PIN='cbda357727ec77d13a15a46dfcd8cb1df8fe4dd775871dffb7b18c9ac88f6d64'
+ARCHIVE_PIN='d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c'
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
-HELPER_PIN='8fc47734ca1b8a884c2b4778279d3c50e2db4efb13f6cbef00e82ca6e3dbce49'
+HELPER_PIN='25f5f399adf87bf7f497db2c2e70cbeff7fcaef0bf3ae8749ef811d005f33f35'
 ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8'}
 class Hold(ValueError): pass
 def need(ok):

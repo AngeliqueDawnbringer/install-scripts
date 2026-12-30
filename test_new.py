@@ -71,7 +71,7 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'5c923c0891efe1f7e88d9747dfb9c6766cc53e37be7bfe7ca8d441dabe91bff3',
+            expected={'adopt-controller.py':'b1518a420993f511639e5e446910d9c2529cf933b6fc4bfac268e2dd8de50ec2',
                 'candidate/web-update.py':'a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',
                 'candidate/roll.py':'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
@@ -124,9 +124,10 @@ class AppRouteInstaller(unittest.TestCase):
             self.assertEqual(a['APP']['jeanie'][4],'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec')
             self.assertEqual(a['APP']['jeanie'][4],a['APP']['tino'][4])
             fake=type('Local',(),{'read':lambda self,p:p})()
-            new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA']);gate=a['WEB_EDGE_RECOVERY_GATE']
+            new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA']);gate=a['WEB_EDGE_RECOVERY_GATE'];producer=a['WEB_EDGE_RECOVERY_PRODUCER']
+            self.assertEqual(producer,('316ed15cfec0d1d9c65bd8b906cae37854c415fb82b204cb95e44c4be3b56e0b','c2c48c28cbccab3456dfd555d90fd5eadcd1680ea3ec2f3cccbc8555638def28'))
             self.assertEqual(gate,('a78492240d672cf78f0a156efc66e7ce812bba9848166a7b23ba788e44190e36','7ef0b2f935b04f9924145a7cc050010b743bd3767bb602abe05e96bc4cc420b9'))
-            for hashes,app,allowed in ((new,'web',True),(new,'jeanie',False),(new,'tino',False),(old,'web',True),(old,'jeanie',True),((new[0],old[1]),'web',False),((old[0],new[1]),'web',False),(gate,'web',True),(gate,'jeanie',False),(gate,'tino',False),((gate[0],new[1]),'web',False),((new[0],gate[1]),'web',False),((gate[0],old[1]),'web',False),((old[0],gate[1]),'web',False),(('0'*64,'1'*64),'web',False)):
+            for hashes,app,allowed in ((new,'web',True),(new,'jeanie',False),(new,'tino',False),(old,'web',True),(old,'jeanie',True),((new[0],old[1]),'web',False),((old[0],new[1]),'web',False),(gate,'web',True),(gate,'jeanie',False),(gate,'tino',False),((gate[0],new[1]),'web',False),((new[0],gate[1]),'web',False),((gate[0],old[1]),'web',False),((old[0],gate[1]),'web',False),(('0'*64,'1'*64),'web',False),(producer,'web',True),(producer,'jeanie',False),(producer,'tino',False),((producer[0],gate[1]),'web',False),((gate[0],producer[1]),'web',False),((producer[0],new[1]),'web',False),((new[0],producer[1]),'web',False),((producer[0],old[1]),'web',False),((old[0],producer[1]),'web',False)):
                 with patch.dict(a,{'sha':lambda x:hashes[0] if x==a['EDGE'] else hashes[1]}):
                     if allowed:a['edge_source'](fake,app)
                     else:
@@ -158,7 +159,7 @@ class AppRouteInstaller(unittest.TestCase):
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
             old_pin='cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448'
-            bad=self.source.replace('5c923c0891efe1f7e88d9747dfb9c6766cc53e37be7bfe7ca8d441dabe91bff3',old_pin)
+            bad=self.source.replace('b1518a420993f511639e5e446910d9c2529cf933b6fc4bfac268e2dd8de50ec2',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
