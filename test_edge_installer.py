@@ -136,7 +136,7 @@ class RouteArchiveMembership(unittest.TestCase):
         import importlib.util
         spec=importlib.util.spec_from_file_location('compat',pathlib.Path(__file__).with_name('install-edge.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
         self.assertEqual(m.ROUTE_FILES-m.FILES,{'route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'})
-        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'2fceb751eb8c029133a9998092d7e1cb45c7996e991674e13eb88310b4d67d48');self.assertEqual(m.V2_ROUTE_ARCHIVE_PIN,'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
+        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'8a3417af13bb6e6d01f14580b33cb519d2dbf39247d030d7d77365174555d793');self.assertEqual(m.V2_ROUTE_ARCHIVE_PIN,'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
         self.assertEqual(len(m.API_ROUTE_FILES),30)
         self.assertEqual(m.API_ROUTE_FILES-m.ROUTE_FILES,{'api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'})
         with tempfile.TemporaryDirectory() as td:
