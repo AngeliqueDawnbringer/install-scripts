@@ -71,7 +71,7 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'b0098cc75cb8f435a29613411bf3975e94256a814c3864976f67b8921786682b',
+            expected={'adopt-controller.py':'894afe59dfe1c2f7794ce7f547a0b398a6540eadd9f2d8df3ff0ac6b5c073725',
                 'candidate/web-update.py':'a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',
                 'candidate/roll.py':'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
@@ -124,11 +124,12 @@ class AppRouteInstaller(unittest.TestCase):
             self.assertEqual(a['APP']['jeanie'][4],'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec')
             self.assertEqual(a['APP']['jeanie'][4],a['APP']['tino'][4])
             fake=type('Local',(),{'read':lambda self,p:p})()
-            new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA']);gate=a['WEB_EDGE_RECOVERY_GATE'];producer=a['WEB_EDGE_RECOVERY_PRODUCER'];diagnostics=a['WEB_EDGE_RECOVERY_DIAGNOSTICS']
+            new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA']);gate=a['WEB_EDGE_RECOVERY_GATE'];producer=a['WEB_EDGE_RECOVERY_PRODUCER'];diagnostics=a['WEB_EDGE_RECOVERY_DIAGNOSTICS'];package_pin=a['WEB_EDGE_RECOVERY_PACKAGE_PIN']
+            self.assertEqual(package_pin,('b3b3bcda2e68ef466e7b484de1ae615d92ef20c65e4da5019918086e2301edbf', '8afddad8f8b8277facfd0c1766bb382a94eaf76846a8b0987fdaec08ca3f7d87'))
             self.assertEqual(diagnostics,('660432b6f91d89dec49b4dfcf37f401f7dd779094535655b903399a4cd15bb82', '1cdbff60e1420a3a8d651bf21823fbb6fd8d8502c856dd1ddd2655819856a814'))
             self.assertEqual(producer,('316ed15cfec0d1d9c65bd8b906cae37854c415fb82b204cb95e44c4be3b56e0b','c2c48c28cbccab3456dfd555d90fd5eadcd1680ea3ec2f3cccbc8555638def28'))
             self.assertEqual(gate,('a78492240d672cf78f0a156efc66e7ce812bba9848166a7b23ba788e44190e36','7ef0b2f935b04f9924145a7cc050010b743bd3767bb602abe05e96bc4cc420b9'))
-            for hashes,app,allowed in ((new,'web',True),(new,'jeanie',False),(new,'tino',False),(old,'web',True),(old,'jeanie',True),((new[0],old[1]),'web',False),((old[0],new[1]),'web',False),(gate,'web',True),(gate,'jeanie',False),(gate,'tino',False),((gate[0],new[1]),'web',False),((new[0],gate[1]),'web',False),((gate[0],old[1]),'web',False),((old[0],gate[1]),'web',False),(('0'*64,'1'*64),'web',False),(producer,'web',True),(producer,'jeanie',False),(producer,'tino',False),((producer[0],gate[1]),'web',False),((gate[0],producer[1]),'web',False),((producer[0],new[1]),'web',False),((new[0],producer[1]),'web',False),((producer[0],old[1]),'web',False),((old[0],producer[1]),'web',False),(diagnostics,'web',True),(diagnostics,'jeanie',False),(diagnostics,'tino',False),*((pair,'web',False) for prior_pair in (old,new,gate,producer) for pair in ((diagnostics[0],prior_pair[1]),(prior_pair[0],diagnostics[1])))):
+            for hashes,app,allowed in ((new,'web',True),(new,'jeanie',False),(new,'tino',False),(old,'web',True),(old,'jeanie',True),((new[0],old[1]),'web',False),((old[0],new[1]),'web',False),(gate,'web',True),(gate,'jeanie',False),(gate,'tino',False),((gate[0],new[1]),'web',False),((new[0],gate[1]),'web',False),((gate[0],old[1]),'web',False),((old[0],gate[1]),'web',False),(('0'*64,'1'*64),'web',False),(producer,'web',True),(producer,'jeanie',False),(producer,'tino',False),((producer[0],gate[1]),'web',False),((gate[0],producer[1]),'web',False),((producer[0],new[1]),'web',False),((new[0],producer[1]),'web',False),((producer[0],old[1]),'web',False),((old[0],producer[1]),'web',False),(diagnostics,'web',True),(diagnostics,'jeanie',False),(diagnostics,'tino',False),*((pair,'web',False) for prior_pair in (old,new,gate,producer) for pair in ((diagnostics[0],prior_pair[1]),(prior_pair[0],diagnostics[1]))),(package_pin,'web',True),(package_pin,'jeanie',False),(package_pin,'tino',False),*((pair,'web',False) for prior_pair in (old,new,gate,producer,diagnostics) for pair in ((package_pin[0],prior_pair[1]),(prior_pair[0],package_pin[1])))):
                 with patch.dict(a,{'sha':lambda x:hashes[0] if x==a['EDGE'] else hashes[1]}):
                     if allowed:a['edge_source'](fake,app)
                     else:
@@ -160,7 +161,7 @@ class AppRouteInstaller(unittest.TestCase):
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
             old_pin='cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448'
-            bad=self.source.replace('b0098cc75cb8f435a29613411bf3975e94256a814c3864976f67b8921786682b',old_pin)
+            bad=self.source.replace('894afe59dfe1c2f7794ce7f547a0b398a6540eadd9f2d8df3ff0ac6b5c073725',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
