@@ -8,9 +8,9 @@ die() { echo "HOLD: $*" >&2; exit 1; }
 # Independently owner-commissioned public key; not a secret. The normal
 # download needs no argument or interactive fingerprint confirmation.
 key_der='MCowBQYDK2VwAyEApMCKPpEhQM7SFZ+wxlTrwH6hypyg339sgYPSTo496H0='
-carrier_digest='sha256:4ae4ebd633b6eba146673062d48fd8cb763d891684f1d7884c90c47a2c33a58c'
+carrier_digest='sha256:c491687b1fc6c244e149e7c5ee630edb6497110dbe089e4df7777384b3866c37'
 [[ $carrier_digest =~ ^sha256:[a-f0-9]{64}$ && $carrier_digest != sha256:$(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge carrier.'
-pin='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+pin='1154b2bbe244489926d2d5b09684422ecfd5c27f5098e9a1661dab9c253e6ac0'
 [[ $pin =~ ^[a-f0-9]{64}$ && $pin != $(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge installer archive.'
 mode_selector=()
 case "$#" in
@@ -68,8 +68,10 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
-ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+V2_ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+ROUTE_ARCHIVE_PIN='1154b2bbe244489926d2d5b09684422ecfd5c27f5098e9a1661dab9c253e6ac0'
 ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
+API_ROUTE_FILES=ROUTE_FILES|frozenset(('api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
 MAX_MEMBER=1024*1024
@@ -93,7 +95,7 @@ def sha(raw):
 def verified_bundle(raw,pin):
     need(type(raw) is bytes and 0<len(raw)<=MAX_ARCHIVE and type(pin) is str and HEX.fullmatch(pin) and sha(raw)==pin,
          "Private archive SHA256 differs from the independently supplied pin")
-    files=ROUTE_FILES if pin==ROUTE_ARCHIVE_PIN else FILES
+    files=API_ROUTE_FILES if pin==ROUTE_ARCHIVE_PIN else ROUTE_FILES if pin==V2_ROUTE_ARCHIVE_PIN else FILES
     order=('install-edge.py',*sorted(files-{'install-edge.py'}))
     try:
         # Bounded decompression before parsing any member; no filesystem use.
@@ -142,7 +144,7 @@ def read_bundle(path):
 def extract(folder,contents):
     # New root-private temporary directory; paths are fixed and have already
     # been validated. Never use TarFile.extract/extractall.
-    need(set(contents) in (FILES,ROUTE_FILES),"Unexpected installer contents")
+    need(set(contents) in (FILES,ROUTE_FILES,API_ROUTE_FILES),"Unexpected installer contents")
     (folder/"edge").mkdir(mode=0o700)
     for name in sorted(contents):
         dest=folder/name
@@ -163,7 +165,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
         parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict]")
     a=parser.parse_args(args[:3])
     try:
-        need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256==ROUTE_ARCHIVE_PIN),"Require the exact signed mode-aware successor")
+        need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256 in (ROUTE_ARCHIVE_PIN,V2_ROUTE_ARCHIVE_PIN)),"Require the exact signed mode-aware successor")
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
         need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")
@@ -185,7 +187,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
 if __name__=="__main__":
     raise SystemExit(main())
 EDGE_PUBLIC_HELPER
-echo "445702a5ea6a470fc386f6aac77a3abfdde86e4567cf024210de9a29569deef6  install-edge.py" | sha256sum --strict -c -
+echo "5c59e8ace02fe23b6af816cc99e89c201783d9b55731af1abe8bd30e81589fe8  install-edge.py" | sha256sum --strict -c -
 # The embedded verifier is public-safe: no route data, keys or private package.
 cat > bootstrap.py <<'PY'
 import base64,datetime,hashlib,json,os,re,stat,subprocess,sys,time
@@ -201,9 +203,9 @@ ETC=Path('/etc/dawn-edge')
 ROOT_DOCKER=Path('/root/.docker/config.json')
 # Independent reviewed private byte identity. Update only by ordinary reviewed
 # public source change; a signed but unreviewed archive is not executable.
-ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+ARCHIVE_PIN='1154b2bbe244489926d2d5b09684422ecfd5c27f5098e9a1661dab9c253e6ac0'
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
-HELPER_PIN='445702a5ea6a470fc386f6aac77a3abfdde86e4567cf024210de9a29569deef6'
+HELPER_PIN='5c59e8ace02fe23b6af816cc99e89c201783d9b55731af1abe8bd30e81589fe8'
 ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8'}
 class Hold(ValueError): pass
 def need(ok):
@@ -237,22 +239,22 @@ def validate_carrier(raw,now):
 ORIGINAL_TARGET='425ad623cf6ce0016f25bae32568493d472e9d7f5a1051317efea0219545b27e'
 ORIGINAL_ASSURANCE_ID=18110619016
 ORIGINAL_ASSURANCE_SHA='6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153'
-PREVIOUS_STAGE='1dc80fa9f753ea1577d7aafcdbe791ea75928c7e47e05d5312c09c5ecdab2f31'
-PREVIOUS_RUN=52554766153
-PREVIOUS_JOB=162606285066
-PREVIOUS_ARTIFACT_ID=18158272418
-PREVIOUS_ARTIFACT_SIZE=4959
-PREVIOUS_ARTIFACT_SHA='f7085f6372abc73a7ed1045b80654e35d70b8921850d7513854e406e3c38a7de'
-PREVIOUS_CARRIER='sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26'
-PREVIOUS_CARRIER_SHA='278c69c70e93b1b111f0861dd642618ca402197d01463c8b97fe9615d68e9217'
-PREVIOUS_RICH_SHA='7380870908d9d2df390970baa5f68836df3a35a69b71127d16ae29f5f978d352'
-PREVIOUS_INSTALLER_SHA='45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c'
+PREVIOUS_STAGE='4faad3e20cf1c19c928a892a9060a24d0fc61c8de0ccf8c039e172e4ba3d8f63'
+PREVIOUS_RUN=52628419226
+PREVIOUS_JOB=162860414922
+PREVIOUS_ARTIFACT_ID=18190575803
+PREVIOUS_ARTIFACT_SIZE=5274
+PREVIOUS_ARTIFACT_SHA='4eca5f5fff4174b9b77bbeb2818b84a3b8d9daed18e1953c70704bdf5c9e1738'
+PREVIOUS_CARRIER='sha256:4ae4ebd633b6eba146673062d48fd8cb763d891684f1d7884c90c47a2c33a58c'
+PREVIOUS_CARRIER_SHA='e39642337477e50a893ac5d44367a3a6790b9ae55bec4cc882c4d72b2b9e913d'
+PREVIOUS_RICH_SHA='94e60fe0c84cef6c809805fd63f1e011f55b663f1e84ada7cdd959b2a5d52e07'
+PREVIOUS_INSTALLER_SHA='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
 PEM_SHA='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
 DER_SHA='c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e'
 RISK_EXPIRY=1799110882
 # Exact prior signed carrier update; reconstruct its actual canonical rich bytes.
-PREVIOUS_UPDATE={'control_revision': '1dc80fa9f753ea1577d7aafcdbe791ea75928c7e47e05d5312c09c5ecdab2f31', 'control_run': 52554766153, 'expires_at': 1799110882, 'installer_native_artifact_id': 18158551939, 'installer_native_artifact_sha256': '92d24a163fd425d0d30166da0ac6c313f2297d818b50caff21e4d1bde2740e55', 'installer_review_sha256': '535e6ec18f49503a4cda5b432df332c84d53f1ea9732a8d291d5016b7d78a5b7', 'original_assurance_artifact_id': 18110619016, 'original_assurance_sha256': '6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153', 'previous_carrier': 'sha256:e075aa9f4802915656f41e0c2fe11a288ac8d979a7b2c6bcfd3bc83480948311', 'previous_carrier_sha256': '9e3d14e6f7fa5e7f7678debbae65c234914c4b1a6c6a051668211ffa58dfdc4b', 'previous_installer_sha256': '2c231ace752cdad750512ecda40d95e94473979569667730791462a2aa6131b9', 'previous_rich_sha256': '93cd1a05b6c59063a5a5844baa7b49638bd557b355a1ca7edee2064af3c70636', 'previous_signed_artifact_id': 18157151639, 'previous_signed_artifact_sha256': '103e9c2719719c01e888ed2869fbab7ecf9996d41598aa16e802cbcfc17467d2', 'reviewed_at': 1798558704, 'role_rebuild': False, 'role_rescan': False, 'schema': 'edge-installer-only-update-v1'}
-PREVIOUS_PUBLISHED_AT=1798558888
+PREVIOUS_UPDATE={'control_revision': '4faad3e20cf1c19c928a892a9060a24d0fc61c8de0ccf8c039e172e4ba3d8f63', 'control_run': 52628419226, 'expires_at': 1799110882, 'installer_native_artifact_id': 18190636190, 'installer_native_artifact_sha256': '93d998bddf54494094e86ecf3f0dca5e59e08b474c72c9282fc2936ca3577f1c', 'installer_review_sha256': '99dd172adf9d83c6ead4c4a47f4140308a7727275d4a6f2f1f3d5237056f5275', 'original_assurance_artifact_id': 18110619016, 'original_assurance_sha256': '6c5f0edbd78ae563632160baf127e2d8b05f0d742e99baadb3621e6791a57153', 'previous_carrier': 'sha256:3078223857cc4a2830fb2d0f04571a91e1e3d5e41bf95a134c5b8e66ac86bb26', 'previous_carrier_sha256': '278c69c70e93b1b111f0861dd642618ca402197d01463c8b97fe9615d68e9217', 'previous_installer_sha256': '45c24f930a0adb4d4e5ab2b8d80957d0e91628aeb70357fd4847fdf038039d6c', 'previous_rich_sha256': '7380870908d9d2df390970baa5f68836df3a35a69b71127d16ae29f5f978d352', 'previous_signed_artifact_id': 18158272418, 'previous_signed_artifact_sha256': 'f7085f6372abc73a7ed1045b80654e35d70b8921850d7513854e406e3c38a7de', 'reviewed_at': 1798583560, 'role_rebuild': False, 'role_rescan': False, 'schema': 'edge-installer-only-update-v1'}
+PREVIOUS_PUBLISHED_AT=1798583765
 def validate_installer_update(rich,now,fresh=True):
     ext=rich.get('installer_update')
     def require(ok):
@@ -260,7 +262,7 @@ def validate_installer_update(rich,now,fresh=True):
     require(type(ext) is dict and set(ext)=={'previous_signed_artifact_id', 'role_rescan', 'role_rebuild', 'installer_native_artifact_sha256', 'control_run', 'expires_at', 'previous_signed_artifact_sha256', 'installer_review_sha256', 'original_assurance_artifact_id', 'previous_installer_sha256', 'previous_carrier_sha256', 'previous_rich_sha256', 'original_assurance_sha256', 'previous_carrier', 'control_revision', 'installer_native_artifact_id', 'reviewed_at', 'schema'})
     require(ext['schema']=='edge-installer-only-update-v1' and ext['previous_carrier']==PREVIOUS_CARRIER and ext['previous_rich_sha256']==PREVIOUS_RICH_SHA and ext['previous_carrier_sha256']==PREVIOUS_CARRIER_SHA and ext['previous_signed_artifact_id']==PREVIOUS_ARTIFACT_ID and ext['previous_signed_artifact_sha256']==PREVIOUS_ARTIFACT_SHA and ext['original_assurance_artifact_id']==ORIGINAL_ASSURANCE_ID and ext['original_assurance_sha256']==ORIGINAL_ASSURANCE_SHA and ext['previous_installer_sha256']==PREVIOUS_INSTALLER_SHA)
     require(all(type(ext[k]) is str and re.fullmatch(r'(?!0+$)[a-f0-9]{64}',ext[k]) for k in ('installer_review_sha256','installer_native_artifact_sha256','control_revision')) and all(type(ext[k]) is int and ext[k]>0 for k in ('installer_native_artifact_id','control_run','reviewed_at','expires_at')))
-    # The immediate prior #18 review was valid when signed;
+    # The immediate prior #24 review was valid when signed;
     # its immutable historical expiry is not a new review's ceiling.
     require(PREVIOUS_UPDATE['reviewed_at']<=PREVIOUS_PUBLISHED_AT<PREVIOUS_UPDATE['expires_at']<=RISK_EXPIRY)
     require(PREVIOUS_PUBLISHED_AT<ext['reviewed_at']<=now+300 and ext['reviewed_at']<ext['expires_at']<=RISK_EXPIRY and (not fresh or now<ext['expires_at']) and ext['role_rebuild'] is False and ext['role_rescan'] is False)
