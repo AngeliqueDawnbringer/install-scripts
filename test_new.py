@@ -71,8 +71,8 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'fe02262ee3c97327cff43f1890293c0aeaad33e407d4434137736f372a7bba26',
-                'candidate/web-update.py':'7ea4741bcf1656675c2df508c10057813b3b43b58373e103a5c7ecba6ab22ed0',
+            expected={'adopt-controller.py':'dbda546d21e7a741b54dcdbd08ac33b4507e2fca6b81b96208596968401bb09f',
+                'candidate/web-update.py':'a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',
                 'candidate/roll.py':'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
             for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
@@ -113,10 +113,51 @@ class AppRouteInstaller(unittest.TestCase):
                 w['tick']('update');self.assertEqual(actions,['status','signed','hardening'])
                 (Path(work)/'last-poll').unlink();actions.clear();v.pop('hardening');w['tick']('update');self.assertEqual(actions,['status'])
                 (Path(work)/'last-poll').unlink();actions.clear();v['hardening']=hp;v['sha']='b'*40;w['tick']('update');self.assertEqual(actions,['status'])
+    def test_cache_transport_and_exact_web_recovery_pair(self):
+        import copy,hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            a={'__name__':'fixture'};exec(compile((root/'adopt-controller.py').read_bytes(),'adopt','exec'),a)
+            w={'__name__':'fixture'};exec(compile((root/'candidate/web-update.py').read_bytes(),'web','exec'),w)
+            prior='7ea4741bcf1656675c2df508c10057813b3b43b58373e103a5c7ecba6ab22ed0'
+            self.assertIn(prior,a['APP']['web'][-1]);self.assertNotIn(prior,a['APP']['jeanie'][-1])
+            self.assertEqual(a['APP']['jeanie'][4],'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec')
+            self.assertEqual(a['APP']['jeanie'][4],a['APP']['tino'][4])
+            fake=type('Local',(),{'read':lambda self,p:p})()
+            new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA'])
+            for hashes,app,allowed in ((new,'web',True),(new,'jeanie',False),(new,'tino',False),(old,'web',True),(old,'jeanie',True),((new[0],old[1]),'web',False),((old[0],new[1]),'web',False)):
+                with patch.dict(a,{'sha':lambda x:hashes[0] if x==a['EDGE'] else hashes[1]}):
+                    if allowed:a['edge_source'](fake,app)
+                    else:
+                        with self.assertRaises(RuntimeError):a['edge_source'](fake,app)
+            config=b'error_page 502 /_gateway.html;\nlocation = /_gateway.html {\n}\nlocation / {\n}\nlocation ~ ^/(blog/ {\n}\n'
+            revision='a'*40;digest='sha256:'+'b'*64;image_id='sha256:'+'c'*64
+            ref=w['ROOT']+'-cache@'+digest
+            image={'Id':image_id,'RepoDigests':[ref],'Config':{'Labels':{'org.opencontainers.image.revision':revision,'org.opencontainers.image.source':'https://github.com/AngeliqueDawnbringer/dawnbringer.net','net.dawn.role':'cache','net.dawn.cache-config':'web-cache-config-v1'}}}
+            manifest=(hashlib.sha256(config).hexdigest()+'  /srv/dawn/cache.conf\n').encode()
+            v={'cache':digest,'sha':revision};settings=(False,{},b'legacy','old')
+            def check(row,parts,again=None,retained=None):
+                rows=iter([row,again if again is not None else row]);raw=iter(parts)
+                with patch.dict(w,{'docker':lambda *x,**k:None,'route_image':lambda x:next(rows),'cache_config_member':lambda *x:next(raw),'owned':lambda *x:retained}):
+                    return w['signed_cache'](v,settings)
+            self.assertEqual(check(image,[config,manifest]),(False,{},config,image_id))
+            for bad in ([config,b'wrong'],[b'other',manifest]):
+                with self.assertRaises(RuntimeError):check(image,bad)
+            row=copy.deepcopy(image);row['Config']['Labels']['net.dawn.cache-config']=None
+            with self.assertRaises(RuntimeError):check(row,[])
+            row=copy.deepcopy(image);row['Id']='sha256:'+'d'*64
+            with self.assertRaises(RuntimeError):check(image,[config,manifest],row)
+            row=copy.deepcopy(image);del row['Config']['Labels']['net.dawn.cache-config']
+            self.assertEqual(check(row,[]),(False,{},b'legacy',image_id))
+            retained={'Image':image_id,'Config':{'Labels':{w['marker']:'blue'}}}
+            with self.assertRaises(RuntimeError):check(row,[],image,retained)
+            rendered=w['slot_config'](config,'blue',revision)
+            self.assertEqual(rendered.count(b'add_header X-Dawn-Build'),3)
+            self.assertEqual(rendered.count(b'fastcgi_hide_header X-Dawn-Build'),2)
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
             old_pin='cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448'
-            bad=self.source.replace('fe02262ee3c97327cff43f1890293c0aeaad33e407d4434137736f372a7bba26',old_pin)
+            bad=self.source.replace('dbda546d21e7a741b54dcdbd08ac33b4507e2fca6b81b96208596968401bb09f',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
