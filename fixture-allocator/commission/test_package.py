@@ -20,5 +20,5 @@ class Test(unittest.TestCase):
   self.assertEqual(subprocess.run(['/bin/bash','-n',str(LAUNCHER)],check=False).returncode,0)
  def test_actual_state_machine(self):
   p=subprocess.run([sys.executable,'-I','-B',str(ROOT/'test_state_machine.py')],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=30)
-  self.assertEqual(p.returncode,0);self.assertIn(b'Ran 10 tests',p.stdout);self.assertIn(b'OK',p.stdout)
+  self.assertEqual(p.returncode,0);self.assertIn(b'Ran 11 tests',p.stdout);self.assertIn(b'OK',p.stdout)
 if __name__=='__main__':unittest.main(verbosity=2)

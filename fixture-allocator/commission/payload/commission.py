@@ -123,6 +123,30 @@ def approve(p):
  need(tty_yes(),'OWNER_DECLINED');recheck(p)
  # Operator attestation of quiet/admission is separate from worker absence.
  return True
+def native_command(label,*a,**kw):
+ # The label is a fixed source-defined operation, never argv or stderr.
+ progress(label,'Run bounded disposable activation check.')
+ try:returncode=run(*a,ok=False,**kw)
+ except (OSError,subprocess.TimeoutExpired):raise Hold(label+'_COMMAND_HOLD') from None
+ need(returncode.returncode==0,label+'_COMMAND_HOLD')
+ return returncode
+def probe_file(path,b,gid,mode):
+ fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+ try:
+  before=os.fstat(fd);need(stat.S_ISREG(before.st_mode) and before.st_nlink==1,'PROBE_FILE_TYPE')
+  os.fchown(fd,0,gid);os.fchmod(fd,mode)
+  need(os.write(fd,b)==len(b),'PROBE_UNIT_WRITE');os.fsync(fd)
+  os.lseek(fd,0,os.SEEK_SET);got=os.read(fd,len(b)+1);a=os.fstat(fd);leaf=path.lstat()
+  need(got==b and a.st_uid==0 and a.st_gid==gid and stat.S_IMODE(a.st_mode)==mode and a.st_nlink==1 and S.identity(a)[:2]==S.identity(before)[:2] and S.file_identity(a)==S.file_identity(leaf) and not os.listxattr(fd),'PROBE_FILE_READBACK')
+  return S.file_identity(a),hashlib.sha256(got).hexdigest()
+ finally:os.close(fd)
+def probe_file_fence(path,expected,digest):
+ fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+ try:
+  a=os.fstat(fd);need(S.file_identity(a)==expected and stat.S_ISREG(a.st_mode) and a.st_size<=1048576 and not os.listxattr(fd),'PROBE_FILE_CHANGED')
+  b=os.read(fd,a.st_size+1)
+  need(len(b)==a.st_size and hashlib.sha256(b).hexdigest()==digest and S.file_identity(os.fstat(fd))==expected==S.file_identity(path.lstat()),'PROBE_FILE_CHANGED')
+ finally:os.close(fd)
 def native_activation():
  nonce=secrets.token_hex(16);name='dawn-fixture-activation-probe-'+nonce;p=P('/run')/name
  p.mkdir(mode=0o750);os.chown(p,0,1001);p.chmod(0o750);pin=statid(p)
@@ -136,19 +160,23 @@ def native_activation():
  owned={};passed=False
  try:
   for path,b in files.items():
-   fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644)
-   try:need(os.write(fd,b)==len(b),'PROBE_UNIT_WRITE');os.fsync(fd);owned[path]=(statid(path),hashlib.sha256(b).hexdigest())
-   finally:os.close(fd)
-  system('daemon-reload');system('start',name+'.socket')
-  q=run('/usr/sbin/runuser','-u','dawn-ci-build-web','--','/usr/bin/python3','-I','-B',str(p/'entry.py'),'client',str(p/'control.sock'))
+   # Only the two disposable client-visible source leaves are group readable.
+   gid,mode=(1001,0o640) if path in (p/'probe.py',p/'entry.py') else (0,0o600)
+   owned[path]=probe_file(path,b,gid,mode)
+  for f,(i,h) in owned.items():probe_file_fence(f,i,h)
+  native_command('ACTIVATION_RELOAD','/usr/bin/systemctl','daemon-reload')
+  native_command('ACTIVATION_SOCKET_START','/usr/bin/systemctl','start',name+'.socket')
+  q=native_command('ACTIVATION_CLIENT','/usr/sbin/runuser','-u','dawn-ci-build-web','--','/usr/bin/python3','-I','-B',str(p/'entry.py'),'client',str(p/'control.sock'))
   need(q.stdout==b'ACTUAL_CLIENT_PEER_PASS\n','ACTUAL_CLIENT_PEER')
   for _ in range(20):
-   if system('show',name+'.service','-p','ActiveState','--value').stdout.strip()==b'active':break
+   if native_command('ACTIVATION_SERVICE_STATE','/usr/bin/systemctl','show',name+'.service','-p','ActiveState','--value').stdout.strip()==b'active':break
    time.sleep(.25)
-  need(system('show',name+'.service','-p','Result','--value').stdout.strip()==b'success','ACTIVATION_RESULT')
-  j=run('/usr/bin/journalctl','-u',name+'.service','-o','cat','--no-pager','-n','20').stdout
+  need(native_command('ACTIVATION_SERVICE_RESULT','/usr/bin/systemctl','show',name+'.service','-p','Result','--value').stdout.strip()==b'success','ACTIVATION_RESULT')
+  j=native_command('ACTIVATION_JOURNAL','/usr/bin/journalctl','-u',name+'.service','-o','cat','--no-pager','-n','20').stdout
   need(j.splitlines().count(b'ACTIVATION_FD_PEER_STALE_PATH_PASS')==1,'ACTIVATION_RECEIPT')
   passed=True
+ except BaseException as exc:
+  diagnosis(exc);raise
  finally:
   # Only this exact unique probe unit names. Unknown cleanup holds.
   for u in (name+'.socket',name+'.service'):system('stop',u,ok=False)
@@ -156,8 +184,8 @@ def native_activation():
    st=system('show',u,'-p','ActiveState','--value',ok=False)
    need(st.stdout.strip() in (b'inactive',b'failed'),'PROBE_UNIT_CLEANUP')
   for f,(i,h) in reversed(list(owned.items())):
-   need(statid(f)==i and hashlib.sha256(f.read_bytes()).hexdigest()==h,'PROBE_FILE_CHANGED');f.unlink()
-  system('daemon-reload');need(statid(p)==pin,'PROBE_PATH_CHANGED')
+   probe_file_fence(f,i,h);f.unlink()
+  native_command('ACTIVATION_CLEANUP_RELOAD','/usr/bin/systemctl','daemon-reload');need(statid(p)==pin,'PROBE_PATH_CHANGED')
   need(not list(p.iterdir()),'PROBE_PATH_NOT_EMPTY');p.rmdir()
  need(passed,'ACTIVATION_HOLD')
 def rename(fd,a,b,flags):
