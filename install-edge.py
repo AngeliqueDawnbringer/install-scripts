@@ -23,7 +23,7 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
 V2_ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
-ROUTE_ARCHIVE_PIN='d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c'
+ROUTE_ARCHIVE_PIN='59135b0c3a78e0d715bc44b520503f147c07b7d722fe6a4b02437fb4208996cb'
 ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
 API_ROUTE_FILES=ROUTE_FILES|frozenset(('api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'))
 MANIFEST="SHA256SUMS"
@@ -115,11 +115,13 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
     # Exact suffix only; argparse option abbreviation or repeated flags
     # must not silently become a mode selection. No caller mode from env.
     selector=args[3:]
-    if len(args) not in (3,4) or selector not in ([],["--normal"],["--strict"]):
-        parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict]")
+    modes=("--normal","--strict");levels=("--verbose","--debug")
+    if len(args) not in (3,4,5) or any(x not in modes+levels for x in selector) or sum(x in modes for x in selector)>1 or sum(x in levels for x in selector)>1:
+        parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict] [--verbose|--debug]")
     a=parser.parse_args(args[:3])
     try:
         need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256 in (ROUTE_ARCHIVE_PIN,V2_ROUTE_ARCHIVE_PIN)),"Require the exact signed mode-aware successor")
+        need(not any(x in levels for x in selector) or a.sha256==ROUTE_ARCHIVE_PIN,"Require the exact signed diagnostic-aware successor")
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
         need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")

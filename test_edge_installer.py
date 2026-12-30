@@ -90,16 +90,21 @@ class EdgeLauncher(unittest.TestCase):
             # actual signed bytes and fingerprint are independently verified.
             self.assertIs(M.MODE_SELECTOR_COMMISSIONED,True)
             with patch.dict(M.main.__globals__,ROUTE_ARCHIVE_PIN=M.sha(raw)):
-                for suffix in ([],["--normal"],["--strict"]):
+                for suffix in ([],["--normal"],["--strict"],["--verbose"],["--debug"],["--normal","--debug"],["--debug","--strict"],["--verbose","--normal"],["--strict","--verbose"]):
                     self.assertEqual(M.main(args+suffix,uid=lambda:0,runner=run,temp_root=td),0)
                     self.assertEqual(calls[-1],[carrier,*suffix])
-                for suffix in (["--nor"],["--strict=true"],["--normal","--normal"],["--strict","--normal"],["--","--strict"],["host.invalid"],[""],["--strict","port"]):
+                for suffix in (["--nor"],["--strict=true"],["--normal","--normal"],["--strict","--normal"],["--","--strict"],["host.invalid"],[""],["--strict","port"],["--debug","--verbose"],["--debug","--debug"],["--verb"],["--strict","--debug","--verbose"]):
                     with contextlib.redirect_stderr(io.StringIO()),self.assertRaises(SystemExit) as ex:
                         M.main(args+suffix,uid=lambda:0,runner=run,temp_root=td)
                     self.assertEqual(ex.exception.code,2)
                 with patch.dict(M.main.__globals__,MODE_SELECTOR_COMMISSIONED=False),contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(M.main(args+["--strict"],uid=lambda:0,runner=run,temp_root=td),1)
-            self.assertEqual(len(calls),3)
+            self.assertEqual(len(calls),9)
+            # Diagnostic options are not admitted to any legacy signed V2 bundle.
+            raw=self.archive({name:("fixture "+name).encode() for name in M.ROUTE_FILES});b.write_bytes(raw);args=[str(b),M.sha(raw),carrier]
+            with patch.dict(M.main.__globals__,V2_ROUTE_ARCHIVE_PIN=M.sha(raw)),contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(M.main(args+["--normal"],uid=lambda:0,runner=run,temp_root=td),0)
+                self.assertEqual(M.main(args+["--debug"],uid=lambda:0,runner=run,temp_root=td),1)
     def test_v3_exact_archive_membership_and_v2_compatibility(self):
         from unittest.mock import patch
         old={n:("fixture "+n).encode() for n in M.ROUTE_FILES}
@@ -131,7 +136,7 @@ class RouteArchiveMembership(unittest.TestCase):
         import importlib.util
         spec=importlib.util.spec_from_file_location('compat',pathlib.Path(__file__).with_name('install-edge.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
         self.assertEqual(m.ROUTE_FILES-m.FILES,{'route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'})
-        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c');self.assertEqual(m.V2_ROUTE_ARCHIVE_PIN,'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
+        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'59135b0c3a78e0d715bc44b520503f147c07b7d722fe6a4b02437fb4208996cb');self.assertEqual(m.V2_ROUTE_ARCHIVE_PIN,'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
         self.assertEqual(len(m.API_ROUTE_FILES),30)
         self.assertEqual(m.API_ROUTE_FILES-m.ROUTE_FILES,{'api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'})
         with tempfile.TemporaryDirectory() as td:

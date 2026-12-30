@@ -4,19 +4,29 @@ set +x
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8
-die() { echo "HOLD: $*" >&2; exit 1; }
+die() { echo "HOLD: $*" >&2 || :; exit 1; }
+progress() { printf '%s\n' "$1" >&2 || :; }
 # Independently owner-commissioned public key; not a secret. The normal
 # download needs no argument or interactive fingerprint confirmation.
 key_der='MCowBQYDK2VwAyEApMCKPpEhQM7SFZ+wxlTrwH6hypyg339sgYPSTo496H0='
-carrier_digest='sha256:5997137e1cbaadc0a8e25e7b5039753486e792d0adb64cf6281fe481c7de0ca0'
+carrier_digest='sha256:183e7cb2bf6743bc365dc5c8f1bbe7b19ebcef59f0e3b58496ff1f0334e12e5a'
 [[ $carrier_digest =~ ^sha256:[a-f0-9]{64}$ && $carrier_digest != sha256:$(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge carrier.'
-pin='d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c'
+pin='59135b0c3a78e0d715bc44b520503f147c07b7d722fe6a4b02437fb4208996cb'
 [[ $pin =~ ^[a-f0-9]{64}$ && $pin != $(printf '%064d' 0) ]] || die 'Invalid exact reviewed immutable Edge installer archive.'
 mode_selector=()
+mode_seen=false;level_seen=false
+usage='Use sudo bash edge.sh [--normal|--strict] [--verbose|--debug].'
 case "$#" in
   0) ;;
-  1) case "$1" in --normal|--strict) mode_selector=("$1");; *) die 'Use sudo bash edge.sh [--normal|--strict].';; esac ;;
-  *) die 'Use sudo bash edge.sh [--normal|--strict].' ;;
+  1|2) for selected in "$@"; do
+      case "$selected" in
+        --normal|--strict) [[ $mode_seen == false ]] || die "$usage"; mode_seen=true ;;
+        --verbose|--debug) [[ $level_seen == false ]] || die "$usage"; level_seen=true ;;
+        *) die "$usage" ;;
+      esac
+      mode_selector+=("$selected")
+    done ;;
+  *) die "$usage" ;;
 esac
 # Exact independently reviewed signed mode-aware successor.
 mode_selector_commissioned=true
@@ -24,6 +34,7 @@ if (( ${#mode_selector[@]} )); then
   [[ $mode_selector_commissioned == true ]] || die 'Signed mode-aware successor not commissioned.'
 fi
 if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
+progress 'Verify local Docker, OpenSSL and Python prerequisites before fetching signed package.'
 for tool in docker openssl python3 flock; do command -v "$tool" >/dev/null || die "Missing $tool"; done
 [[ $(uname -m) == x86_64 && -e /etc/debian_version ]] || die 'Requires amd64 Debian.'
 unset DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_AUTH_CONFIG
@@ -69,7 +80,7 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
 V2_ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
-ROUTE_ARCHIVE_PIN='d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c'
+ROUTE_ARCHIVE_PIN='59135b0c3a78e0d715bc44b520503f147c07b7d722fe6a4b02437fb4208996cb'
 ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
 API_ROUTE_FILES=ROUTE_FILES|frozenset(('api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'))
 MANIFEST="SHA256SUMS"
@@ -161,11 +172,13 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
     # Exact suffix only; argparse option abbreviation or repeated flags
     # must not silently become a mode selection. No caller mode from env.
     selector=args[3:]
-    if len(args) not in (3,4) or selector not in ([],["--normal"],["--strict"]):
-        parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict]")
+    modes=("--normal","--strict");levels=("--verbose","--debug")
+    if len(args) not in (3,4,5) or any(x not in modes+levels for x in selector) or sum(x in modes for x in selector)>1 or sum(x in levels for x in selector)>1:
+        parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict] [--verbose|--debug]")
     a=parser.parse_args(args[:3])
     try:
         need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256 in (ROUTE_ARCHIVE_PIN,V2_ROUTE_ARCHIVE_PIN)),"Require the exact signed mode-aware successor")
+        need(not any(x in levels for x in selector) or a.sha256==ROUTE_ARCHIVE_PIN,"Require the exact signed diagnostic-aware successor")
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
         need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")
@@ -187,7 +200,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
 if __name__=="__main__":
     raise SystemExit(main())
 EDGE_PUBLIC_HELPER
-echo "25f5f399adf87bf7f497db2c2e70cbeff7fcaef0bf3ae8749ef811d005f33f35  install-edge.py" | sha256sum --strict -c -
+echo "a9689c755852ff48a15e150c308ef0c2e76ee3a6eaed4d92bb621b9c51b51d0a  install-edge.py" | sha256sum --strict -c -
 # The embedded verifier is public-safe: no route data, keys or private package.
 cat > bootstrap.py <<'PY'
 import base64,datetime,hashlib,json,os,re,stat,subprocess,sys,time
@@ -203,9 +216,9 @@ ETC=Path('/etc/dawn-edge')
 ROOT_DOCKER=Path('/root/.docker/config.json')
 # Independent reviewed private byte identity. Update only by ordinary reviewed
 # public source change; a signed but unreviewed archive is not executable.
-ARCHIVE_PIN='d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c'
+ARCHIVE_PIN='59135b0c3a78e0d715bc44b520503f147c07b7d722fe6a4b02437fb4208996cb'
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
-HELPER_PIN='25f5f399adf87bf7f497db2c2e70cbeff7fcaef0bf3ae8749ef811d005f33f35'
+HELPER_PIN='a9689c755852ff48a15e150c308ef0c2e76ee3a6eaed4d92bb621b9c51b51d0a'
 ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8'}
 class Hold(ValueError): pass
 def need(ok):
@@ -372,6 +385,7 @@ PY
 # Reuse the exact existing dedicated Edge credential, or only the explicitly
 # owner-authorized inline GHCR entry from the protected root Docker config.
 # No other registry credentials, helpers or settings are copied.
+progress 'Check existing approved registry credentials; reuse when available.'
 if /usr/bin/python3 -I -B bootstrap.py prepare-local; then :
 else
     status=$?
@@ -382,10 +396,13 @@ else
     printf '%s\n' "$pat" | docker login ghcr.io -u AngeliqueDawnbringer --password-stdin
     unset pat
 fi
+progress 'Fetch exact immutable signed installer carrier; no role rebuild.'
 docker pull "$carrier" || die 'No signed Edge production carrier available; nothing installed.'
 docker image inspect "$carrier" > carrier.json
+progress 'Authenticate release signature and verify exact private installer archive.'
 /usr/bin/python3 -I -B bootstrap.py "$carrier"
 # Independently reviewed archive pin, also bound by signed carrier.
 
 printf '%s  %s\n' "$pin" private.tar.gz | sha256sum --strict -c -
+progress 'Run authenticated private source installation; existing rollback and runtime gates remain.'
 /usr/bin/python3 -I -B install-edge.py "$work/private.tar.gz" "$pin" "$carrier" "${mode_selector[@]}"

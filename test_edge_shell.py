@@ -94,8 +94,8 @@ class EdgeShell(unittest.TestCase):
         self.assertIn('carrier="$prefix@$carrier_digest"',SOURCE)
         self.assertNotIn('carrier="$prefix:production"',SOURCE)
         # Exact immutable installer-only carrier, observed in signed readback.
-        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:5997137e1cbaadc0a8e25e7b5039753486e792d0adb64cf6281fe481c7de0ca0'"])
-        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'d110a6fc005e2964aaa13eb56a833ee0fe8cb0edd9b8384bdcd80003af7d435c')
+        self.assertEqual([x for x in SOURCE.splitlines() if x.startswith('carrier_digest=')],["carrier_digest='sha256:183e7cb2bf6743bc365dc5c8f1bbe7b19ebcef59f0e3b58496ff1f0334e12e5a'"])
+        self.assertNotIn("carrier_digest='' # HELD",SOURCE);self.assertEqual(M.ARCHIVE_PIN,'59135b0c3a78e0d715bc44b520503f147c07b7d722fe6a4b02437fb4208996cb')
         self.assertIn('Invalid exact reviewed immutable Edge carrier',SOURCE)
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('exec sudo'))
         self.assertLess(SOURCE.index('Invalid exact reviewed immutable Edge carrier'),SOURCE.index('docker compose version'))
@@ -128,7 +128,7 @@ class EdgeShell(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as work:
             script=pathlib.Path(work)/'held.sh'
-            script.write_text(SOURCE.replace("carrier_digest='sha256:5997137e1cbaadc0a8e25e7b5039753486e792d0adb64cf6281fe481c7de0ca0'","carrier_digest='' # HELD"))
+            script.write_text(SOURCE.replace("carrier_digest='sha256:183e7cb2bf6743bc365dc5c8f1bbe7b19ebcef59f0e3b58496ff1f0334e12e5a'","carrier_digest='' # HELD"))
             r=subprocess.run(['/bin/bash',str(script)],capture_output=True,text=True,timeout=5)
         self.assertNotEqual(r.returncode,0);self.assertEqual(r.stdout,'')
         self.assertEqual(r.stderr.strip(),'HOLD: Invalid exact reviewed immutable Edge carrier.')
@@ -211,10 +211,10 @@ class EdgeShell(unittest.TestCase):
         import subprocess
         part=SOURCE.split("mode_selector=()\n",1)[1].split("if (( EUID != 0 ))",1)[0]
         code='die() { exit 7; }\nmode_selector=()\n'+part+'printf "%s" "${mode_selector[@]}"'
-        for args,expected in (([],b''),(['--normal'],b'--normal'),(['--strict'],b'--strict')):
+        for args,expected in (([],b''),(['--normal'],b'--normal'),(['--strict'],b'--strict'),(['--verbose'],b'--verbose'),(['--debug'],b'--debug'),(['--strict','--debug'],b'--strict--debug'),(['--debug','--normal'],b'--debug--normal'),(['--verbose','--strict'],b'--verbose--strict')):
             q=subprocess.run(['/bin/bash','-c',code,'fixture',*args],capture_output=True,check=True)
             self.assertEqual(q.stdout,expected)
-        for args in (['--nor'],['--strict=true'],[''],['host.invalid'],['--strict','--normal'],['--normal','--normal'],['--','--strict']):
+        for args in (['--nor'],['--strict=true'],[''],['host.invalid'],['--strict','--normal'],['--normal','--normal'],['--','--strict'],['--verbose','--debug'],['--debug','--debug'],['--verb'],['--normal','--verbose','--debug']):
             q=subprocess.run(['/bin/bash','-c',code,'fixture',*args],capture_output=True)
             self.assertEqual(q.returncode,7)
         self.assertIn('mode_selector_commissioned=true',SOURCE)
