@@ -232,4 +232,33 @@ class TechShiftAdoptionDiagnostic(unittest.TestCase):
             self.assertEqual(kw['pass_fds'],(9,));self.assertEqual(kw['env']['DAWN_EDGE_APP_LOCK_FDS'],'9')
             ns['route_child'](9,True);self.assertEqual(run.call_args.args[0][:3],['/usr/bin/python3','-IB','-c'])
 
+
+class TechShiftChildDiagnostic(unittest.TestCase):
+    def source(self):
+        src=(Path(__file__).with_name('techshift-child-check.py')).read_text()
+        ns={'__name__':'fixture'};exec(compile(src,'techshift-child-check.py','exec'),ns)
+        return ns
+    def test_exact_child_and_bounded_output(self):
+        import types
+        ns=self.source();compile(ns['child_program'](),'<child>','exec')
+        self.assertEqual(ns['UPDATE_SHA'],'2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505')
+        self.assertEqual(ns['MANIFEST_SHA'],'a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632')
+        result=types.SimpleNamespace(returncode=1,stdout=b'HOLD CHILD_MAIN ValueError\nroute_local.py:inherited_lock:65\n')
+        self.assertEqual(ns['checked_output'](result)[1],'route_local.py:inherited_lock:65')
+        for bad in (b'HOLD CHILD_MAIN ValueError\nPRIVATE_FIXTURE',b'HOLD CHILD_MAIN ValueError\n/etc/secret:foo:1',b'HOLD CHILD_MAIN ValueError\nupdate.py:secret fixture:1',b'x'*4097):
+            result.stdout=bad
+            with self.assertRaises((ValueError,UnicodeError)):ns['checked_output'](result)
+        result.returncode=0;result.stdout=b'PASS CHILD_MAIN\n'
+        self.assertEqual(ns['checked_output'](result),['PASS CHILD_MAIN'])
+    def test_actual_duplicate_ofd_inherited_without_write(self):
+        import fcntl,subprocess
+        with tempfile.TemporaryFile() as f:
+            fcntl.flock(f.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+            fd=fcntl.fcntl(f.fileno(),fcntl.F_DUPFD_CLOEXEC,9)
+            try:
+                code="import os,fcntl,sys; f=int(sys.argv[1]); assert f>=9; assert os.fstat(f).st_ino==int(sys.argv[2]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)"
+                p=subprocess.run(['/usr/bin/python3','-IB','-c',code,str(fd),str(os.fstat(f.fileno()).st_ino)],pass_fds=(fd,),capture_output=True,timeout=10)
+                self.assertEqual(p.returncode,0);self.assertEqual(os.fstat(f.fileno()).st_size,0)
+            finally:os.close(fd)
+
 if __name__=='__main__': unittest.main()
