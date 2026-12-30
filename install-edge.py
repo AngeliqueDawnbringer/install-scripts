@@ -22,8 +22,10 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
-ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+V2_ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+ROUTE_ARCHIVE_PIN='1154b2bbe244489926d2d5b09684422ecfd5c27f5098e9a1661dab9c253e6ac0'
 ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
+API_ROUTE_FILES=ROUTE_FILES|frozenset(('api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
 MAX_MEMBER=1024*1024
@@ -47,7 +49,7 @@ def sha(raw):
 def verified_bundle(raw,pin):
     need(type(raw) is bytes and 0<len(raw)<=MAX_ARCHIVE and type(pin) is str and HEX.fullmatch(pin) and sha(raw)==pin,
          "Private archive SHA256 differs from the independently supplied pin")
-    files=ROUTE_FILES if pin==ROUTE_ARCHIVE_PIN else FILES
+    files=API_ROUTE_FILES if pin==ROUTE_ARCHIVE_PIN else ROUTE_FILES if pin==V2_ROUTE_ARCHIVE_PIN else FILES
     order=('install-edge.py',*sorted(files-{'install-edge.py'}))
     try:
         # Bounded decompression before parsing any member; no filesystem use.
@@ -96,7 +98,7 @@ def read_bundle(path):
 def extract(folder,contents):
     # New root-private temporary directory; paths are fixed and have already
     # been validated. Never use TarFile.extract/extractall.
-    need(set(contents) in (FILES,ROUTE_FILES),"Unexpected installer contents")
+    need(set(contents) in (FILES,ROUTE_FILES,API_ROUTE_FILES),"Unexpected installer contents")
     (folder/"edge").mkdir(mode=0o700)
     for name in sorted(contents):
         dest=folder/name
@@ -117,7 +119,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
         parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict]")
     a=parser.parse_args(args[:3])
     try:
-        need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256==ROUTE_ARCHIVE_PIN),"Require the exact signed mode-aware successor")
+        need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256 in (ROUTE_ARCHIVE_PIN,V2_ROUTE_ARCHIVE_PIN)),"Require the exact signed mode-aware successor")
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
         need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")

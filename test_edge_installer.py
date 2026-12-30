@@ -84,7 +84,7 @@ class EdgeLauncher(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(M.main(args+["--strict"],uid=lambda:0,runner=run,temp_root=td),1)
             self.assertEqual(calls,[])
-            routefiles={name:("fixture "+name).encode() for name in M.ROUTE_FILES}
+            routefiles={name:("fixture "+name).encode() for name in M.API_ROUTE_FILES}
             raw=self.archive(routefiles);b.write_bytes(raw);args=[str(b),M.sha(raw),carrier]
             # Synthetic stand-in for the actual independently pinned archive;
             # actual signed bytes and fingerprint are independently verified.
@@ -100,6 +100,20 @@ class EdgeLauncher(unittest.TestCase):
                 with patch.dict(M.main.__globals__,MODE_SELECTOR_COMMISSIONED=False),contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(M.main(args+["--strict"],uid=lambda:0,runner=run,temp_root=td),1)
             self.assertEqual(len(calls),3)
+    def test_v3_exact_archive_membership_and_v2_compatibility(self):
+        from unittest.mock import patch
+        old={n:("fixture "+n).encode() for n in M.ROUTE_FILES}
+        new={n:("fixture "+n).encode() for n in M.API_ROUTE_FILES}
+        for files,label in ((old,"V2_ROUTE_ARCHIVE_PIN"),(new,"ROUTE_ARCHIVE_PIN")):
+            raw=self.archive(files)
+            with patch.dict(M.verified_bundle.__globals__,{label:M.sha(raw)}):
+                self.assertEqual(M.verified_bundle(raw,M.sha(raw)),files)
+        for files in (old,new|{"foreign.py":b"x"}, {k:v for k,v in new.items() if k!="route-scope.json"}):
+            raw=self.archive(files)
+            with patch.dict(M.verified_bundle.__globals__,ROUTE_ARCHIVE_PIN=M.sha(raw)),self.assertRaises(M.Hold):
+                M.verified_bundle(raw,M.sha(raw))
+        raw=self.archive(new)
+        with self.assertRaises(M.Hold):M.verified_bundle(raw,M.sha(raw))
     def test_read_symlink(self):
         with tempfile.TemporaryDirectory() as td:
             p=pathlib.Path(td);b=p/"bundle";b.write_bytes(b"fixture");a=p/"alias";a.symlink_to(b)
@@ -117,6 +131,8 @@ class RouteArchiveMembership(unittest.TestCase):
         import importlib.util
         spec=importlib.util.spec_from_file_location('compat',pathlib.Path(__file__).with_name('install-edge.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
         self.assertEqual(m.ROUTE_FILES-m.FILES,{'route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'})
-        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
+        self.assertEqual(m.ROUTE_ARCHIVE_PIN,'1154b2bbe244489926d2d5b09684422ecfd5c27f5098e9a1661dab9c253e6ac0');self.assertEqual(m.V2_ROUTE_ARCHIVE_PIN,'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
+        self.assertEqual(len(m.API_ROUTE_FILES),30)
+        self.assertEqual(m.API_ROUTE_FILES-m.ROUTE_FILES,{'api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'})
         with tempfile.TemporaryDirectory() as td:
             self.assertRaises(m.Hold,m.extract,pathlib.Path(td),{'foreign.py':b'x'})
