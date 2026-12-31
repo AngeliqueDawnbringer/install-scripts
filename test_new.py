@@ -356,10 +356,80 @@ class EdgeRetainedDiagnostic(unittest.TestCase):
     def test_source_has_no_mutation_entrypoint_and_invalid_cli_holds(self):
         import ast,subprocess,hashlib
         p=Path(__file__).with_name('edge-retained-check.py');raw=p.read_bytes()
-        self.assertEqual(hashlib.sha256(raw).hexdigest(),'07b643b61d863911cbf3505991cd0ceffd5b67dca885c1197af2583cbbee745e')
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),'4ee9a6cc7a796d882997e1cc2d3ba5b3df41927f0444250b47fb856032f3cc05')
         calls={x.func.attr for x in ast.walk(ast.parse(raw)) if isinstance(x,ast.Call) and isinstance(x.func,ast.Attribute)}
         self.assertFalse(calls & {'start','stop','rename','pull','save','replace','mkdir','unlink','write','cutover_exact','recover_exact','prepare_stopped','sync'})
         result=subprocess.run(['/usr/bin/python3','-I','-B',str(p),'--apply'],capture_output=True,timeout=10)
-        self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,b'HOLD_EXACT_RETAINED_READBACK\n');self.assertEqual(result.stderr,b'')
+        self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,b'HOLD_EXACT_RETAINED_READBACK\n');self.assertEqual(result.stderr,b'EDGE_RETAINED_FAILURE_STAGE ARGUMENTS\nEDGE_RETAINED_FAILURE_REASON CHECK_FAILED\n')
+
+class EdgeRetainedVerbose(unittest.TestCase):
+    source=EdgeRetainedDiagnostic.source
+    def test_fixed_stage_and_reason_for_every_stage(self):
+        import contextlib,io
+        n=self.source()
+        for stage in n.STAGES:
+            with self.subTest(stage=stage):
+                out,err=io.StringIO(),io.StringIO()
+                with contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
+                    n.stage(stage);n.failure(ValueError('PRIVATE_SECRET_DO_NOT_PRINT'))
+                self.assertEqual(out.getvalue(),'HOLD_EXACT_RETAINED_READBACK\n')
+                self.assertEqual(err.getvalue(),'EDGE_RETAINED_FAILURE_STAGE '+stage+'\nEDGE_RETAINED_FAILURE_REASON CHECK_FAILED\n')
+    def test_valid_flags_progress_and_debug_no_raw(self):
+        import contextlib,io,sys
+        from unittest.mock import patch
+        for args in ([],['--verbose'],['--debug']):
+            n=self.source();out,err=io.StringIO(),io.StringIO()
+            with patch.object(sys,'argv',['helper']+args),patch.object(n.os,'geteuid',return_value=0),patch.object(n,'raw_source',side_effect=BlockingIOError('PRIVATE_SECRET_DO_NOT_PRINT')),contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
+                self.assertEqual(n.entrypoint(),1)
+            self.assertEqual(out.getvalue(),'HOLD_EXACT_RETAINED_READBACK\n');self.assertIn('EDGE_RETAINED_FAILURE_STAGE INSTALLED_SOURCE',err.getvalue());self.assertIn('EDGE_RETAINED_FAILURE_REASON BUSY',err.getvalue());self.assertNotIn('PRIVATE_SECRET',err.getvalue())
+            self.assertEqual('EDGE_RETAINED_STAGE INSTALLED_SOURCE' in err.getvalue(),bool(args));self.assertEqual('EDGE_RETAINED_FAILURE_FRAMES' in err.getvalue(),args==['--debug'])
+    def test_unknown_repeated_flags_hold_before_host_read(self):
+        import contextlib,io,sys
+        from unittest.mock import patch
+        for args in (['--apply'],['--verbose','--verbose'],['--debug','--verbose'],['--debug','--debug']):
+            n=self.source();out,err=io.StringIO(),io.StringIO()
+            with patch.object(sys,'argv',['helper']+args),patch.object(n,'raw_source') as read,contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):
+                self.assertEqual(n.entrypoint(),1);read.assert_not_called()
+            self.assertEqual(out.getvalue(),'HOLD_EXACT_RETAINED_READBACK\n');self.assertIn('ARGUMENTS',err.getvalue())
+
+class EdgeRetainedRetry(unittest.TestCase):
+    source=EdgeRetainedDiagnostic.source
+    fixture=EdgeRetainedDiagnostic.fixture
+    def test_busy_retries_full_attempt_after_every_lock_released(self):
+        import contextlib
+        n,u,ops,state,log=self.fixture();active=[];attempt=[0];sleeps=[];clock=[0.0]
+        @contextlib.contextmanager
+        def lock(_legacy,p):
+            if str(p)=='/run/dawn-new.lock' and attempt[0]==1:raise BlockingIOError()
+            active.append(str(p))
+            try:yield
+            finally:self.assertEqual(active.pop(),str(p))
+        u.status_lock=lock
+        def run():attempt[0]+=1;return n.proof(u)
+        def sleep(s):self.assertEqual(active,[]);sleeps.append(s);clock[0]+=s
+        result=n.contention_retry(run,clock=lambda:clock[0],sleep=sleep,jitter=lambda a,b:a)
+        self.assertEqual(attempt[0],2);self.assertEqual(active,[]);self.assertEqual(sleeps,[.25]);self.assertTrue(result['previous_rollback_ready']);self.assertEqual(u.load_legacy.call_count,2);self.assertEqual(u.verify_installed_source.call_count,1)
+    def test_busy_timeout_bounded_without_mutation_or_unrelated_retry(self):
+        n=self.source();clock=[0.0];attempt=[0]
+        def run():attempt[0]+=1;n.stage('LOCK_EDGE');raise n.LockBusy()
+        def sleep(s):clock[0]+=s
+        with self.assertRaises(n.LockBusy):n.contention_retry(run,clock=lambda:clock[0],sleep=sleep,jitter=lambda a,b:a,seconds=1)
+        self.assertLess(clock[0],1);self.assertEqual(attempt[0],4);self.assertEqual(n.reason(n.LockBusy()),'LOCK_BUSY');self.assertEqual(n.STAGE,'LOCK_EDGE')
+        for exc in (BlockingIOError(),ValueError(),PermissionError()):
+            calls=[]
+            def other():calls.append(1);raise exc
+            with self.assertRaises(type(exc)):n.contention_retry(other,clock=lambda:clock[0],sleep=lambda _:self.fail('unsafe retry'),jitter=lambda a,b:a)
+            self.assertEqual(calls,[1])
+
+class EdgeRetainedCriticalReasons(unittest.TestCase):
+    source=EdgeRetainedDiagnostic.source
+    fixture=EdgeRetainedDiagnostic.fixture
+    def test_exact_critical_journal_and_scope_reasons(self):
+        cases=[('JOURNAL_PHASE',lambda n,u,o,s:s.update(phase='cutover-intent')),('JOURNAL_HELD',lambda n,u,o,s:s.update(hold=True)),('JOURNAL_PENDING',lambda n,u,o,s:s.update(pending={})),('RETAINED_MISSING',lambda n,u,o,s:s.update(previous=None)),('ACTIVE_CARRIER',lambda n,u,o,s:s['active'].update(carrier='foreign')),('RETAINED_CARRIER',lambda n,u,o,s:s['previous'].update(carrier='foreign')),('ACTIVE_ORDER',lambda n,u,o,s:s.update(order=[1,1])),('RISK_OR_RELEASE_EXPIRED',lambda n,u,o,s:s['previous'].update(expires_at=1)),('ACTIVE_SCOPE',lambda n,u,o,s:setattr(o.record_scope,'side_effect',lambda r:2)),('RETAINED_SCOPE',lambda n,u,o,s:setattr(o.record_scope,'side_effect',lambda r:3)),('CONTAINER_ID_REUSED',lambda n,u,o,s:s['previous'].update(container=s['active']['container'])),('ACTIVE_NOT_HEALTHY',lambda n,u,o,s:u.runtime_anchor.return_value.update(healthy=False)),('RETAINED_NOT_STOPPED',lambda n,u,o,s:o.checked.return_value['State'].update(Running=True)),('RETAINED_SIGNED_CARRIER',lambda n,u,o,s:u.read_carrier.return_value.update(carrier='foreign')),('RETAINED_ORDER',lambda n,u,o,s:u.read_carrier.return_value.update(order=(1,1))),('RETAINED_CONFIG',lambda n,u,o,s:u.read_carrier.return_value.update(carrier_config='foreign'))]
+        for code,mutate in cases:
+            with self.subTest(code=code):
+                n,u,ops,state,log=self.fixture();mutate(n,u,ops,state)
+                with self.assertRaises(n.DiagnosticHold) as err:n.proof(u)
+                self.assertEqual(n.reason(err.exception),code)
 
 if __name__=='__main__': unittest.main()
