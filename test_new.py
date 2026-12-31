@@ -309,4 +309,57 @@ class TechShiftChildDiagnostic(unittest.TestCase):
                 self.assertEqual(p.returncode,0);self.assertEqual(os.fstat(f.fileno()).st_size,0)
             finally:os.close(fd)
 
+
+class EdgeRetainedDiagnostic(unittest.TestCase):
+    def source(self):
+        import types
+        p=Path(__file__).with_name('edge-retained-check.py')
+        ns=types.ModuleType('edge_retained_diagnostic_fixture');ns.__file__=str(p)
+        exec(compile(p.read_bytes(),str(p),'exec'),ns.__dict__)
+        return ns
+    def fixture(self):
+        import contextlib,types,time
+        from unittest.mock import Mock
+        n=self.source();now=int(time.time());calls=[]
+        active={'carrier':n.ACTIVE,'container':'a'*64,'expires_at':now+1000,'risk_expires_at':now+1000,'control_run':52838389105,'attempt':1}
+        prior={'carrier':n.PREVIOUS,'container':'b'*64,'expires_at':now+1000,'risk_expires_at':now+1000,'control_run':52628419226,'attempt':1}
+        state={'phase':'stable','hold':False,'pending':None,'active':active,'previous':prior,'order':[52838389105,1]}
+        legacy=Mock();legacy.integration_module.return_value.mode_read.return_value='normal'
+        signed=Mock();manifest=Mock();route=Mock();journal=Mock();journal.load.return_value=state;ops=Mock()
+        ops.record_scope.side_effect=lambda r:3 if r is active else 2
+        ops.checked.return_value={'State':{'Running':False,'Pid':0,'Status':'exited'}};ops.active_healthy.return_value=active
+        @contextlib.contextmanager
+        def lock(_legacy,p):
+            calls.append(str(p));yield
+        u=types.SimpleNamespace(DATA=Path('/var/lib/dawn-edge-production'),ETC=Path('/etc/dawn-edge'),load_legacy=Mock(return_value=(legacy,signed,manifest)),local_daemon=Mock(),status_lock=lock,verify_installed_source=Mock(),route_sources=Mock(return_value=route),Journal=Mock(return_value=journal),LocalOps=Mock(return_value=ops),order=lambda r:(r['control_run'],r['attempt']),runtime_anchor=Mock(return_value={'carrier':n.ACTIVE,'healthy':True}),rollback_name=lambda r:'/dawn-edge-rollback-fixture',read_carrier=Mock(return_value={'carrier':n.PREVIOUS,'order':(52628419226,1),'carrier_config':'sha256:bbc821498b35ee4c403cc89af9e0cc70d2824209aa648661c27a95a78bd1654c'}),unchanged_journal=Mock())
+        return n,u,ops,state,calls
+    def test_exact_fenced_read_only_metadata(self):
+        n,u,ops,state,calls=self.fixture();out=n.proof(u)
+        self.assertEqual(len(calls),6);self.assertEqual(calls[-1],'/etc/dawn-edge/install.lock')
+        self.assertEqual(out['active_scope'],3);self.assertEqual(out['previous_scope'],2)
+        self.assertTrue(out['previous_stopped']);self.assertTrue(out['previous_rollback_ready'])
+        self.assertEqual(out['previous_order'],[52628419226,1]);self.assertEqual(u.unchanged_journal.call_count,2)
+        self.assertEqual(ops.checked.call_count,2);self.assertEqual(ops.rollback_ready.call_count,3)
+        self.assertEqual(u.read_carrier.call_args.kwargs,{'adoption':True,'historical':True,'pull':False})
+        forbidden={'cutover_exact','recover_exact','prepare_stopped','command','save','sync'}
+        self.assertFalse(any(c[0].split('.')[0] in forbidden for c in ops.mock_calls))
+    def test_incomplete_or_foreign_retained_holds(self):
+        for field,value in [('hold',True),('pending',{}),('previous',None),('phase','cutover-intent')]:
+            n,u,ops,state,calls=self.fixture();state[field]=value
+            with self.assertRaises(ValueError):n.proof(u)
+            ops.checked.assert_not_called()
+        n,u,ops,state,calls=self.fixture();ops.checked.return_value={'State':{'Running':True,'Pid':99,'Status':'running'}}
+        with self.assertRaises(ValueError):n.proof(u)
+        ops.rollback_ready.assert_not_called()
+        n,u,ops,state,calls=self.fixture();u.read_carrier.return_value['carrier_config']='sha256:'+'1'*64
+        with self.assertRaises(ValueError):n.proof(u)
+    def test_source_has_no_mutation_entrypoint_and_invalid_cli_holds(self):
+        import ast,subprocess,hashlib
+        p=Path(__file__).with_name('edge-retained-check.py');raw=p.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),'07b643b61d863911cbf3505991cd0ceffd5b67dca885c1197af2583cbbee745e')
+        calls={x.func.attr for x in ast.walk(ast.parse(raw)) if isinstance(x,ast.Call) and isinstance(x.func,ast.Attribute)}
+        self.assertFalse(calls & {'start','stop','rename','pull','save','replace','mkdir','unlink','write','cutover_exact','recover_exact','prepare_stopped','sync'})
+        result=subprocess.run(['/usr/bin/python3','-I','-B',str(p),'--apply'],capture_output=True,timeout=10)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(result.stdout,b'HOLD_EXACT_RETAINED_READBACK\n');self.assertEqual(result.stderr,b'')
+
 if __name__=='__main__': unittest.main()
