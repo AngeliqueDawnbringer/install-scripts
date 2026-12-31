@@ -6,6 +6,7 @@ import new
 from test_edge_installer import EdgeLauncher  # register public Edge launcher in existing offline suite
 from test_edge_shell import EdgeShell
 from test_edge_first_v3_check import Diagnostic as EdgeFirstV3Diagnostic
+from test_edge_current_rollback_check import CurrentRollback as EdgeCurrentRollbackDiagnostic
 from test_techshift_bootstrap import Console as TechShiftBootstrapCompatibility
 
 class Staging(unittest.TestCase):
