@@ -64,8 +64,11 @@ class AppRouteInstaller(unittest.TestCase):
         # Exercise only the actual launcher extraction/checksum function
         # with disposable scratch. Do not execute main/root adoption.
         isolated=text.rsplit('main "$@"\n',1)[0]+'unpack "$1"\n'
-        return self.subprocess.run(['/bin/bash','-c',isolated,'fixture',str(dest)],
-            env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=10)
+        # Source-only package can exceed Linux's single-argument limit.
+        with tempfile.TemporaryDirectory() as work:
+            script=Path(work)/'fixture.sh';script.write_text(isolated)
+            return self.subprocess.run(['/bin/bash',str(script),str(dest)],
+                env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30)
     def test_exact_package_and_single_role_admission(self):
         import hashlib
         subprocess=self.subprocess
@@ -433,5 +436,26 @@ class EdgeRetainedCriticalReasons(unittest.TestCase):
                 n,u,ops,state,log=self.fixture();mutate(n,u,ops,state)
                 with self.assertRaises(n.DiagnosticHold) as err:n.proof(u)
                 self.assertEqual(n.reason(err.exception),code)
+
+class APIControllerAdoptionSource(unittest.TestCase):
+    def test_exact_api_source_only_package_and_no_live_launch(self):
+        import hashlib,subprocess,ast
+        path=Path(__file__).with_name('install-app-route.sh');source=path.read_text();subprocess.run(['/bin/bash','-n',str(path)],check=True)
+        isolated=source.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\n'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            with tempfile.TemporaryDirectory() as work:
+                script=Path(work)/'fixture.sh';script.write_text(isolated);result=subprocess.run(['/bin/bash',str(script),str(root)],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,0,result.stderr)
+            expected={'adopt-controller.py': '8eed80f325aa2820ca51ce5cbb945c1b2aefc44ef6859e5676ff95e38323aeab', 'api-source-adopt.py': '715037c195ad243261e295b33a7cd36aee29feda42b6aec627b3544df2bac70b', 'candidate-roll.py': 'ea9da4e16f3b128a8432acb5ff4e374d069787b2d64f71028444a40a4b8450cd', 'candidate/SHA256SUMS': '528e4059abdafb9c284ef61d0b92342479dd7e79bbadbc02f50dc25dda364dad', 'candidate/api_adoption_gate.py': '4541503013fa29c72bea148fd454cfc3c5ed3c52d2181f4213e1660493e2aa78', 'candidate/api_route_authority_v3.py': '1894b3547cf40499f88ec31767337f9f3bf7639406f3f2291ec3cedd0d0fb168', 'candidate/api_route_contract.py': '7a0607b0cf4e9884ce513c0753de333f5becfc44ed0cae642c1cd331dab711ae', 'candidate/broker_inactive_stage.py': '62efd4b77507ece0bf8e5cb6d8c184d7e551d7e6c8c2acf093b9c5c812836aba', 'candidate/broker_mounts.py': 'f2f8c845ad87cad4ef82d052d810e0fc26ee52290a5f4becf06b049633d86383', 'candidate/canonical-roll.py': 'f5d471547835ac4b566f55cd1b45c123dd4a6fcb7eaaa9deaca3eb246269f5eb', 'candidate/controller.py': '3d651a1a2f7bbd20286daf7ba8ac4d039040bf0c7b29ab5f8bf2ea8b44104f1e', 'candidate/controller_capability.py': 'eaf1bf66a1a0bef2c65661e9839aa15d33349a9f08e40be7729abbd81f7783d9', 'candidate/edge-checkpoint-reader.py': 'a50c80f0b729497d27a295150f3d1e457f01b9144dcf1056b334dbf4cc31e3d2', 'candidate/edge-reader.py': 'bae6097a7de9f1f744831108b55b78b0daad4c7bde97e4e14e7eedc39640f292', 'candidate/edge_checkpoint_reader.py': '83b414f818960b1f31c661ca9872b335d9215dcc27f6972646d131cb17eb3d90', 'candidate/fifth_scope.py': 'fb1339c1d23709f8ff554189d5921d7840ef1876f8bc273241a561dfb23c2514', 'candidate/release_anchor.py': '2b699a376828983aa3d8577a166d8a9d293108263fcb46daf13ef9dee1844499', 'candidate/route_authority.py': 'ba715f7c639a8df2b040f2272b4e15215cd2cadeec6c34e7c7e2cdf73f905519', 'candidate/route_core_v3.py': '78a249b7b5ee81eaa759f6cea777ccc6509e48515cb93ba7625e54f7624d7ffc', 'candidate/route_generation_v3.py': 'c5af0e630e4f655076c4324ed567c3516858ecb7cb7631da84ab81f1505a50e9', 'candidate/route_handoff.py': '810d3018ff6d4507eefe28a2bfba69357e9921e4ee860302149e87f706503b28', 'candidate/route_local.py': '248b7cc8c01a7a9857db542ad0b4e72314fabebe4dc2871e78fac084187ec434', 'candidate/route_local_v3.py': 'b205c2009fef1e7deb14beb8877c30b6f478674096aa1cd37c4e2881ebebfba7', 'candidate/route_mount_contract_v3.py': 'c56ef15e1bf2ba345c7991e77dad17f0cbc9ffee10ce2683881e07c31311049a', 'candidate/route_runtime.py': '278db754d8816e9a6158d1953b2df0042c58c9d3564198b1c17328e098ed64ee', 'candidate/route_scope_migration.py': '433513bcc3b37d6a26edd33add12d0d4228c01647416f7ea9eb852a661d3f654', 'candidate/route_store.py': '7cae0a2bea6bcc625c4d1b3df533fe1993324ebed775a2fb45d8c4b50dd656e8', 'candidate/runtime.py': '33b8452750ce706d1bf7e0b0d1c5dc6848e9b15e6e113d616f10e4702ff1224c', 'candidate/runtime_adapter.py': 'ab7462a5b0d6b76031501f4a6edc5b6d9c3ba54b671b70083ae184ac30539d38', 'candidate/signed_authority.py': 'b7a498bc432331bebf060d7c8d6e0ad9133b42fbe5d6ec572d5fc4439cbf49d4', 'candidate/stage_builder.py': '7dfa0f168fb96601abe1efd8e9ea0178af7e2c3cc095c2e863d82513dc92548a', 'candidate/stage_transaction.py': 'b7fa43eb5dbe7e0372ee5a9f6e11813515878f41daacd8a19ef487c68f0021ba'}
+            self.assertEqual({str(x.relative_to(root)) for x in root.rglob('*') if x.is_file()},set(expected))
+            for name,digest in expected.items():
+                b=(root/name).read_bytes();self.assertEqual(hashlib.sha256(b).hexdigest(),digest)
+                if name.endswith('.py'):ast.parse(b,filename=name)
+            adopter={'__name__':'fixture'};exec(compile((root/'api-source-adopt.py').read_bytes(),'api-source-adopt.py','exec'),adopter);self.assertFalse(adopter['READY']);self.assertEqual(adopter['ROLL_PIN'],expected['candidate-roll.py']);self.assertEqual(adopter['PACKAGE'],expected['candidate/SHA256SUMS'])
+            self.assertIn('source_lock_identities',(root/'candidate-roll.py').read_text());self.assertIn('attest_source_boot',(root/'candidate-roll.py').read_text());self.assertIn('boot_witness',(root/'candidate-roll.py').read_text());self.assertNotIn('def renew_source_receipt',(root/'candidate-roll.py').read_text())
+        with tempfile.TemporaryDirectory() as td:
+            broken=isolated.replace("<<'API_SOURCE_MEMBER_00'\n","<<'API_SOURCE_MEMBER_00'\nAAAA",1)
+            with tempfile.TemporaryDirectory() as work:
+                script=Path(work)/'fixture.sh';script.write_text(broken);result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertNotEqual(result.returncode,0)
 
 if __name__=='__main__': unittest.main()
