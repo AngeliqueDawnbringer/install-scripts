@@ -458,4 +458,43 @@ class APIControllerAdoptionSource(unittest.TestCase):
             with tempfile.TemporaryDirectory() as work:
                 script=Path(work)/'fixture.sh';script.write_text(broken);result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertNotEqual(result.returncode,0)
 
+    def test_exact_extracted_api_receive_late_fences(self):
+        import copy,hashlib,json,subprocess,sys,types
+        # Execute only extracted, already checksum-pinned pure receiving
+        # callsite. All role/Edge/vault authority operations are test doubles;
+        # no host paths, systemd, Docker, credentials, or network.
+        text=Path(__file__).with_name('install-app-route.sh').read_text()
+        isolated=text.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\n'
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as work:
+            root=Path(td);script=Path(work)/'fixture.sh';script.write_text(isolated)
+            result=subprocess.run(['/bin/bash',str(script),str(root)],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30)
+            self.assertEqual(result.returncode,0)
+            roll=(root/'candidate-roll.py').read_bytes();anchor=(root/'candidate/release_anchor.py').read_bytes()
+            self.assertEqual(hashlib.sha256(roll).hexdigest(),'ea9da4e16f3b128a8432acb5ff4e374d069787b2d64f71028444a40a4b8450cd')
+            self.assertEqual(hashlib.sha256(anchor).hexdigest(),'2b699a376828983aa3d8577a166d8a9d293108263fcb46daf13ef9dee1844499')
+            m=types.ModuleType('fixture_api_receive');m.__file__=str(root/'candidate-roll.py');exec(compile(roll,m.__file__,'exec'),m.__dict__)
+            a=types.ModuleType('fixture_api_anchor');a.__file__=str(root/'candidate/release_anchor.py');exec(compile(anchor,a.__file__,'exec'),a.__dict__)
+            target=a.release();state={'active':'green','order':[1,1]};old={'slot':'green','fixture':'exact'};snapshot={'legacy':'exact'};vault={'custody':'exact'}
+            def run(fault=None):
+                current={'state':copy.deepcopy(state),'jobs':(True,True),'snapshot':copy.deepcopy(snapshot),'vault':copy.deepcopy(vault),'mounts':{'legacy':'actual'},'pair':'green','hold':False};calls=[]
+                def need(ok):
+                    if not ok:raise RuntimeError('fixture receive hold')
+                def anchored():
+                    calls.append(1)
+                    if len(calls)==2 and fault is not None:
+                        key,value=fault;current[key]=copy.deepcopy(value)
+                    return copy.deepcopy(target)
+                authority=types.SimpleNamespace(signed=lambda _:({}, {},current['jobs']),broker_capability=lambda _:False,broker_stage_mounts=lambda _:copy.deepcopy(current['mounts']),broker_host_custody=lambda:copy.deepcopy(current['vault']))
+                ops=types.SimpleNamespace(read=lambda:copy.deepcopy(current['state']),broker_snapshot=lambda:copy.deepcopy(current['snapshot']),checked=lambda:None)
+                builder=types.SimpleNamespace(retained=lambda *args,**kwargs:copy.deepcopy(old) if current['jobs']==(True,True) else None,verify_active=lambda _:True,verify_receive_anchor=anchored)
+                adapter=types.SimpleNamespace(LocalOps=lambda *args:ops,raw=lambda value:json.dumps(value,sort_keys=True,separators=(',',':')).encode())
+                mods={'controller':types.SimpleNamespace(pre_stage=lambda _:copy.deepcopy(state),pair_fence=lambda _:{'api':current['pair']}),'broker_mounts':types.SimpleNamespace(plan=lambda v:{'plan':copy.deepcopy(v)},verify_mount_rows=lambda snap,slot,mounts:need(snap==snapshot and slot=='green' and mounts=={'legacy':'actual'}),custody_fence=lambda left,right:need(left==right)),'controller_capability':types.SimpleNamespace(current_custody=lambda _:copy.deepcopy(current['vault']))}
+                with patch.dict(sys.modules,mods):
+                    receipt=m.check_receive_locked({'scope':a.scope(),'owner_pin':vault},None,adapter,types.SimpleNamespace(Authority=lambda *args:authority),types.SimpleNamespace(Builder=lambda *args:builder),(1,2,3,4),lambda _:None)
+                self.assertEqual(calls,[1,1]);self.assertEqual(current['state'],state)
+                return receipt
+            r=run();self.assertEqual(r['revision'],target['revision']);self.assertEqual(r['carrier_ref'],target['carrier_ref']);self.assertEqual(r['order'],target['order']);self.assertTrue(all(r[k] is True for k in ('controller_compatible','current_pair_verified','owner_vault_custody_verified')));self.assertTrue(all(r[k] is False for k in ('both_slots_adopted','publication_authorized','activation_authorized','drone0_activation_authorized')))
+            for fault in [('jobs',(True,False)),('jobs',(False,True)),('jobs',(False,False)),('snapshot',{'different':True}),('mounts',{'different':True}),('vault',{'changed':True}),('pair','blue'),('state',{'active':'blue','order':[1,1]})]:
+                with self.subTest(fault=fault[0]),self.assertRaises(RuntimeError):run(fault)
+
 if __name__=='__main__': unittest.main()
