@@ -30,4 +30,18 @@ class Test(unittest.TestCase):
    x=C.compose_exchange(self.p);self.file.write_bytes(b'foreign')
    with self.assertRaises(C.Hold):C.restore_compose(self.p,x)
    self.assertEqual(self.file.read_bytes(),b'foreign')
+ def test_probe_leaf_under_actual_umask077(self):
+  old=os.umask(0o077)
+  try:
+   path=pathlib.Path(self.t.name)/'probe.py'
+   # This isolated namespace maps only gid0; use the actual helper with
+   # the mapped group and verify group read without other read or write.
+   meta,digest=C.probe_file(path,b'fixture',0,0o640)
+   self.assertEqual(path.stat().st_mode & 0o777,0o640)
+   self.assertEqual(path.stat().st_gid,0);C.probe_file_fence(path,meta,digest)
+   path.chmod(0o600)
+   with self.assertRaises(C.Hold):C.probe_file_fence(path,meta,digest)
+   unit=pathlib.Path(self.t.name)/'unit'
+   C.probe_file(unit,b'fixture',0,0o600);self.assertEqual(unit.stat().st_mode&0o777,0o600)
+  finally:os.umask(old)
 if __name__=='__main__':unittest.main(verbosity=2)

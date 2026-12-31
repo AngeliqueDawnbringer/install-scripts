@@ -102,4 +102,9 @@ class Test(unittest.TestCase):
    with self.assertRaises(C.Hold) as e:C.apply(self.p)
    C.diagnosis(e.exception)
   out=stream.getvalue();self.assertIn('FIXTURE_PROGRESS ROLLBACK_ATTEMPT_FINISHED',out);self.assertNotIn('ROLLBACK_COMPLETE',out);self.assertEqual(out.count('FIXTURE_FAILURE OFFLINE_LEASE LEASE_READBACK_FAILED'),1);self.assertEqual(C.FAILURE_STAGE,'OFFLINE_LEASE');self.assertEqual(C.FAILURE_REASON,'LEASE_READBACK_FAILED')
+ def test_fixed_native_command_failure(self):
+  stream=io.StringIO()
+  with patch.object(C,'run',return_value=types.SimpleNamespace(returncode=1,stdout=b'private stdout',stderr=b'private stderr')),redirect_stderr(stream):
+   with self.assertRaisesRegex(C.Hold,'ACTIVATION_CLIENT_COMMAND_HOLD'):C.native_command('ACTIVATION_CLIENT','/fake','private arg')
+  self.assertIn('ACTIVATION_CLIENT',stream.getvalue());self.assertNotIn('private',stream.getvalue())
 if __name__=='__main__':unittest.main(verbosity=2)
