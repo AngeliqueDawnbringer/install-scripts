@@ -64,7 +64,9 @@ class AppRouteInstaller(unittest.TestCase):
         # Exercise only the actual launcher extraction/checksum function
         # with disposable scratch. Do not execute main/root adoption.
         isolated=text.rsplit('main "$@"\n',1)[0]+'unpack "$1"\n'
-        return self.subprocess.run(['/bin/bash','-c',isolated,'fixture',str(dest)],
+        # Stream the exact isolated source via stdin; the expanded signed
+        # family controller can exceed Linux's single-argv size limit.
+        return self.subprocess.run(['/bin/bash','-s','--',str(dest)],input=isolated.encode(),
             env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=10)
     def test_exact_package_and_single_role_admission(self):
         import hashlib
@@ -73,9 +75,9 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'8eed80f325aa2820ca51ce5cbb945c1b2aefc44ef6859e5676ff95e38323aeab',
+            expected={'adopt-controller.py':'0eece96e940e7fee279d82987d2b128035ff0f80ce4bb7c8480bac52aba3f134',
                 'candidate/web-update.py':'a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',
-                'candidate/roll.py':'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec'}
+                'candidate/roll.py':'a525fc5324450b9c6d6a6d66d92e7320f1db2125f6dc77a995092083dd9a1bf6'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
             for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
             self.assertIn("EDGE_MANIFEST_SHA='a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632'",(root/'adopt-controller.py').read_text())
@@ -123,8 +125,9 @@ class AppRouteInstaller(unittest.TestCase):
             w={'__name__':'fixture'};exec(compile((root/'candidate/web-update.py').read_bytes(),'web','exec'),w)
             prior='7ea4741bcf1656675c2df508c10057813b3b43b58373e103a5c7ecba6ab22ed0'
             self.assertIn(prior,a['APP']['web'][-1]);self.assertNotIn(prior,a['APP']['jeanie'][-1])
-            self.assertEqual(a['APP']['jeanie'][4],'85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec')
+            self.assertEqual(a['APP']['jeanie'][4],'a525fc5324450b9c6d6a6d66d92e7320f1db2125f6dc77a995092083dd9a1bf6')
             self.assertEqual(a['APP']['jeanie'][4],a['APP']['tino'][4])
+            self.assertIn('85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec',a['APP']['jeanie'][-1]);self.assertIn('85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec',a['APP']['tino'][-1]);self.assertNotIn('85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec',a['APP']['web'][-1])
             fake=type('Local',(),{'read':lambda self,p:p})()
             new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA']);gate=a['WEB_EDGE_RECOVERY_GATE'];producer=a['WEB_EDGE_RECOVERY_PRODUCER'];diagnostics=a['WEB_EDGE_RECOVERY_DIAGNOSTICS'];package_pin=a['WEB_EDGE_RECOVERY_PACKAGE_PIN'];mount_order=a['WEB_EDGE_RECOVERY_MOUNT_ORDER'];invocation=a['WEB_EDGE_RECOVERY_INVOCATION']
             self.assertEqual(invocation,('47c4b2b92141d8109463f41931ed38e83813d864765f025173bd949a35c29b0f', '91345ef1cd226bc0d71c5672a722df1123486fa4efa033a76bfb512c692d42fa'))
@@ -165,7 +168,7 @@ class AppRouteInstaller(unittest.TestCase):
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
             old_pin='cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448'
-            bad=self.source.replace('8eed80f325aa2820ca51ce5cbb945c1b2aefc44ef6859e5676ff95e38323aeab',old_pin)
+            bad=self.source.replace('0eece96e940e7fee279d82987d2b128035ff0f80ce4bb7c8480bac52aba3f134',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
@@ -189,6 +192,101 @@ class AppRouteInstaller(unittest.TestCase):
                     w['ensure_hardening']({},'dawn-production@'+role+'.service')
                     with self.assertRaises(RuntimeError):w['ensure_hardening']({'hardening':hp},'ssh.service')
                 tick=next(x for x in ast.parse(b).body if isinstance(x,ast.FunctionDef) and x.name=='family_tick');self.assertEqual(sum(isinstance(x,ast.Call) and isinstance(x.func,ast.Name) and x.func.id=='ensure_hardening' for x in ast.walk(tick)),2)
+    def test_family_legacy_unit_readback_and_pending(self):
+        import json,subprocess,sys
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            a={'__name__':'fixture'};exec(compile((root/'adopt-controller.py').read_bytes(),'adopt','exec'),a)
+            w={'__name__':'fixture'}
+            with patch.object(sys,'argv',['roll.py','jeanie']):exec(compile((root/'candidate/roll.py').read_bytes(),'roll','exec'),w)
+            def absent(app,ext):
+                return {'Id':'dawn-family-update@'+app+ext,'LoadState':'not-found','ActiveState':'inactive','SubState':'dead','FragmentPath':'','Job':'','UnitFileState':'','DropInPaths':'','SourcePath':'','Transient':'no'}
+            def response(row,rc=0,stderr=b''):
+                return subprocess.CompletedProcess([],rc,(''.join(f'{k}={v}\n' for k,v in row.items())).encode(),stderr)
+            for module in (a,w):
+                for app in ('jeanie','tino'):
+                    for ext in ('.timer','.service'):
+                        row=absent(app,ext)
+                        with patch.object(subprocess,'run',return_value=response(row)) as call:
+                            self.assertTrue(module['legacy_unit_quiet'](app,ext,ext=='.timer'))
+                            self.assertEqual(call.call_args.args[0][-1],row['Id'])
+                        loaded={**row,'LoadState':'loaded','ActiveState':'failed','SubState':'failed','FragmentPath':'/etc/systemd/system/dawn-family-update@'+ext,'UnitFileState':'disabled'}
+                        with patch.object(subprocess,'run',return_value=response(loaded)):
+                            self.assertTrue(module['legacy_unit_quiet'](app,ext,ext=='.timer'))
+                        with patch.object(subprocess,'run',return_value=response({**loaded,'UnitFileState':'enabled'})):
+                            self.assertEqual(module['legacy_unit_quiet'](app,ext,ext=='.timer'),ext=='.service')
+                        for key,val in {'Id':'foreign.service','LoadState':'masked','ActiveState':'failed','SubState':'failed','FragmentPath':'/foreign','Job':'1','UnitFileState':'enabled','DropInPaths':'/foreign','SourcePath':'/foreign','Transient':'yes'}.items():
+                            with patch.object(subprocess,'run',return_value=response({**row,key:val})):
+                                self.assertFalse(module['legacy_unit_quiet'](app,ext))
+                        for key in row:
+                            with patch.object(subprocess,'run',return_value=response({k:v for k,v in row.items() if k!=key})):
+                                self.assertFalse(module['legacy_unit_quiet'](app,ext))
+                        for bad in (response(row,rc=1),response(row,stderr=b'error'),subprocess.CompletedProcess([],0,response(row).stdout+b'Job=\n',b'')):
+                            with patch.object(subprocess,'run',return_value=bad):self.assertFalse(module['legacy_unit_quiet'](app,ext))
+                with patch.object(subprocess,'run',side_effect=subprocess.TimeoutExpired([],10)):
+                    self.assertFalse(module['legacy_unit_quiet']('jeanie','.service'))
+                with patch.object(subprocess,'run') as call:
+                    self.assertFalse(module['legacy_unit_quiet']('api','.service'));call.assert_not_called()
+            state=root/'state.json';state.write_text(json.dumps({'active':'green','versions':{'green':'v'},'previous':None,'pending':'blue','route_handoff':{}}));before=state.read_bytes()
+            with patch.dict(w,{'STATE':state,'trusted':lambda p:p.read_bytes(),'route_recover':lambda s:'recovered'}),patch.object(subprocess,'run') as call:
+                self.assertEqual(w['family_tick']('update'),'recovered');call.assert_not_called()
+            self.assertEqual(state.read_bytes(),before)
+    def test_family_legacy_native_absence_readback(self):
+        # Only the existing public-repository, standard hosted disposable VM,
+        # exact owner draft source PR. No new runner or workflow. This test
+        # never starts, creates, stops, disables or removes a unit.
+        import json,subprocess,sys
+        branch='review/family-legacy-unit-notfound-dec31'
+        if os.environ.get('GITHUB_HEAD_REF')!=branch:
+            self.skipTest('Native family absence proof not admitted for this branch')
+        self.assertEqual(os.environ.get('GITHUB_ACTIONS'),'true')
+        self.assertEqual(os.environ.get('GITHUB_REPOSITORY'),'AngeliqueDawnbringer/install-scripts')
+        self.assertEqual(os.environ.get('GITHUB_EVENT_NAME'),'pull_request')
+        self.assertEqual(os.environ.get('GITHUB_ACTOR'),'AngeliqueDawnbringer')
+        self.assertEqual(os.environ.get('GITHUB_BASE_REF'),'main')
+        self.assertEqual(os.environ.get('RUNNER_ENVIRONMENT'),'github-hosted')
+        self.assertEqual(os.environ.get('RUNNER_OS'),'Linux')
+        event=Path(os.environ['GITHUB_EVENT_PATH']);self.assertLessEqual(event.stat().st_size,2*1024*1024)
+        pr=json.loads(event.read_bytes())['pull_request']
+        self.assertIs(pr['draft'],True)
+        self.assertEqual(pr['user']['login'],'AngeliqueDawnbringer')
+        self.assertEqual(pr['head']['ref'],branch)
+        self.assertEqual(pr['base']['ref'],'main')
+        for side in ('base','head'):self.assertEqual(pr[side]['repo']['full_name'],'AngeliqueDawnbringer/install-scripts')
+        # Shallow ordinary PR checkout still carries exact ordered parent
+        # identities in the raw synthetic commit; no extra fetch or credential.
+        import re
+        rev=os.environ['GITHUB_SHA'];self.assertRegex(rev,r'^(?!0+$)[0-9a-f]{64}$')
+        git_env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null','GIT_NO_REPLACE_OBJECTS':'1'}
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git','--no-replace-objects','-C',str(self.root),*args],env=git_env,stderr=subprocess.DEVNULL,timeout=10)
+        self.assertEqual(git('rev-parse','HEAD').decode().strip(),rev)
+        header=git('cat-file','-p',rev).split(b'\n\n',1)[0].splitlines()
+        self.assertEqual([x[7:].decode('ascii') for x in header if x.startswith(b'parent ')],[pr['base']['sha'],pr['head']['sha']])
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            a={'__name__':'fixture'};exec(compile((root/'adopt-controller.py').read_bytes(),'adopt','exec'),a)
+            w={'__name__':'fixture'}
+            with patch.object(sys,'argv',['roll.py','jeanie']):exec(compile((root/'candidate/roll.py').read_bytes(),'roll','exec'),w)
+            actual=subprocess.run
+            results=[]
+            def read(args,**kw):
+                self.assertEqual(args[:4],['/usr/bin/systemctl','show','--all','--no-pager'])
+                self.assertIn(args[-1],['dawn-family-update@'+role+ext for role in ('jeanie','tino') for ext in ('.timer','.service')])
+                got=actual(args,**kw)
+                # The exact no-job/no-fragment/not-found case, not merely
+                # any previously permitted loaded quiet unit, must be real.
+                self.assertEqual(got.returncode,0)
+                self.assertIn(b'LoadState=not-found',got.stdout.splitlines())
+                results.append(args[-1])
+                return got
+            for module in (a,w):
+                with patch.object(subprocess,'run',side_effect=read):
+                    for role in ('jeanie','tino'):
+                        for ext in ('.timer','.service'):
+                            self.assertTrue(module['legacy_unit_quiet'](role,ext,ext=='.timer'))
+            self.assertEqual(len(results),8)
+            print('PASS native hosted systemd exact family absence: 4 units, 2 embedded readers',flush=True)
 class EdgeSourceDiagnostic(unittest.TestCase):
     def source(self):
         src=(Path(__file__).with_name('edge-source-check.sh')).read_text()
