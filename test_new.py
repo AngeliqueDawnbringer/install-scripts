@@ -8,6 +8,7 @@ from test_edge_shell import EdgeShell
 from test_edge_first_v3_check import Diagnostic as EdgeFirstV3Diagnostic
 from test_edge_current_rollback_check import CurrentRollback as EdgeCurrentRollbackDiagnostic
 from test_techshift_bootstrap import Console as TechShiftBootstrapCompatibility
+from test_drone_resume import PureResume  # registered offline resume guards
 
 class Staging(unittest.TestCase):
     def setUp(self):
