@@ -7,7 +7,7 @@ import hashlib,json,os,pathlib,re,stat,subprocess,sys,time,types
 P=pathlib.Path
 ROOT=P('/var/lib/dawn-rollout/api');SOURCE=ROOT/'roll.py';PACKAGE=ROOT/'normal-controller-v1';LEGACY=ROOT/'typed-controller-v1'
 READY=False
-NORMAL_PACKAGE_SHA='b0f33250f674acb0214828bf14002d7df10c7cda0e6f7deea2322e7e652cf920'
+NORMAL_PACKAGE_SHA='a02cd7d0bc72b281dc8502286fe49776622e91dd3d3ed6d163b00400e5772735'
 NORMAL_RECEIPT_SHA='7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'
 NORMAL_SELF_SHA=None
 LEGACY_LOADER_SHA='53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088'
@@ -54,7 +54,8 @@ def execute():
     import normal_authority as A,normal_builder as B,normal_runtime as U,normal_target as T,normal_apply as Q,normal_plan as N,first_target as F,controller as C,capacity_profile as P
     need(U.READY is True and Q.READY is True and B.READY is True and T.READY is True)
     receipt=files['normal-target-receipt.json']
-    with L.held_app_locks() as (fds,fence):
+    import normal_receive as W
+    with W.stable_app_locks(L) as (fds,fence):
         auth=A.build_authority(authority_module,fence,subprocess.run)
         ops=U.NormalOps(fds,fence,auth,old,base,fresh,legacy,subprocess.run)
         builder=B.NormalBuilder(ops,auth,legacy,receipt,subprocess.run);ops.builder=builder

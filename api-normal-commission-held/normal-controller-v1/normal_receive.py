@@ -1,6 +1,6 @@
 """Held actual #116 integration seam. Not an enabled entrypoint."""
 from copy import deepcopy
-import hashlib,types,subprocess,base64,re
+import hashlib,types,subprocess,base64,re,contextlib,errno,time
 import controller as EDGE_C
 import normal_plan as N
 import normal_authority as A
@@ -127,13 +127,122 @@ def builder_strict(raw):
     import runtime_adapter as L
     return L.strict(raw)
 
-def normal_check(base,fresh,roll,legacy,adapter,authority_module,builder_module,root,local,adopter,run,clock,package_guard,receipt):
+def typed_boundary(call,reason,known=()):
+    rejected=(RuntimeError,ValueError,TypeError,KeyError,IndexError,OSError,subprocess.CalledProcessError,subprocess.TimeoutExpired)
+    try:return call()
+    except rejected as failure:
+        if type(failure) is RuntimeError and str(failure) in ('API_NORMAL_PLAN_'+name for name in known):raise
+        N.need(False,reason)
+
+def app_lock_identity(st):
+    # Existing shared lock files are coordination sentinels, not data. A
+    # non-owning legacy contender can open w/O_TRUNC before its flock fails,
+    # changing size/mtime/ctime on the SAME retained inode. Bind only the
+    # exact canonical device/inode/type+mode/owner/group/link count, as the
+    # inherited Edge app OFD verifier does; ACL checks remain unchanged.
+    return (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink)
+
+class AppFlockBusy(RuntimeError):pass
+
+@contextlib.contextmanager
+def normal_one_lock_attempt(adapter,known,canonical):
+    # Existing authenticated ABI1 app lock acquisition, same fixed canonical
+    # order, exact custody, no file creation or unlink. Only the flock call
+    # may classify EAGAIN/EWOULDBLOCK as real contention.
+    with contextlib.ExitStack() as stack:
+        rows=[]
+        def canonical_paths():
+            adapter.need(tuple(map(str,adapter.LOCKS))==canonical)
+            for path,expected in known.values():
+                adapter.need(app_lock_identity(path.lstat())==expected)
+        canonical_paths()
+        for p in adapter.LOCKS:
+            adapter.dircheck(p.parent);fd=adapter.os.open(p,adapter.os.O_RDWR|adapter.os.O_NOFOLLOW|adapter.os.O_NONBLOCK);stack.callback(adapter.os.close,fd);st=adapter.os.fstat(fd)
+            def valid():
+                current=adapter.os.fstat(fd)
+                adapter.need(adapter.stat.S_ISREG(current.st_mode) and current.st_uid==current.st_gid==0 and adapter.stat.S_IMODE(current.st_mode)==0o600 and current.st_nlink==1 and app_lock_identity(st)==app_lock_identity(current)==app_lock_identity(p.lstat()) and not {'system.posix_acl_access','system.posix_acl_default','security.capability'}&set(adapter.os.listxattr(fd)))
+            valid()
+            key=str(p);expected=app_lock_identity(st)
+            if key in known:adapter.need(known[key][1]==expected)
+            else:known[key]=(p,expected)
+            canonical_paths()
+            try:adapter.fcntl.flock(fd,adapter.fcntl.LOCK_EX|adapter.fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                if exc.errno not in (errno.EAGAIN,errno.EWOULDBLOCK):raise
+                valid();canonical_paths()
+                for oldpath,oldfd,expected in rows:
+                    adapter.need(app_lock_identity(adapter.os.fstat(oldfd))==app_lock_identity(oldpath.lstat())==expected and not {'system.posix_acl_access','system.posix_acl_default','security.capability'}&set(adapter.os.listxattr(oldfd)))
+                raise AppFlockBusy('APP_FLOCK_BUSY') from None
+            rows.append((p,fd,app_lock_identity(st)))
+        def fence(paths):
+            adapter.need(tuple(map(str,adapter.LOCKS))==tuple(paths))
+            for p,fd,expected in rows:adapter.need(app_lock_identity(adapter.os.fstat(fd))==app_lock_identity(p.lstat())==expected and not {'system.posix_acl_access','system.posix_acl_default','security.capability'}&set(adapter.os.listxattr(fd)))
+        fence(tuple(map(str,adapter.LOCKS)));yield tuple(fd for _,fd,_ in rows),fence;typed_boundary(lambda:fence(tuple(map(str,adapter.LOCKS))),'APP_LOCK_FENCE')
+
+@contextlib.contextmanager
+def normal_app_locks(adapter):
+    # One bounded diagnostic invocation: ten-second linear waits, maximum
+    # 300s elapsed waiting budget. Failed generator exits its ExitStack
+    # before retry/sleep; successful body/exit is never retried.
+    start=time.monotonic();delay=10;known={};canonical=tuple(map(str,adapter.LOCKS))
+    with contextlib.ExitStack() as stack:
+        while True:
+            try:held=stack.enter_context(normal_one_lock_attempt(adapter,known,canonical))
+            except AppFlockBusy:
+                remaining=300-(time.monotonic()-start)
+                N.need(remaining>0,'APP_FLOCK_BUSY_TIMEOUT')
+                wait=min(delay,remaining)
+                print('API_NORMAL_RECEIVE_APP_LOCK_BUSY retry_in_seconds='+str(int(wait))+' remaining_seconds='+str(int(remaining)),flush=True)
+                time.sleep(wait)
+                N.need(time.monotonic()-start<300,'APP_FLOCK_BUSY_TIMEOUT')
+                delay=min(delay+10,300);continue
+            except (RuntimeError,ValueError,TypeError,KeyError,IndexError,OSError):N.need(False,'APP_LOCK_ACQUISITION_CUSTODY')
+            break
+        yield held
+
+def stable_app_lock_identity(st):
+    # Coordination-only files: a losing legacy O_TRUNC before flock may
+    # change size/mtime/ctime on the SAME retained inode. Data/source/marker
+    # identities elsewhere remain the existing complete nine fields.
+    return (st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink)
+
+@contextlib.contextmanager
+def stable_app_locks(adapter,on_failure=None):
+    canonical=tuple(map(str,adapter.LOCKS))
+    adapter.need(len(canonical)==4 and len(set(canonical))==4)
+    forbidden={'system.posix_acl_access','system.posix_acl_default','security.capability'}
+    with contextlib.ExitStack() as stack:
+        rows=[]
+        def check(path,fd,expected):
+            adapter.dircheck(path.parent)
+            st=adapter.os.fstat(fd)
+            adapter.need(adapter.stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and adapter.stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and stable_app_lock_identity(st)==stable_app_lock_identity(path.lstat())==expected and not forbidden&set(adapter.os.listxattr(fd)))
+            adapter.need(stable_app_lock_identity(path.lstat())==expected)
+        def fence(paths):
+            adapter.need(tuple(map(str,adapter.LOCKS))==canonical==tuple(paths))
+            for path,fd,expected in rows:check(path,fd,expected)
+        for path in adapter.LOCKS:
+            fence(canonical);adapter.dircheck(path.parent)
+            fd=adapter.os.open(path,adapter.os.O_RDWR|adapter.os.O_NOFOLLOW|adapter.os.O_NONBLOCK);stack.callback(adapter.os.close,fd)
+            expected=stable_app_lock_identity(adapter.os.fstat(fd));check(path,fd,expected)
+            adapter.fcntl.flock(fd,adapter.fcntl.LOCK_EX|adapter.fcntl.LOCK_NB)
+            check(path,fd,expected);rows.append((path,fd,expected))
+        fds=tuple(fd for _,fd,_ in rows);fence(canonical)
+        try:
+            yield fds,fence
+            fence(canonical)
+        except BaseException:
+            if on_failure is not None:on_failure(fds,fence)
+            raise
+
+def normal_check(base,fresh,roll,legacy,adapter,authority_module,builder_module,root,local,adopter,run,clock,package_guard,receipt,*,read_only_retry=False):
     # Only the exact internally authenticated signed normal receipt can enter.
     # This current source is deliberately hard-off; no user-supplied resolver.
     N.need(READY is True and NORMAL_RECEIPT_SHA is not None and type(receipt) is bytes and sha(receipt)==NORMAL_RECEIPT_SHA,'SIGNED_NORMAL_CONTRACT_REQUIRED')
     N.need(adopter.READY is False and roll.READY is True and roll.PACKAGE==adopter.PACKAGE==fresh.PACKAGE,'PACKAGE')
     stage('PAUSED_SOURCE_AND_LOCKS')
-    with adapter.held_app_locks() as (fds,fence):
+    N.need(type(read_only_retry) is bool,'APP_LOCK_MODE')
+    with (normal_app_locks(adapter) if read_only_retry else stable_app_locks(adapter)) as (fds,fence):
         return normal_check_locked(base,fresh,roll,legacy,adapter,authority_module,builder_module,root,local,adopter,run,clock,package_guard,receipt,fds,fence,adopter.OLD,lambda:None)
 
 def normal_check_locked(base,fresh,roll,legacy,adapter,authority_module,builder_module,root,local,adopter,run,clock,package_guard,receipt,fds,fence,expected_source_sha,journal_guard,*,incumbent_only=False):

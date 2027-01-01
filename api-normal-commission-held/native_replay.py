@@ -4,8 +4,8 @@ No repository refs, public launcher invocation, real site/registry/key or activa
 import contextlib,hashlib,os,shutil,subprocess,tempfile,types
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-WRAPPER_SHA='d593770a353e47fba57b44dd2b676cb461a8a613661160b2299b3b25e9e5355b'
-ENTRY_SHA='a5152f8ffeaa31d8ef833270dc13a07cab73531c27a30dc1b9d8f1e1218ee4b6'
+WRAPPER_SHA='c8f7eb2f5fe73742975d03b092c199fff701ad64aa9a11addf711cff24fd1bd9'
+ENTRY_SHA='84eed053ad00675e356615e4340056eb54f8ec07127a60f14d707cc41cf486af'
 FIXTURE_PINS={'native_normal_lifecycle.py':'e1e56ac17bc8797c08ba6992a1c889be6f5ab33e82f234db4d586c2655f49873','test_normal_lifecycle.py':'44f476183adaf80c052c0eab94aa955cd12ed27c20f7f21d8a57b7340c35e91a','test_normal_plan.py':'28caaeda23ff66c604ab15dbe1bd56fb37815af8789476636b70b3062978bd35'}
 def sha(b):return hashlib.sha256(b).hexdigest()
 def need(x):

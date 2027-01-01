@@ -11,10 +11,10 @@ def need(ok):
 def sha(b):return hashlib.sha256(b).hexdigest()
 def load(name,path,b):
  need(name not in sys.modules);m=types.ModuleType(name);m.__file__=str(path);sys.modules[name]=m;exec(compile(b,str(path),'exec'),m.__dict__);return m
-NORMAL_MEMBERS={'capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'first_target.py': '3f913c447f37a8391adf4220a73eea62f2211ae488f3b406c1c8af9c8ac36069', 'legacy-loader.py': '53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088', 'legacy-receive-base.py': '5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46', 'legacy-receive-fresh.py': 'b9aa7022112a75fdc48c77ea1458a3bab5858cf0ae517df604bbe19d7409d329', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760', 'normal_apply.py': 'c2ff2e30cfe9359a41f433c94d46802fc5e3c44f65c65af0bf4ada6e202f7e1f', 'normal_authority.py': 'ab71c9c26dfbb7976d296781b9391d4fc2428c9713f5235b797ac478912a224d', 'normal_builder.py': 'f67fd064329334b65fa89cc66a42740ecc78117f92daf177d3790d914cfd0206', 'normal_plan.py': '2d90ba3dd19aa379fb4888032fa7bf343487927f97f8056b8b241ee0d6fa9f98', 'normal_receive.py': '2a205fac2df0dbd568d02df9f7c8c6f5b5a8bc74ef998f84b659ea407dd2bdaf', 'normal_runtime.py': 'c263424a0e634a83d944ff1e7a1f3085e7acc3802a3c3f3cd528291e78fc58ac', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb'}
-NORMAL_PACKAGE_SHA='b0f33250f674acb0214828bf14002d7df10c7cda0e6f7deea2322e7e652cf920'
-NORMAL_SOURCE_SHA='9c18f4231960924e445c904cc8607f1e4bd72d84043014878e99d318aec991d9'
-NORMAL_ADOPT_SHA='0c56371a58ced3d47c080a94962a02ce5d353cb0872496ad1578400539716b52'
+NORMAL_MEMBERS={'capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'first_target.py': '3f913c447f37a8391adf4220a73eea62f2211ae488f3b406c1c8af9c8ac36069', 'legacy-loader.py': '53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088', 'legacy-receive-base.py': '5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46', 'legacy-receive-fresh.py': 'b9aa7022112a75fdc48c77ea1458a3bab5858cf0ae517df604bbe19d7409d329', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760', 'normal_apply.py': 'c2ff2e30cfe9359a41f433c94d46802fc5e3c44f65c65af0bf4ada6e202f7e1f', 'normal_authority.py': 'ab71c9c26dfbb7976d296781b9391d4fc2428c9713f5235b797ac478912a224d', 'normal_builder.py': 'f67fd064329334b65fa89cc66a42740ecc78117f92daf177d3790d914cfd0206', 'normal_plan.py': '2d90ba3dd19aa379fb4888032fa7bf343487927f97f8056b8b241ee0d6fa9f98', 'normal_receive.py': 'b4cabf8906c039e52d0967656645512817cd9a2586bb4fb831ccf1bfbc7bdd2e', 'normal_runtime.py': 'c263424a0e634a83d944ff1e7a1f3085e7acc3802a3c3f3cd528291e78fc58ac', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb'}
+NORMAL_PACKAGE_SHA='a02cd7d0bc72b281dc8502286fe49776622e91dd3d3ed6d163b00400e5772735'
+NORMAL_SOURCE_SHA='03115e106e1990b07eee1c67721ff74d3a8899c90565f45479f616a6b3e0c52e'
+NORMAL_ADOPT_SHA='d5c7bc65ae041f555fb6c00fdddfc6423f77e8f5f47b5dcb7ffdddcf3bf79230'
 ADOPT_READY=False
 NORMAL_PREFETCH_SHA='1db4fd919db499c84c45de34f1d3ff6db54572df2f2e704d5a9afcb45a5ae7ff'
 CURRENT_STAGE='ENTRY'
@@ -90,7 +90,7 @@ def run_verified(root,runner,command):
   need(adoption.READY is True)
   prefetch=load('api_normal_cache_prefetch',normal/'normal-prefetch.py',prefetch_raw);need(prefetch.READY is True)
   def initial_probe():
-   with adapter.held_app_locks() as (fds,fence):
+   with C.stable_app_locks(adapter) as (fds,fence):
     return C.normal_check_locked(base,fresh,roll,legacy,adapter,authority_module,builder_module,root/'candidate',local,adopter,runner,lambda:int(time.time()),normal_guard,receipt,fds,fence,adopter.OLD,lambda:None,incumbent_only=True)
   def cache_guard(first):
    # Do not keep app OFDs during a bounded immutable image pull. The
@@ -106,7 +106,7 @@ def run_verified(root,runner,command):
   stage_packet,cache_receipt=prefetch.prepare(receipt,initial_probe,cache_guard,full_probe,runner,lambda:int(time.time()))
   return adoption.commission(base,fresh,roll,legacy,adapter,authority_module,builder_module,root/'candidate',local,adopter,runner,lambda:int(time.time()),normal_guard,receipt,normal_source,nfiles,stage_packet)
  stage('VERIFIED_LOCAL_SOURCE_AND_TARGET')
- result=C.normal_check(base,fresh,roll,legacy,adapter,authority_module,builder_module,root/'candidate',local,adopter,runner,lambda:int(time.time()),normal_guard,receipt)
+ result=C.normal_check(base,fresh,roll,legacy,adapter,authority_module,builder_module,root/'candidate',local,adopter,runner,lambda:int(time.time()),normal_guard,receipt,read_only_retry=True)
  normal_guard()
  return result
 def summary(result):

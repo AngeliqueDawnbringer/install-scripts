@@ -10,8 +10,8 @@ import normal_receive as R
 import normal_runtime as U
 import runtime_adapter as L
 READY=False
-NORMAL_SOURCE_SHA='9c18f4231960924e445c904cc8607f1e4bd72d84043014878e99d318aec991d9'
-NORMAL_PACKAGE_SHA='b0f33250f674acb0214828bf14002d7df10c7cda0e6f7deea2322e7e652cf920'
+NORMAL_SOURCE_SHA='03115e106e1990b07eee1c67721ff74d3a8899c90565f45479f616a6b3e0c52e'
+NORMAL_PACKAGE_SHA='a02cd7d0bc72b281dc8502286fe49776622e91dd3d3ed6d163b00400e5772735'
 NORMAL_RECEIPT_SHA='7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'
 def need(ok,name):N.need(ok,name)
 def sha(b):return U.sha(b)
@@ -135,25 +135,10 @@ def preserve_late_hold(local,normal_source,intent,complete,owner_identity,checks
 
 @contextlib.contextmanager
 def source_app_locks(adapter,on_failure):
-    # Exact incumbent acquisition/fence, no retry or extra lock. Run late
-    # recovery while the original descriptors still exist, not after
-    # the generator's ExitStack closes them.
-    with contextlib.ExitStack() as stack:
-        rows=[]
-        for path in adapter.LOCKS:
-            adapter.dircheck(path.parent);fd=adapter.os.open(path,adapter.os.O_RDWR|adapter.os.O_NOFOLLOW|adapter.os.O_NONBLOCK);stack.callback(adapter.os.close,fd);st=adapter.os.fstat(fd)
-            adapter.need(adapter.stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and adapter.stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and adapter.identity(st)==adapter.identity(path.lstat()) and not {'system.posix_acl_access','system.posix_acl_default','security.capability'}&set(adapter.os.listxattr(fd)))
-            adapter.fcntl.flock(fd,adapter.fcntl.LOCK_EX|adapter.fcntl.LOCK_NB);rows.append((path,fd,adapter.identity(st)))
-        def fence(paths):
-            adapter.need(tuple(map(str,adapter.LOCKS))==tuple(paths))
-            for path,fd,expected in rows:adapter.need(adapter.identity(adapter.os.fstat(fd))==adapter.identity(path.lstat())==expected and not {'system.posix_acl_access','system.posix_acl_default','security.capability'}&set(adapter.os.listxattr(fd)))
-        fds=tuple(fd for _,fd,_ in rows);fence(tuple(map(str,adapter.LOCKS)))
-        try:
-            yield fds,fence
-            fence(tuple(map(str,adapter.LOCKS)))
-        except BaseException:
-            on_failure(fds,fence)
-            raise
+    # Same stable-six coordination custody, late recovery inside original
+    # retained OFDs only. No retries, no reacquisition or new lock domain.
+    with R.stable_app_locks(adapter,on_failure) as held:
+        yield held
 
 def commission(base,fresh,roll,legacy,adapter,authority_module,builder_module,root,local,adopter,run,clock,package_guard,receipt,normal_source,normal_package,expected_stage_packet):
     # Fixed exact pins supplied ONLY by future independently reviewed package.
