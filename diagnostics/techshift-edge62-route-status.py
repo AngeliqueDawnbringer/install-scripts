@@ -51,10 +51,56 @@ def snapshot():
     source=read(CHILD,1048576);manifest=read(MANIFEST,262144)
     need(digest(source[0])==CHILD_SHA and digest(manifest[0])==MANIFEST_SHA,'EDGE_SOURCE_MISMATCH')
     state=read(APP/'state.json',262144,0o600);request=read(APP/'route-handoff.json',CAP,0o600)
-    s,q=parse(state[0]),parse(request[0])
-    need(type(s) is dict and type(q) is dict and set(q)=={'schema','app','nonce','old','new','rollback'} and q['schema']=='dawn-edge-route-request-v1' and q['app']=='techshift' and q['rollback'] is False and hx(q['nonce']) and type(q['old']) is dict and q['old']==q['new'] and s.get('active') in ('blue','green') and 'pending' not in s and 'route_handoff' not in s and q['old'].get('slot')==s['active'] and type(s.get('slots')) is dict and q['old'].get('revision')==s['slots'].get(s['active'],{}).get('sha'),'STABLE_REQUEST_REQUIRED')
-    need(request[0]==canonical(q),'STABLE_REQUEST_REQUIRED')
+    try:s=parse(state[0])
+    except Hold:raise Hold('STATE_JSON_INVALID') from None
+    try:q=parse(request[0])
+    except Hold:raise Hold('REQUEST_JSON_INVALID') from None
+    stable_request(s,q,request[0])
     return source,manifest,state,request,q
+def image(v):return type(v) is str and v.startswith('sha256:') and hx(v[7:])
+def revision(v):return type(v) is str and re.fullmatch(r'(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})',v) is not None
+def stable_request(s,q,raw):
+    need(type(s) is dict,'STATE_OBJECT_REQUIRED')
+    need(s.get('active') in ('blue','green'),'STATE_ACTIVE_SLOT_INVALID')
+    need('pending' not in s,'STATE_PENDING_PRESENT')
+    need('route_handoff' not in s,'STATE_HANDOFF_PRESENT')
+    need(type(s.get('slots')) is dict,'STATE_SLOTS_INVALID')
+    active=s['slots'].get(s['active']);need(type(active) is dict,'STATE_ACTIVE_SLOT_MISSING')
+    need(revision(active.get('sha')),'STATE_REVISION_INVALID')
+    need(type(q) is dict,'REQUEST_OBJECT_REQUIRED')
+    need(set(q)=={'schema','app','nonce','old','new','rollback'},'REQUEST_FIELDS_INVALID')
+    need(q['schema']=='dawn-edge-route-request-v1','REQUEST_SCHEMA_INVALID')
+    need(q['app']=='techshift','REQUEST_APP_INVALID')
+    need(hx(q['nonce']),'REQUEST_NONCE_INVALID')
+    need(type(q['rollback']) is bool,'REQUEST_ROLLBACK_TYPE_INVALID')
+    need(q['rollback'] is False,'REQUEST_ROLLBACK_PRESENT')
+    need(type(q['old']) is dict,'REQUEST_OLD_PROOF_INVALID')
+    need(type(q['new']) is dict,'REQUEST_NEW_PROOF_INVALID')
+    old,new=q['old'],q['new']
+    for proof in (old,new):
+        need(set(proof)=={'slot','revision','carrier_ref','carrier_config','payload_sha256','roles'},'REQUEST_PROOF_FIELDS_INVALID')
+        need(proof['slot'] in ('blue','green'),'REQUEST_PROOF_SLOT_INVALID')
+        need(revision(proof['revision']),'REQUEST_PROOF_REVISION_INVALID')
+        ref=proof['carrier_ref'];prefix='ghcr.io/angeliquedawnbringer/techshift-web-release@'
+        need(type(ref) is str and ref.startswith(prefix) and image(ref[len(prefix):]),'REQUEST_CARRIER_REF_INVALID')
+        need(image(proof['carrier_config']),'REQUEST_CARRIER_CONFIG_INVALID')
+        need(hx(proof['payload_sha256']),'REQUEST_PAYLOAD_HASH_INVALID')
+        roles=proof['roles'];need(type(roles) is dict and set(roles)=={'website','publisher','cache'},'REQUEST_ROLE_SET_INVALID')
+        for r in roles.values():
+            need(type(r) is dict and set(r)=={'manifest','config','container_id'},'REQUEST_ROLE_FIELDS_INVALID')
+            need(image(r['manifest']),'REQUEST_ROLE_MANIFEST_INVALID')
+            need(image(r['config']),'REQUEST_ROLE_CONFIG_INVALID')
+            need(hx(r['container_id']),'REQUEST_ROLE_CONTAINER_INVALID')
+        need(len({r['config'] for r in roles.values()})==3 and len({r['container_id'] for r in roles.values()})==3,'REQUEST_ROLE_ALIAS_INVALID')
+    need(old['slot']==new['slot'],'REQUEST_NOT_STABLE_SLOT')
+    need(old['revision']==new['revision'],'REQUEST_NOT_STABLE_REVISION')
+    need(old['roles']==new['roles'],'REQUEST_NOT_STABLE_ROLES')
+    need(old==new,'REQUEST_NOT_STABLE_CARRIER')
+    need(old['slot']==s['active'],'REQUEST_SELECTED_SLOT_MISMATCH')
+    need(old['revision']==active['sha'],'REQUEST_SELECTED_REVISION_MISMATCH')
+    images=active.get('images');need(type(images) is list and len(images)==2 and all(image(x) for x in images) and image(active.get('cache')) and len(set(images+[active['cache']]))==3,'STATE_ROLE_MANIFESTS_INVALID')
+    need(all(old['roles'][r]['manifest']==d for r,d in zip(('website','publisher','cache'),images+[active['cache']])),'REQUEST_SELECTED_ROLE_MANIFEST_MISMATCH')
+    need(raw==canonical(q),'REQUEST_CANONICAL_BYTES_MISMATCH')
 def bounded(argv,env,fd,timeout=420):
     p=subprocess.Popen(argv,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,pass_fds=(fd,),start_new_session=True)
     buf=[bytearray(),bytearray()];end=time.monotonic()+timeout;completed=False
