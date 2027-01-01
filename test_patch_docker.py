@@ -348,6 +348,9 @@ if __name__=='__main__':
     if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted':
         raise SystemExit('Use only on a disposable GitHub-hosted runner')
     with tempfile.TemporaryDirectory() as folder:exercise(sys.argv[1],Path(folder))
+    if sys.argv[1]=='website':
+        from test_systemd_profile import native
+        native()
     if sys.argv[1]=='cache':
         import subprocess
         checks=Path('mx-recovery.sh').read_text().split('[[ $EUID = 0 ]]')[0]

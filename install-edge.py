@@ -22,6 +22,10 @@ FILES=frozenset(("install-edge.py","edge/controller.py","edge/decisions.json",
     "edge/ownership.json","edge/release.py","edge/retired.json","edge/runtime.py",
     "edge/sites.py","edge/transaction.py","install_integration.py","update.py","update_contract.py",
     "dawn-edge-production.service","dawn-edge-production.timer"))
+V2_ROUTE_ARCHIVE_PIN='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
+ROUTE_ARCHIVE_PIN='a16cd9052ce479768d89d190a2d51880b823f0064efdfc2395108eec465736df'
+ROUTE_FILES=FILES|frozenset(('route_authority.py','route_handoff.py','route_runtime.py','route_store.py','route-nginx.conf','route_local.py'))
+API_ROUTE_FILES=ROUTE_FILES|frozenset(('api_adoption_gate.py','api_route_authority_v3.py','api_route_contract.py','fifth_scope.py','route-scope.json','route_core_v3.py','route_generation_v3.py','route_local_v3.py','route_mount_contract_v3.py','route_scope_migration.py'))
 MANIFEST="SHA256SUMS"
 MAX_ARCHIVE=4*1024*1024
 MAX_MEMBER=1024*1024
@@ -30,6 +34,8 @@ MAX_TAR=3*1024*1024
 ORDER=('install-edge.py',*sorted(FILES-{'install-edge.py'}))
 HEX=re.compile(r"(?!0+$)[a-f0-9]{64}")
 ENV={"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":"/root","LANG":"C.UTF-8"}
+# Held until the exact signed private mode-aware successor is published.
+MODE_SELECTOR_COMMISSIONED=True
 
 class Hold(ValueError):
     pass
@@ -43,6 +49,8 @@ def sha(raw):
 def verified_bundle(raw,pin):
     need(type(raw) is bytes and 0<len(raw)<=MAX_ARCHIVE and type(pin) is str and HEX.fullmatch(pin) and sha(raw)==pin,
          "Private archive SHA256 differs from the independently supplied pin")
+    files=API_ROUTE_FILES if pin==ROUTE_ARCHIVE_PIN else ROUTE_FILES if pin==V2_ROUTE_ARCHIVE_PIN else FILES
+    order=('install-edge.py',*sorted(files-{'install-edge.py'}))
     try:
         # Bounded decompression before parsing any member; no filesystem use.
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
@@ -51,7 +59,7 @@ def verified_bundle(raw,pin):
         with tarfile.open(fileobj=io.BytesIO(tar),mode="r:") as t:
             infos=t.getmembers()
             names=[x.name for x in infos]
-            need(len(names)==len(FILES)+1 and set(names)==FILES|{MANIFEST},"Unexpected or duplicate private archive members")
+            need(len(names)==len(files)+1 and set(names)==files|{MANIFEST},"Unexpected or duplicate private archive members")
             need(sum(x.size for x in infos)<=MAX_TOTAL,"Private archive too large")
             need(len(tar)-t.offset>=1024 and not any(tar[t.offset:]),"Unexpected private tar trailer")
             contents={}
@@ -66,7 +74,7 @@ def verified_bundle(raw,pin):
     except (tarfile.TarError,gzip.BadGzipFile,EOFError,OSError) as e:
         raise Hold("Malformed private archive") from e
     manifest=contents.pop(MANIFEST)
-    expected=b"".join((sha(contents[name])+"  "+name+"\n").encode("ascii") for name in ORDER)
+    expected=b"".join((sha(contents[name])+"  "+name+"\n").encode("ascii") for name in order)
     need(manifest==expected,"Private installer manifest not exact")
     return contents
 
@@ -90,21 +98,30 @@ def read_bundle(path):
 def extract(folder,contents):
     # New root-private temporary directory; paths are fixed and have already
     # been validated. Never use TarFile.extract/extractall.
-    need(set(contents)==FILES,"Unexpected installer contents")
+    need(set(contents) in (FILES,ROUTE_FILES,API_ROUTE_FILES),"Unexpected installer contents")
     (folder/"edge").mkdir(mode=0o700)
-    for name in sorted(FILES):
+    for name in sorted(contents):
         dest=folder/name
         with os.fdopen(os.open(dest,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as f:
             f.write(contents[name])
         need(sha(dest.read_bytes())==sha(contents[name]),"Extracted installer bytes differ")
 
 def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument("bundle",type=Path)
     parser.add_argument("sha256",help="Independent exact private archive SHA256, not taken from the archive")
     parser.add_argument("carrier")
-    a=parser.parse_args(argv)
+    args=list(sys.argv[1:] if argv is None else argv)
+    # Exact suffix only; argparse option abbreviation or repeated flags
+    # must not silently become a mode selection. No caller mode from env.
+    selector=args[3:]
+    modes=("--normal","--strict");levels=("--verbose","--debug")
+    if len(args) not in (3,4,5) or any(x not in modes+levels for x in selector) or sum(x in modes for x in selector)>1 or sum(x in levels for x in selector)>1:
+        parser.error("Use bundle SHA256 immutable-carrier [--normal|--strict] [--verbose|--debug]")
+    a=parser.parse_args(args[:3])
     try:
+        need(not selector or (MODE_SELECTOR_COMMISSIONED is True and a.sha256 in (ROUTE_ARCHIVE_PIN,V2_ROUTE_ARCHIVE_PIN)),"Require the exact signed mode-aware successor")
+        need(not any(x in levels for x in selector) or a.sha256==ROUTE_ARCHIVE_PIN,"Require the exact signed diagnostic-aware successor")
         need(uid()==0,"Use sudo with the verified installer")
         contents=verified_bundle(read_bundle(a.bundle),a.sha256)
         need(re.fullmatch(r"ghcr[.]io/angeliquedawnbringer/dawn-edge-release@sha256:(?!0{64}$)[a-f0-9]{64}",a.carrier) is not None,"Require exact immutable carrier")
@@ -114,7 +131,7 @@ def main(argv=None,*,uid=os.geteuid,runner=subprocess.run,temp_root="/run"):
             # Direct exact source execution; no normal import/cache, no shell,
             # no caller environment. The private reviewed adapter re-verifies
             # its source pins, carrier, image and all host inputs.
-            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.carrier],env=ENV,cwd=str(root),check=False)
+            result=runner(["/usr/bin/python3","-I","-B",str(root/"install-edge.py"),a.carrier,*selector],env=ENV,cwd=str(root),check=False)
             need(type(result.returncode) is int and result.returncode==0,"Private installer held; see fixed phase above")
         return 0
     except (Hold,OSError) as exc:

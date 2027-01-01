@@ -124,4 +124,25 @@ class ArchiveHealth(unittest.TestCase):
         self.assertEqual(probe.call_count,4)
         self.assertEqual(container.call_count,2)
 
+
+class FixtureAllocatorTransport(unittest.TestCase):
+    def test_exact_offline_disposable_socket_transport(self):
+        import pathlib, subprocess, sys
+        script = pathlib.Path(__file__).resolve().parent / 'fixture-allocator' / 'test_transport_native.py'
+        result = subprocess.run([sys.executable, '-I', '-B', str(script)], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, 'disposable AF_UNIX transport failed')
+        self.assertIn(b'Ran 6 tests', result.stdout)
+        self.assertIn(b'OK', result.stdout)
+
+class FixtureCommissionSource(unittest.TestCase):
+    def test_exact_embedded_package_and_state_machine(self):
+        import pathlib, subprocess, sys
+        script = pathlib.Path(__file__).resolve().parent / 'fixture-allocator' / 'commission' / 'test_package.py'
+        result = subprocess.run([sys.executable, '-I', '-B', str(script)], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, 'commission source/package regression failed')
+        self.assertIn(b'Ran 2 tests', result.stdout)
+        self.assertIn(b'OK', result.stdout)
+
 if __name__=='__main__':unittest.main()
