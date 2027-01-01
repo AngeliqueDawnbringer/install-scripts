@@ -4,7 +4,9 @@ from pathlib import Path
 P=Path(__file__).parent
 
 def load(name,p):
- s=importlib.util.spec_from_file_location(name,p);m=importlib.util.module_from_spec(s);sys.modules[name]=m;s.loader.exec_module(m);return m
+ # Compile the exact extracted source without import machinery writing .pyc
+ # into the checksum-closed package. Keep strict file closure unchanged.
+ m=types.ModuleType(name);m.__file__=str(p);sys.modules[name]=m;exec(compile(p.read_bytes(),str(p),'exec'),m.__dict__);return m
 
 def setUpModule():
  global TMP,ORIGINAL,APPLY,C,Q,ROLL,G,A,R
