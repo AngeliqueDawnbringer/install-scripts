@@ -1,0 +1,62 @@
+"""Held commission-package verification in the existing ordinary API CI only."""
+import contextlib,hashlib,os,stat,subprocess,tempfile,unittest,types
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent
+SOURCE={'native-fixtures/native_normal_lifecycle.py': 'e1e56ac17bc8797c08ba6992a1c889be6f5ab33e82f234db4d586c2655f49873', 'native-fixtures/test_normal_lifecycle.py': '44f476183adaf80c052c0eab94aa955cd12ed27c20f7f21d8a57b7340c35e91a', 'native-fixtures/test_normal_plan.py': '28caaeda23ff66c604ab15dbe1bd56fb37815af8789476636b70b3062978bd35', 'native_replay.py': '8d4c73b9154325915d80d192ab5b795f77456870c245149d768d7226b2b6552e', 'normal-adopt.py': '7394a0655251d183f563dd70fb3f1e0ae0f868976c2ee64647900e4940cda673', 'normal-controller-v1/SHA256SUMS': '0de096881d9e6c1adfac3520898af0f617e6ca0fd57eea696d991073db4f43b4', 'normal-controller-v1/capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'normal-controller-v1/first_target.py': '3f913c447f37a8391adf4220a73eea62f2211ae488f3b406c1c8af9c8ac36069', 'normal-controller-v1/legacy-loader.py': '53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088', 'normal-controller-v1/legacy-receive-base.py': '5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46', 'normal-controller-v1/legacy-receive-fresh.py': 'b9aa7022112a75fdc48c77ea1458a3bab5858cf0ae517df604bbe19d7409d329', 'normal-controller-v1/normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760', 'normal-controller-v1/normal_apply.py': 'c2ff2e30cfe9359a41f433c94d46802fc5e3c44f65c65af0bf4ada6e202f7e1f', 'normal-controller-v1/normal_authority.py': 'ab71c9c26dfbb7976d296781b9391d4fc2428c9713f5235b797ac478912a224d', 'normal-controller-v1/normal_builder.py': 'f67fd064329334b65fa89cc66a42740ecc78117f92daf177d3790d914cfd0206', 'normal-controller-v1/normal_plan.py': '2d90ba3dd19aa379fb4888032fa7bf343487927f97f8056b8b241ee0d6fa9f98', 'normal-controller-v1/normal_receive.py': '671bdfa3ac13f09c8299419c967e70b072b1073977e22614e69741936568d8c2', 'normal-controller-v1/normal_runtime.py': 'c557d62856f420632483034000b2c514e80d0ff1aa4cc11f59edb88f82cb8963', 'normal-controller-v1/normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-controller-v1/receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb', 'normal-entry.py': 'abf0e19eb437330a175c8bfe851137dd021a112b47a83df9b1c441b4a47d1ad3', 'normal-prefetch.py': '1db4fd919db499c84c45de34f1d3ff6db54572df2f2e704d5a9afcb45a5ae7ff', 'normal-roll.py': '90bb626770fecda18456c03e510362b8067353b06becdb502165bccb62cc1715', 'test_adoption_reproof.py': 'b5e87e09d3dec8a99bac6404a19a77b04f7d989785c6985aa6bc45e4b67f6744', 'test_combined_receive.py': '60f658ef76835ef470d72e95572bf9222650491b71bc70c615cdb52f713223dd', 'test_commission_package.py': 'cd39d77faa5866f7495196e478f741b4c6e431f58e95cf0662b915e2189818af', 'test_exact_bootstrap.py': '5f0c75232f5afebd90512fd7f798c082c815fbcc1f43d6446a82bc5644ea095b', 'test_native_replay.py': 'b97c72715df7cc661e4c31f9af333a3274ae4c60b60ead71868d018bb8ab8134', 'test_prefetch_integration.py': '07705037a14f1f5eac05db90f842b14aba2777b7844295dfe84f7d895c2d8cd1'}
+WRAPPER="c31019c550a9d345d9095b7a80a45e5635313d6d13b10002921128c2ac06b03f"
+def need(ok):
+    if not ok:raise RuntimeError('NORMAL_COMMISSION_FIXTURE_HOLD')
+def identity(s):return (s.st_dev,s.st_ino,s.st_mode,s.st_uid,s.st_gid,s.st_nlink,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+def read(path,pin,maximum):
+    old=path.lstat();need(stat.S_ISREG(old.st_mode) and old.st_uid==os.getuid() and old.st_nlink==1 and not old.st_mode&0o022 and 1<=old.st_size<=maximum)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,'rb') as f:
+        need(identity(os.fstat(f.fileno()))==identity(old));b=f.read(maximum+1)
+        need(identity(os.fstat(f.fileno()))==identity(old) and identity(path.lstat())==identity(old) and hashlib.sha256(b).hexdigest()==pin)
+        return b
+def closure(root):
+    directories={root,root/'normal-controller-v1',root/'native-fixtures'}
+    before={d:identity(d.lstat()) for d in directories}
+    for d in directories:
+        s=d.lstat();need(stat.S_ISDIR(s.st_mode) and s.st_uid==os.getuid() and not s.st_mode&0o022)
+    def paths():return {str(p.relative_to(root)) for d in directories for p in d.iterdir() if p not in directories}
+    need(paths()==set(SOURCE))
+    data={n:read(root/n,h,131072) for n,h in SOURCE.items()}
+    need(paths()==set(SOURCE) and all(identity(d.lstat())==before[d] for d in directories))
+    return data
+@contextlib.contextmanager
+def prepare():
+    data=closure(ROOT/'api-normal-commission-held')
+    wrapper=read(ROOT/'install-app-route.sh',WRAPPER,2097152)
+    with tempfile.TemporaryDirectory() as td:
+        r=Path(td);p=r/'api-normal-commission-held';p.mkdir(mode=0o700)
+        for n,b in data.items():
+            dest=p/n;dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True);dest.write_bytes(b)
+        (r/'install-app-route.sh').write_bytes(wrapper)
+        f=r/'api-normal-controller-held';f.mkdir(mode=0o700)
+        for n,b in data.items():
+            if n.startswith('native-fixtures/'):(f/Path(n).name).write_bytes(b)
+        source=data['native_replay.py'];m=types.ModuleType('fixture_commission_native');m.__file__=str(p/'native_replay.py')
+        exec(compile(source,m.__file__,'exec'),m.__dict__)
+        yield r,p,m
+class NormalCommissionHeld(unittest.TestCase):
+    def test_exact_package_and_legacy_assembly(self):
+        with prepare() as (r,p,m),m.prepare(r) as (work,env):
+            env.update(PYTHONPATH=str(p/'normal-controller-v1')+':'+str(work/'baseline'),DAWN_TEST_INSTALLER_PATH=str(r/'install-app-route.sh'),DAWN_TEST_NATIVE_FIXTURE_DIR=str(r/'api-normal-controller-held'))
+            for flags in ([],['-O']):
+                result=subprocess.run(['/usr/bin/python3','-B',*flags,'-m','unittest','discover','-s',str(p),'-p','test_*.py'],cwd=p,env=env,capture_output=True,timeout=60)
+                self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:]);self.assertIn(b'Ran 18 tests',result.stderr)
+    def test_outer_fixture_custody_and_tamper(self):
+        with prepare() as (r,p,m):
+            data=closure(p)
+            q=p/'normal-controller-v1/normal_authority.py';q.write_bytes(data['normal-controller-v1/normal_authority.py']+b'x')
+            with self.assertRaises(RuntimeError):closure(p)
+            q.write_bytes(data['normal-controller-v1/normal_authority.py'])
+            extra=p/'foreign.py';extra.write_bytes(b'foreign')
+            with self.assertRaises(RuntimeError):closure(p)
+            extra.unlink()
+            self.assertEqual(closure(p),data)
+def native():
+    need(os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted')
+    with prepare() as (r,p,m):m.native(r)
+if __name__=='__main__':unittest.main()
