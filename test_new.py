@@ -533,4 +533,86 @@ class EdgeRetainedCriticalReasons(unittest.TestCase):
                 with self.assertRaises(n.DiagnosticHold) as err:n.proof(u)
                 self.assertEqual(n.reason(err.exception),code)
 
+class APIControllerAdoptionSource(unittest.TestCase):
+    def test_exact_api_source_only_package_and_no_live_launch(self):
+        import hashlib,subprocess,ast
+        path=Path(__file__).with_name('install-app-route.sh');source=path.read_text();subprocess.run(['/bin/bash','-n',str(path)],check=True)
+        isolated=source.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\n'
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            with tempfile.TemporaryDirectory() as work:
+                script=Path(work)/'fixture.sh';script.write_text(isolated);result=subprocess.run(['/bin/bash',str(script),str(root)],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,0,result.stderr)
+            expected={'adopt-controller.py': '8eed80f325aa2820ca51ce5cbb945c1b2aefc44ef6859e5676ff95e38323aeab', 'api-source-adopt.py': '6de945055c7ac3cb9b4a4b1b26b9afdd84e31a787a3fbcc1589b5912a8466671', 'candidate-roll.py': '53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088', 'candidate/SHA256SUMS': '6550599af88e12e28cb19f063c3f815b129169bf0b2235a16684aed6b82db845', 'candidate/api_adoption_gate.py': '4541503013fa29c72bea148fd454cfc3c5ed3c52d2181f4213e1660493e2aa78', 'candidate/api_route_authority_v3.py': '1894b3547cf40499f88ec31767337f9f3bf7639406f3f2291ec3cedd0d0fb168', 'candidate/api_route_contract.py': '7a0607b0cf4e9884ce513c0753de333f5becfc44ed0cae642c1cd331dab711ae', 'candidate/broker_inactive_stage.py': '62efd4b77507ece0bf8e5cb6d8c184d7e551d7e6c8c2acf093b9c5c812836aba', 'candidate/broker_mounts.py': 'f2f8c845ad87cad4ef82d052d810e0fc26ee52290a5f4becf06b049633d86383', 'candidate/canonical-roll.py': 'f5d471547835ac4b566f55cd1b45c123dd4a6fcb7eaaa9deaca3eb246269f5eb', 'candidate/controller.py': '3d651a1a2f7bbd20286daf7ba8ac4d039040bf0c7b29ab5f8bf2ea8b44104f1e', 'candidate/controller_capability.py': 'eaf1bf66a1a0bef2c65661e9839aa15d33349a9f08e40be7729abbd81f7783d9', 'candidate/edge-checkpoint-reader.py': 'a50c80f0b729497d27a295150f3d1e457f01b9144dcf1056b334dbf4cc31e3d2', 'candidate/edge-reader.py': '8313f90c1411da691ea832037319c5c38712c04002294bfa4e1633fdeabe4515', 'candidate/edge_checkpoint_reader.py': '83b414f818960b1f31c661ca9872b335d9215dcc27f6972646d131cb17eb3d90', 'candidate/fifth_scope.py': 'fb1339c1d23709f8ff554189d5921d7840ef1876f8bc273241a561dfb23c2514', 'candidate/release_anchor.py': '2b699a376828983aa3d8577a166d8a9d293108263fcb46daf13ef9dee1844499', 'candidate/route_authority.py': 'ba715f7c639a8df2b040f2272b4e15215cd2cadeec6c34e7c7e2cdf73f905519', 'candidate/route_core_v3.py': '78a249b7b5ee81eaa759f6cea777ccc6509e48515cb93ba7625e54f7624d7ffc', 'candidate/route_generation_v3.py': 'c5af0e630e4f655076c4324ed567c3516858ecb7cb7631da84ab81f1505a50e9', 'candidate/route_handoff.py': '810d3018ff6d4507eefe28a2bfba69357e9921e4ee860302149e87f706503b28', 'candidate/route_local.py': '248b7cc8c01a7a9857db542ad0b4e72314fabebe4dc2871e78fac084187ec434', 'candidate/route_local_v3.py': 'b205c2009fef1e7deb14beb8877c30b6f478674096aa1cd37c4e2881ebebfba7', 'candidate/route_mount_contract_v3.py': 'c56ef15e1bf2ba345c7991e77dad17f0cbc9ffee10ce2683881e07c31311049a', 'candidate/route_runtime.py': '278db754d8816e9a6158d1953b2df0042c58c9d3564198b1c17328e098ed64ee', 'candidate/route_scope_migration.py': '433513bcc3b37d6a26edd33add12d0d4228c01647416f7ea9eb852a661d3f654', 'candidate/route_store.py': '7cae0a2bea6bcc625c4d1b3df533fe1993324ebed775a2fb45d8c4b50dd656e8', 'candidate/runtime.py': '33b8452750ce706d1bf7e0b0d1c5dc6848e9b15e6e113d616f10e4702ff1224c', 'candidate/runtime_adapter.py': '550a11d4be9044438ca7b2147abd14ffcf021cddaeeed92d83964bbb66806473', 'candidate/signed_authority.py': 'b7a498bc432331bebf060d7c8d6e0ad9133b42fbe5d6ec572d5fc4439cbf49d4', 'candidate/stage_builder.py': '7dfa0f168fb96601abe1efd8e9ea0178af7e2c3cc095c2e863d82513dc92548a', 'candidate/stage_transaction.py': 'b7fa43eb5dbe7e0372ee5a9f6e11813515878f41daacd8a19ef487c68f0021ba'}
+            self.assertEqual({str(x.relative_to(root)) for x in root.rglob('*') if x.is_file()},set(expected))
+            for name,digest in expected.items():
+                b=(root/name).read_bytes();self.assertEqual(hashlib.sha256(b).hexdigest(),digest)
+                if name.endswith('.py'):ast.parse(b,filename=name)
+            adopter={'__name__':'fixture'};exec(compile((root/'api-source-adopt.py').read_bytes(),'api-source-adopt.py','exec'),adopter);self.assertFalse(adopter['READY']);self.assertEqual(adopter['ROLL_PIN'],expected['candidate-roll.py']);self.assertEqual(adopter['PACKAGE'],expected['candidate/SHA256SUMS'])
+            self.assertIn('source_lock_identities',(root/'candidate-roll.py').read_text());self.assertIn('attest_source_boot',(root/'candidate-roll.py').read_text());self.assertIn('boot_witness',(root/'candidate-roll.py').read_text());self.assertNotIn('def renew_source_receipt',(root/'candidate-roll.py').read_text())
+        with tempfile.TemporaryDirectory() as td:
+            broken=isolated.replace("<<'API_SOURCE_MEMBER_00'\n","<<'API_SOURCE_MEMBER_00'\nAAAA",1)
+            with tempfile.TemporaryDirectory() as work:
+                script=Path(work)/'fixture.sh';script.write_text(broken);result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertNotEqual(result.returncode,0)
+
+    def test_exact_extracted_api_receive_late_fences(self):
+        import copy,hashlib,json,subprocess,sys,types
+        # Execute only extracted, already checksum-pinned pure receiving
+        # callsite. All role/Edge/vault authority operations are test doubles;
+        # no host paths, systemd, Docker, credentials, or network.
+        text=Path(__file__).with_name('install-app-route.sh').read_text()
+        isolated=text.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\n'
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as work:
+            root=Path(td);script=Path(work)/'fixture.sh';script.write_text(isolated)
+            result=subprocess.run(['/bin/bash',str(script),str(root)],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30)
+            self.assertEqual(result.returncode,0)
+            roll=(root/'candidate-roll.py').read_bytes();anchor=(root/'candidate/release_anchor.py').read_bytes()
+            self.assertEqual(hashlib.sha256(roll).hexdigest(),'53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088')
+            self.assertEqual(hashlib.sha256(anchor).hexdigest(),'2b699a376828983aa3d8577a166d8a9d293108263fcb46daf13ef9dee1844499')
+            m=types.ModuleType('fixture_api_receive');m.__file__=str(root/'candidate-roll.py');exec(compile(roll,m.__file__,'exec'),m.__dict__)
+            a=types.ModuleType('fixture_api_anchor');a.__file__=str(root/'candidate/release_anchor.py');exec(compile(anchor,a.__file__,'exec'),a.__dict__)
+            target=a.release();state={'active':'green','order':[1,1]};old={'slot':'green','fixture':'exact'};snapshot={'legacy':'exact'};vault={'custody':'exact'}
+            def run(fault=None):
+                current={'state':copy.deepcopy(state),'jobs':(True,True),'snapshot':copy.deepcopy(snapshot),'vault':copy.deepcopy(vault),'mounts':{'legacy':'actual'},'pair':'green','hold':False};calls=[]
+                def need(ok):
+                    if not ok:raise RuntimeError('fixture receive hold')
+                def anchored():
+                    calls.append(1)
+                    if len(calls)==2 and fault is not None:
+                        key,value=fault;current[key]=copy.deepcopy(value)
+                    return copy.deepcopy(target)
+                authority=types.SimpleNamespace(signed=lambda _:({}, {},current['jobs']),broker_capability=lambda _:False,broker_stage_mounts=lambda _:copy.deepcopy(current['mounts']),broker_host_custody=lambda:copy.deepcopy(current['vault']))
+                ops=types.SimpleNamespace(read=lambda:copy.deepcopy(current['state']),broker_snapshot=lambda:copy.deepcopy(current['snapshot']),checked=lambda:None)
+                builder=types.SimpleNamespace(retained=lambda *args,**kwargs:copy.deepcopy(old) if current['jobs']==(True,True) else None,verify_active=lambda _:True,verify_receive_anchor=anchored)
+                adapter=types.SimpleNamespace(LocalOps=lambda *args:ops,raw=lambda value:json.dumps(value,sort_keys=True,separators=(',',':')).encode())
+                mods={'controller':types.SimpleNamespace(pre_stage=lambda _:copy.deepcopy(state),pair_fence=lambda _:{'api':current['pair']}),'broker_mounts':types.SimpleNamespace(plan=lambda v:{'plan':copy.deepcopy(v)},verify_mount_rows=lambda snap,slot,mounts:need(snap==snapshot and slot=='green' and mounts=={'legacy':'actual'}),custody_fence=lambda left,right:need(left==right)),'controller_capability':types.SimpleNamespace(current_custody=lambda _:copy.deepcopy(current['vault']))}
+                with patch.dict(sys.modules,mods):
+                    receipt=m.check_receive_locked({'scope':a.scope(),'owner_pin':vault},None,adapter,types.SimpleNamespace(Authority=lambda *args:authority),types.SimpleNamespace(Builder=lambda *args:builder),(1,2,3,4),lambda _:None)
+                self.assertEqual(calls,[1,1]);self.assertEqual(current['state'],state)
+                return receipt
+            r=run();self.assertEqual(r['revision'],target['revision']);self.assertEqual(r['carrier_ref'],target['carrier_ref']);self.assertEqual(r['order'],target['order']);self.assertTrue(all(r[k] is True for k in ('controller_compatible','current_pair_verified','owner_vault_custody_verified')));self.assertTrue(all(r[k] is False for k in ('both_slots_adopted','publication_authorized','activation_authorized','drone0_activation_authorized')))
+            for fault in [('jobs',(True,False)),('jobs',(False,True)),('jobs',(False,False)),('snapshot',{'different':True}),('mounts',{'different':True}),('vault',{'changed':True}),('pair','blue'),('state',{'active':'blue','order':[1,1]})]:
+                with self.subTest(fault=fault[0]),self.assertRaises(RuntimeError):run(fault)
+
+    def test_exact_held_receive_package_and_projection(self):
+        import hashlib,subprocess,types,json,base64
+        path=Path(__file__).with_name('install-app-route.sh');source=path.read_text()
+        isolated=source.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\nunpack_api_receive_held "$1"\n'
+        with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
+            root=Path(td);script=Path(wd)/'fixture.sh';script.write_text(isolated)
+            result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,0,result.stderr)
+            held={'api-receive-check.py': '5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46', 'combined-sequence.py': 'a2ae01a68e1a9c9b4b32b5c90eba7c132c7a44af6915fb75bee5a0936ccc3b8c', 'install-edge-source.py': '07eaf7696486c660ba4382bacf81ae15db702f05282e27b3c67e4bc7eb492ba8'}
+            for name,digest in held.items():self.assertEqual(hashlib.sha256((root/name).read_bytes()).hexdigest(),digest)
+            self.assertIn(b'RECEIVE_READY=True',(root/'api-receive-check.py').read_bytes());self.assertIn(b'READY=False',(root/'combined-sequence.py').read_bytes())
+            r=types.ModuleType('fixture_reader_projection');r.__file__=str(root/'candidate/edge-reader.py');exec(compile((root/'candidate/edge-reader.py').read_bytes(),r.__file__,'exec'),r.__dict__)
+            labels={n:'fixture' for n in r._SOURCE_LABELS};ref='fixture@sha256:'+'1'*64;raw=json.dumps({'os':'linux','architecture':'amd64','rootfs':{'type':'layers','diff_ids':None},'config':{'Labels':labels}},separators=(',',':')).encode();row={'Id':'sha256:'+hashlib.sha256(raw).hexdigest(),'RepoDigests':[ref],'Config':{'Labels':labels}}
+            for rootfs in ({'Type':'layers'},{'Type':'layers','Layers':None}):
+                row['RootFS']=rootfs
+                with self.assertRaises(RuntimeError):r._source_projection(row,ref,None)
+                self.assertEqual(r._source_projection(row,ref,lambda *_:raw),labels)
+            row['RootFS']={'Type':'layers','Layers':[]};self.assertEqual(r._source_projection(row,ref,None),labels)
+        self.assertIn('    local ready=true\n',source)
+        result=subprocess.run(['/bin/bash',str(path),'edge-api-receive'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertNotEqual(result.returncode,0);self.assertIn(b'HOLD_EDGE_API_RECEIVE_NOT_COMMISSIONED',result.stderr)
+        # Never invoke enabled receive on a real host during ordinary CI.
+        result=subprocess.run(['/bin/bash',str(path),'api','--receive-check','--invalid'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,2)
+
 if __name__=='__main__': unittest.main()
