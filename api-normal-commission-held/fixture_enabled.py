@@ -42,3 +42,45 @@ def unpack_fragment(data):
  block += [sha(b)+'  '+n for n,b in sorted(data.items())]
  block += ['FIXTURE_COMMISSION_SHA256','    )','}']
  return ('\n'.join(block)+'\n').encode()
+
+# Sole proposed public source selector. Existing V19 wrapper is restored
+# exactly for historical fixture replay; never execute a public commission
+# against a real host from this fixture module.
+PUBLIC_BASE='c8f7eb2f5fe73742975d03b092c199fff701ad64aa9a11addf711cff24fd1bd9'
+SELECTOR=b'    if [[ ${1-} = api && ${2-} = --commission-normal ]]; then\n        shift 2\n        api_normal_commission_held "$@"\n        return\n    fi\n'
+MAIN=b'\nmain() {\n'
+ANCHOR=b'    if [[ ${1-} = api && ${2-} = --receive-check-normal ]]; then\n'
+def public_block(data):
+ # Keep actual public root/self-byte loader exactly the established V19
+ # read-only entry pattern; only fixed destination/command/source hash differ.
+ fragment=unpack_fragment(data).replace(b'unpack_fixture_commission()',b'unpack_api_normal_commission_held()').replace(b'FIXTURE_COMMISSION_',b'NORMAL_COMMISSION_HELD_')
+ fn=b"""api_normal_commission_held() (
+    [[ $# -le 1 ]] || return 2
+    if [[ $# = 1 ]]; then case "$1" in --verbose|--debug) ;; *) return 2;; esac; fi
+    local ready=true
+    if [[ $ready != true ]]; then
+        echo 'HOLD_API_NORMAL_SOURCE_COMMISSION_NOT_AUTHORIZED; no source, role, vault or timer action' >&2
+        return 1
+    fi
+    [[ $EUID = 0 ]] || return 2
+    [[ -d /root && ! -L /root ]]
+    work=$(mktemp -d /root/.dawn-route-app.XXXXXXXX)
+    trap 'rm -rf -- "$work"' EXIT
+    unpack_api "$work"
+    unpack_api_receive_held "$work"
+    unpack_api_fresh_receive "$work"
+    unpack_api_normal_commission_held "$work"
+"""
+ # Use exact original V19 self loader text, fixed independently authenticated
+ # byte snapshot from the original wrapper; this constant matches its line.
+ fn+=PUBLIC_EXEC.replace(b'normal-receive/normal-entry.py',b'normal-commission/normal-entry.py').replace(b'5783b22af5ee482e0436af5ae036c079060d99a678ea0dc150aa74084b913ff4',sha(data['normal-entry.py']).encode()).replace(b' "$@"',b' --commission "$@"')+b'\n)\n'
+ return fragment+fn
+def public_wrapper(base,data):
+ if sha(base)!=PUBLIC_BASE:raise RuntimeError('PUBLIC_BASE')
+ return replace(replace(base,MAIN,b'\n'+public_block(data)+b'main() {\n'),ANCHOR,SELECTOR+ANCHOR)
+def restore_public(raw,data):
+ original=replace(replace(raw,b'\n'+public_block(data)+b'main() {\n',MAIN),SELECTOR,b'')
+ if sha(original)!=PUBLIC_BASE or public_wrapper(original,data)!=raw:raise RuntimeError('PUBLIC_CLOSURE')
+ return original
+
+PUBLIC_EXEC=b'    /usr/bin/python3 -I -B -c \'import hashlib,os,stat,sys; p=sys.argv[1]; expected=sys.argv[2]; fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK); a=os.fstat(fd); f=os.fdopen(fd,\'"\'"\'rb\'"\'"\'); b=f.read(65537); z=os.fstat(f.fileno()); q=os.lstat(p); ident=lambda x:(x.st_dev,x.st_ino,x.st_size,x.st_mode,x.st_uid,x.st_gid,x.st_mtime_ns,x.st_ctime_ns,x.st_nlink); ok=stat.S_ISREG(a.st_mode) and a.st_uid==a.st_gid==0 and a.st_nlink==1 and not a.st_mode&0o022 and 0<a.st_size<=65536 and len(b)==a.st_size and ident(a)==ident(z)==ident(q) and hashlib.sha256(b).hexdigest()==expected; f.close(); ok or sys.exit(2); sys.argv=[p,*sys.argv[3:]]; __file__=p; SELF_RAW=b; SELF_SHA=expected; exec(compile(b,p,\'"\'"\'exec\'"\'"\'),globals())\' "$work/normal-receive/normal-entry.py" 5783b22af5ee482e0436af5ae036c079060d99a678ea0dc150aa74084b913ff4 "$@"'

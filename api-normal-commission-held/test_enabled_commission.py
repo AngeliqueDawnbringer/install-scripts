@@ -3,7 +3,7 @@ Never invoke a public installer main or resolve production paths; no external pr
 """
 import contextlib,fcntl,hashlib,io,os,pathlib,shlex,stat,subprocess,sys,tempfile,types,unittest
 from unittest.mock import patch
-from fixture_enabled import enable,unpack_fragment,sha
+from fixture_enabled import enable,unpack_fragment,sha,public_wrapper,public_block,restore_public,replace
 P=pathlib.Path
 HERE=P(__file__).resolve().parent
 BASE=HERE.parent
@@ -83,36 +83,34 @@ def missing_lock(root):
 class Cases(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=P(self.temp.name);self.work=self.root/'.dawn-route-app.fixture';self.work.mkdir(mode=0o700)
-  self.src=BASE/'api-normal-commission-held';self.data=enable(self.src);self.wrapper=(BASE/'install-app-route.sh').read_bytes();unpack(self.work,self.data,self.wrapper)
+  self.src=BASE/'api-normal-commission-held';self.data=enable(self.src)
+  self.prospective=(BASE/'install-app-route-operational.sh') if (BASE/'install-app-route-operational.sh').is_file() else BASE/'install-app-route.sh'
+  self.operational=self.prospective.read_bytes();self.assertEqual(sha(self.operational),'308c3e5579a31c602bd0f064e88258ff3c524c1f1924727cc47a5f509dfdcac3')
+  self.wrapper=restore_public(self.operational,self.data)
+  self.old_wrapper=self.root/'exact-v19.sh';self.old_wrapper.write_bytes(self.wrapper)
+  unpack(self.work,self.data,self.wrapper)
  def fixture_shell(self,enabled):
-  # Exact existing main dispatch; append only the fixture selector. The
-  # generated shell refuses every other invocation BEFORE original main.
-  # Fixture root path and Python test projection are deliberately substituted
-  # for /root and the real host entry, so not an installable public wrapper.
+  # Execute actual prospective public shell main/selector/extraction after
+  # replacing ONLY the test root and root-owned entry execution boundary.
+  # Every other invocation refused before main; fixture never runs on host.
   self.assertIs(type(enabled),bool)
   dest=self.root/('.dawn-route-app.shell-'+str(enabled));script=self.root/('shell-'+str(enabled)+'.sh')
   self.assertFalse(dest.exists())
   q=lambda x:shlex.quote(str(x))
-  fragment=unpack_fragment(self.data);self.assertEqual(sha(fragment),FRAGMENT)
-  fn=('api_normal_commission_held() (\n'
-      '    [[ $# = 1 && $1 = --debug ]] || return 2\n'
-      '    local ready='+str(enabled).lower()+'\n'
-      '    if [[ $ready != true ]]; then\n'
-      "        echo 'HOLD_API_NORMAL_SOURCE_COMMISSION_NOT_AUTHORIZED; no source, role, vault or timer action' >&2\n"
-      '        return 1\n'
-      '    fi\n'
-      '    work='+q(dest)+'\n'
-      '    mkdir -m700 -- "$work"\n'
-      '    unpack_api "$work" >/dev/null\n'
-      '    unpack_api_receive_held "$work" >/dev/null\n'
-      '    unpack_api_fresh_receive "$work" >/dev/null\n'
-      '    unpack_fixture_commission "$work" >/dev/null\n'
-      '    '+q(sys.executable)+' -B '+q(HERE/'test_enabled_commission.py')+' missing "$work"\n'
-      ')\n').encode()
-  before=b'\nmain() {\n';anchor=b'    if [[ ${1-} = api && ${2-} = --receive-check-normal ]]; then\n'
-  selector=b'    if [[ ${1-} = api && ${2-} = --commission-normal ]]; then\n        shift 2\n        api_normal_commission_held "$@"\n        return\n    fi\n'
-  self.assertEqual(self.wrapper.count(before),1);self.assertEqual(self.wrapper.count(anchor),1)
-  script.write_bytes(self.wrapper.replace(before,b'\n'+fragment+fn+b'main() {\n'+b'    [[ $# = 3 && $1 = api && $2 = --commission-normal && $3 = --debug ]] || return 2\n').replace(anchor,selector+anchor))
+  block=public_block(self.data);self.assertEqual(public_wrapper(self.wrapper,self.data),self.operational)
+  if not enabled:block=replace(block,b'    local ready=true\n',b'    local ready=false\n')
+  root_guard=b'    [[ $EUID = 0 ]] || return 2\n    [[ -d /root && ! -L /root ]]\n    work=$(mktemp -d /root/.dawn-route-app.XXXXXXXX)\n    trap \'rm -rf -- "$work"\' EXIT\n'
+  projected=('    work='+q(dest)+'\n    mkdir -m700 -- "$work"\n').encode()
+  block=replace(block,root_guard,projected)
+  line=next(x for x in block.splitlines() if b'SELF_RAW=b; SELF_SHA=expected' in x)
+  # Exact raw enabled child still authenticated by fixture missing() loader.
+  projected_exec=('    '+q(sys.executable)+' -B '+q(HERE/'test_enabled_commission.py')+' missing "$work"').encode()
+  block=replace(block,line,projected_exec)
+  for fn in ('unpack_api','unpack_api_receive_held','unpack_api_fresh_receive','unpack_api_normal_commission_held'):
+   old=('    '+fn+' "$work"\n').encode();block=replace(block,old,old.rstrip(b'\n')+b' >/dev/null\n')
+  raw=replace(self.operational,public_block(self.data),block)
+  raw=replace(raw,b'\nmain() {\n',b'\nmain() {\n    [[ $# = 3 && $1 = api && $2 = --commission-normal && $3 = --debug ]] || return 2\n')
+  script.write_bytes(raw)
   subprocess.run(['/bin/bash','-n',str(script)],check=True,timeout=10)
   p=subprocess.run(['/bin/bash',str(script),'api','--commission-normal','--debug'],capture_output=True,timeout=30)
   self.assertEqual(p.returncode,1,p.stderr.decode(errors='replace'));self.assertEqual(p.stdout,b'')
@@ -143,7 +141,7 @@ class Cases(unittest.TestCase):
   (d/'test_actual_late_hold.py').write_bytes(orig)
   (d/'test_stable_six.py').write_bytes((self.src/'test_stable_six.py').read_bytes())
   (d/'test_prefetch_integration.py').write_bytes((self.src/'test_prefetch_integration.py').read_bytes())
-  env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONDONTWRITEBYTECODE':'1','PYTHONPATH':str(d/'normal-controller-v1')+':'+str(self.work/'candidate'),'DAWN_TEST_INSTALLER_PATH':str(BASE/'install-app-route.sh')}
+  env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONDONTWRITEBYTECODE':'1','PYTHONPATH':str(d/'normal-controller-v1')+':'+str(self.work/'candidate'),'DAWN_TEST_INSTALLER_PATH':str(self.old_wrapper)}
   # Entire actual late custody/atomic suite plus prefetch cases excluding
   # the one deliberately held-readiness case already covered by V9.
   args=['test_actual_late_hold','test_stable_six','test_prefetch_integration.Tests.test_automatic_missing_only_and_full_reproof','test_prefetch_integration.Tests.test_cached_no_pull_and_drift_hold','test_prefetch_integration.Tests.test_foreign_returned_config_no_pull','test_prefetch_integration.Tests.test_arbitrary_cli_error_never_pulls']
@@ -151,9 +149,10 @@ class Cases(unittest.TestCase):
    p=subprocess.run([sys.executable,'-B',*flags,'-m','unittest',*args],cwd=d,env=env,capture_output=True,timeout=60)
    self.assertEqual(p.returncode,0,p.stderr.decode(errors='replace'));self.assertIn(b'Ran 26 tests',p.stderr)
  def test_preserved_public_read_only_and_holds(self):
-  held=BASE/'install-app-route.sh';b=held.read_bytes()
-  self.assertEqual(sha(b),WRAPPER_SHA);self.assertNotIn(b'--commission-normal',b)
-  p=subprocess.run(['/bin/bash',str(held),'api','--apply-normal'],capture_output=True,timeout=10)
+  self.assertEqual(sha(self.wrapper),WRAPPER_SHA);self.assertNotIn(b'--commission-normal',self.wrapper)
+  self.assertEqual(restore_public(self.operational,self.data),self.wrapper)
+  self.assertEqual(public_wrapper(self.wrapper,self.data),self.operational)
+  p=subprocess.run(['/bin/bash',str(self.prospective),'api','--apply-normal'],capture_output=True,timeout=10)
   self.assertEqual(p.returncode,1);self.assertIn(b'NORMAL_APPLY_NOT_COMMISSIONED',p.stderr)
   # Receipt, target, existing V19 check unchanged; never run it on fixture host.
   self.assertEqual(self.data['normal-controller-v1/normal-target-receipt.json'],(self.src/'normal-controller-v1/normal-target-receipt.json').read_bytes())
