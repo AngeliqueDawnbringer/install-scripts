@@ -70,6 +70,91 @@ class AppRouteInstaller(unittest.TestCase):
         # family controller can exceed Linux's single-argv size limit.
         return self.subprocess.run(['/bin/bash','-s','--',str(dest)],input=isolated.encode(),
             env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=10)
+    def test_web_settled_manager_and_durable_adoption(self):
+        import hashlib,json
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);self.assertEqual(self.unpack(self.source,root).returncode,0)
+            a={'__name__':'fixture'};exec(compile((root/'adopt-controller.py').read_bytes(),'adopt','exec'),a)
+            w={'__name__':'fixture'};exec(compile((root/'candidate/web-update.py').read_bytes(),'web','exec'),w)
+            unit='dawn-web-production';dst,state,_,_,_,_=a['APP']['web']
+            timer={'Id':unit+'.timer','LoadState':'loaded','ActiveState':'inactive','SubState':'dead','UnitFileState':'disabled','Job':'','Unit':unit+'.service'}
+            service={'Id':unit+'.service','LoadState':'loaded','ActiveState':'inactive','SubState':'dead','Type':'oneshot','MainPID':'0','ControlPID':'0','Job':'','ExecStart':'{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I -u '+dst+' ; }'}
+            def manager(t=timer,s=service,extra=''):
+                def reply(args,**kw):
+                    v=t if unit+'.timer' in args else s
+                    return ''.join(k+'='+v[k]+'\n' for k in v)+extra
+                return patch.object(a['subprocess'],'check_output',side_effect=reply)
+            with manager():self.assertEqual(a['web_settled'](unit),service['ExecStart'])
+            with manager(s=dict(service,ActiveState='failed',SubState='failed')):self.assertEqual(a['web_settled'](unit),service['ExecStart'])
+            for k,v in (('UnitFileState','enabled'),('Job','99'),('SubState','waiting'),('Unit','foreign.service'),('LoadState','not-found')):
+                with manager(t=dict(timer,**{k:v})),self.assertRaises(RuntimeError):a['web_settled'](unit)
+            for k,v in (('Type','forking'),('MainPID','123'),('ControlPID','123'),('Job','7'),('SubState','running'),('ActiveState','activating')):
+                with manager(s=dict(service,**{k:v})),self.assertRaises(RuntimeError):a['web_settled'](unit)
+            with manager(extra='Job=\n'),self.assertRaises(RuntimeError):a['web_settled'](unit)
+            with manager(t={k:v for k,v in timer.items() if k!='Job'}),self.assertRaises(RuntimeError):a['web_settled'](unit)
+            # Exact transaction code; synthetic storage and app fences only.
+            sha=lambda b:hashlib.sha256(b).hexdigest()
+            old,new=b'incumbent',b'candidate'
+            approved_web=a['APP']['web']
+            a['APP']['web']=(dst,state,unit,'web-update.py',sha(new),(sha(old),))
+            intent=str(Path(state).parent/'web-controller-source-intent.json')
+            complete=str(Path(state).parent/'web-controller-source-committed.json')
+            class Local:
+                def __init__(self):self.data={dst:old,state:b'{"active":"blue"}',a['EDGE_MANIFEST']:b'edge'}
+                def read(self,p):return self.data[str(p)]
+                def exists(self,p):return str(p) in self.data
+                def backup(self,p,b):
+                    self.data.setdefault(str(p),b)
+                    if self.data[str(p)]!=b:raise RuntimeError('backup mismatch')
+                def replace(self,p,x,y):
+                    if self.read(p)!=x:raise RuntimeError('CAS mismatch')
+                    self.data[str(p)]=y
+                def remove_exact(self,p,b):
+                    if self.read(p)!=b:raise RuntimeError('remove mismatch')
+                    del self.data[str(p)]
+                    if fault=='unlink-fsync':raise RuntimeError('post-unlink fsync failed')
+            for fault in ('none','status','unknown','release','guard','unlink-fsync'):
+                l=Local();calls=[]
+                def tick(action):
+                    calls.append(action)
+                    if len(calls)==2 and fault in ('status','unknown'):
+                        if fault=='unknown':l.data[dst]=b'foreign'
+                        raise RuntimeError('status failure')
+                def release():
+                    if fault=='release':raise RuntimeError('release failure')
+                def guard():
+                    if fault=='guard':raise RuntimeError('guard failure')
+                m={'route_acquire':lambda **kw:None,'route_fence':lambda:None,'route_release_locks':release,'tick':tick,'source_adoption_guard':guard}
+                with patch.dict(a,{'edge_source':lambda *x:None,'paused':lambda *x:None,'WEB_EDGE_ABI1':('1'*64,sha(b'edge'))}):
+                    if fault=='none':
+                        self.assertIn('timer remains paused',a['migrate_web'](new,l,m));self.assertFalse(l.exists(intent));self.assertTrue(l.exists(complete))
+                    else:
+                        with self.assertRaises(RuntimeError):a['migrate_web'](new,l,m)
+                        self.assertTrue(l.exists(intent) or not l.exists(complete))
+                        if fault=='status':self.assertEqual(l.read(dst),old)
+                        if fault=='unknown':self.assertEqual(l.read(dst),b'foreign')
+                self.assertEqual(l.read(state),b'{"active":"blue"}')
+            self.assertEqual(w['WEB_SOURCE_ADOPTION_PREDECESSORS'],approved_web[-1])
+            self.assertEqual(w['WEB_SOURCE_ADOPTION_EDGE_MANIFEST'],a['WEB_EDGE_ABI1'][1])
+            # Execute the runtime guard itself against exact canonical receipt
+            # bytes; the manager/source filesystem remains synthetic here.
+            with tempfile.TemporaryDirectory() as work:
+                dr=Path(work);marker=dr/w['WEB_SOURCE_INTENT'];receipt=dr/w['WEB_SOURCE_COMMITTED']
+                record=dict(schema='web-controller-source-committed-v1',old_sha256=w['WEB_SOURCE_ADOPTION_PREDECESSORS'][0],new_sha256=sha(b'controller'),initial_state_sha256='2'*64,edge_source_manifest_sha256=w['WEB_SOURCE_ADOPTION_EDGE_MANIFEST'])
+                def read(p,mode):
+                    if p==receipt:return p.read_bytes()
+                    if str(p)==dst:return b'controller'
+                    raise RuntimeError('unexpected source guard path')
+                with patch.dict(w,{'D':dr,'route_fence':lambda:None,'source_adoption_read':read}):
+                    def write(v):receipt.write_bytes(w['route_canonical'](v))
+                    write(record);w['source_adoption_guard']()
+                    write(dict(record,old_sha256=record['new_sha256']));w['source_adoption_guard']()
+                    for bad in (dict(record,old_sha256='4'*64),dict(record,edge_source_manifest_sha256='3'*64),dict(record,new_sha256='5'*64)):
+                        write(bad)
+                        with self.assertRaises(RuntimeError):w['source_adoption_guard']()
+                    write(record);marker.write_bytes(b'pending')
+                    with self.assertRaises(RuntimeError):w['source_adoption_guard']()
+
     def test_exact_package_and_single_role_admission(self):
         import hashlib
         subprocess=self.subprocess
@@ -77,8 +162,8 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);result=self.unpack(self.source,root)
             self.assertEqual(result.returncode,0,result.stderr)
-            expected={'adopt-controller.py':'0eece96e940e7fee279d82987d2b128035ff0f80ce4bb7c8480bac52aba3f134',
-                'candidate/web-update.py':'a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',
+            expected={'adopt-controller.py':'fc8890ed99e39325e78b4729b874605bfeacb9131114e1725e0844d833740d70',
+                'candidate/web-update.py':'fccc40a9f98c6d4c7aacfec7debda2159634f6839a93ad772f7ce37b35d22666',
                 'candidate/roll.py':'a525fc5324450b9c6d6a6d66d92e7320f1db2125f6dc77a995092083dd9a1bf6'}
             self.assertEqual({str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()},set(expected))
             for n,h in expected.items():self.assertEqual(hashlib.sha256((root/n).read_bytes()).hexdigest(),h)
@@ -94,9 +179,14 @@ class AppRouteInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);self.assertEqual(self.unpack(self.source,root).returncode,0)
             raw=(root/'adopt-controller.py').read_bytes();ns={'__name__':'fixture'};exec(compile(raw,'adopt','exec'),ns)
+            self.assertIn('a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',ns['APP']['web'][-1])
+            self.assertNotIn('a29ce037af0744e072e2386a925f5658497ac9fecc0840677504c70cdb0d5f9c',ns['APP']['jeanie'][-1])
             self.assertIn('ba4bf22980b239a8347e4957d3e4862b7d26652a0ff4bb3e4a6f1bb44147d3c1',ns['APP']['web'][-1])
             self.assertNotIn('ba4bf22980b239a8347e4957d3e4862b7d26652a0ff4bb3e4a6f1bb44147d3c1',ns['APP']['jeanie'][-1])
             code=(root/'candidate/web-update.py').read_bytes();w={'__name__':'fixture'};exec(compile(code,'web','exec'),w)
+            self.assertEqual(w['WEB_MEMORY_CEILINGS'],{'website':536870912,'cache':134217728})
+            self.assertNotIn('publisher',w['WEB_MEMORY_CEILINGS'])
+            self.assertNotIn('db-web',w['WEB_MEMORY_CEILINGS'])
             hp={'schema':1,'profile':'updater-systemd-v1'}
             self.assertFalse(w['hardening_profile']({}));self.assertTrue(w['hardening_profile']({'hardening':hp}))
             for bad in ({'schema':True,'profile':'updater-systemd-v1'},{'schema':1,'profile':'foreign'},{'schema':1,'profile':'updater-systemd-v1','extra':True},None):
@@ -132,6 +222,26 @@ class AppRouteInstaller(unittest.TestCase):
             self.assertIn('85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec',a['APP']['jeanie'][-1]);self.assertIn('85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec',a['APP']['tino'][-1]);self.assertNotIn('85156fe7f49e15b1ed59013051fe6c4b253ffc7095019c356fa410bd35a9a1ec',a['APP']['web'][-1])
             fake=type('Local',(),{'read':lambda self,p:p})()
             new=a['WEB_EDGE_RECOVERY'];old=(a['EDGE_SHA'],a['EDGE_MANIFEST_SHA']);gate=a['WEB_EDGE_RECOVERY_GATE'];producer=a['WEB_EDGE_RECOVERY_PRODUCER'];diagnostics=a['WEB_EDGE_RECOVERY_DIAGNOSTICS'];package_pin=a['WEB_EDGE_RECOVERY_PACKAGE_PIN'];mount_order=a['WEB_EDGE_RECOVERY_MOUNT_ORDER'];invocation=a['WEB_EDGE_RECOVERY_INVOCATION']
+            self.assertEqual(a['WEB_EDGE_ABI1'],('b878516a822362c2980023dcc8cd4f66724bb2698bd9edef862b3f113fab6075', 'b084aa17ad40d4c2c8e86a10addec4d5765efe2cd7c9987ab88fa2c77e88951f'))
+            import json
+            members={n:('a'*64) for n in a['WEB_EDGE_ABI1_MEMBERS']}
+            sample=json.dumps(dict(schema='edge-installed-updater-v1',archive_sha256=a['WEB_EDGE_ABI1_ARCHIVE'],source_carrier=a['WEB_EDGE_ABI1_CARRIER'],files=members)).encode()
+            class Source:
+                def read(self,p):return sample if p==a['EDGE_MANIFEST'] else p.encode()
+            def digest(b):
+                if b==sample:return a['WEB_EDGE_ABI1'][1]
+                if b==a['EDGE'].encode():return a['WEB_EDGE_ABI1'][0]
+                return 'a'*64
+            members['update.py']=a['WEB_EDGE_ABI1'][0]
+            sample=json.dumps(dict(schema='edge-installed-updater-v1',archive_sha256=a['WEB_EDGE_ABI1_ARCHIVE'],source_carrier=a['WEB_EDGE_ABI1_CARRIER'],files=members)).encode()
+            with patch.dict(a,{'sha':digest}):
+                a['edge_source'](Source(),'web')
+                for app in ('jeanie','tino','api'):
+                    with self.assertRaises(RuntimeError):a['edge_source'](Source(),app)
+                with patch.dict(a,{'sha':lambda b:'b'*64 if b==b'/opt/dawn-edge-production/route_core_v3.py' else digest(b)}):
+                    with self.assertRaises(RuntimeError):a['edge_source'](Source(),'web')
+                with patch.dict(a,{'sha':lambda b:'b'*64 if b==sample else digest(b)}):
+                    with self.assertRaises(RuntimeError):a['edge_source'](Source(),'web')
             self.assertEqual(invocation,('47c4b2b92141d8109463f41931ed38e83813d864765f025173bd949a35c29b0f', '91345ef1cd226bc0d71c5672a722df1123486fa4efa033a76bfb512c692d42fa'))
             self.assertEqual(mount_order,('5beed66d3b0603bd5a7bba484bcb618110e441dbc48e851930931ef4b4f82558', '024eb869e5f98bfa0c166c9366af6547e99afcc47915d6e04fc7df328e895bc6'))
             self.assertEqual(package_pin,('b3b3bcda2e68ef466e7b484de1ae615d92ef20c65e4da5019918086e2301edbf', '8afddad8f8b8277facfd0c1766bb382a94eaf76846a8b0987fdaec08ca3f7d87'))
@@ -170,7 +280,7 @@ class AppRouteInstaller(unittest.TestCase):
     def test_old_or_corrupt_pin_fails_before_invocation(self):
         with tempfile.TemporaryDirectory() as d:
             old_pin='cfbdc96a5d35acfe78419bc43120fc5e646cece9cb8ec7503f11a39d2f259448'
-            bad=self.source.replace('0eece96e940e7fee279d82987d2b128035ff0f80ce4bb7c8480bac52aba3f134',old_pin)
+            bad=self.source.replace('fc8890ed99e39325e78b4729b874605bfeacb9131114e1725e0844d833740d70',old_pin)
             self.assertNotEqual(bad,self.source)
             self.assertNotEqual(self.unpack(bad,Path(d)).returncode,0)
         # Replacing embedded bytes while retaining pinned hash must also fail.
