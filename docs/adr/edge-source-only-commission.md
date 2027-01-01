@@ -37,3 +37,19 @@ The previous #61 child held before mutation due to a missing diagnostic argument
 A terminal `HOLD source-only bootstrap` means the operator should retain the last fixed stage and typed child diagnostic, not retry blindly or share private configuration. A successful `CHECK_ONLY` is not installation. If the child holds or fails, preserve the current signed source/runtime/rollback state and its own durable evidence; do not overwrite or delete retained data to force progress. A new approved signed carrier or supported local corrective procedure is needed for actual integrity or expiry failures.
 
 The separate compatible API/broker receiver requires authenticated local source state and distinct active and retained compatible signed runtime identities, with its own local rollback/route checks and ordinary release authority. This ADR does not approve an API pointer, its activation, any registry write, or any replacement of the existing rollback. A successful source-only install is a prerequisite, not a proof of that later receive.
+
+## Reviewed release and launcher evidence (1 January 2027)
+
+The independently verified source-only Edge #62 release has control revision `e46e702b6f639bbfd76948d69927f213cb2311eb74579620d79c8ca7d27a51a7` and protected run 53149706378, attempt 1. Its signed carrier has the exact identities listed above; the immutable readback reports source-only, roles not rebuilt or rescanned, and live runtime not verified. The launcher had 17 source tests pass with normal and optimized Python; ordinary installer candidate run 53150761184 passed all seven jobs (checks, five runtime fixtures and private review). This is source and candidate test evidence, not an installed outcome.
+
+For this operation, stop at **2027-01-01 16:50:57 UTC (17:50:57 Stockholm)**, the conservative previously used evidence deadline. The later signed risk expiry does not extend local approval. If this deadline has passed, stop and obtain fresh approval, even when the carrier still verifies.
+
+The executable SHA-256 of the reviewed launcher is `5e4f5a124d79361440b61f5a104acf618c988ce92fa190fcee7977e088b5d403`. The operator must first receive the immutable, normally published installer revision from the protected pipeline, not a mutable branch or the unmerged candidate. Download its `install-edge-source.py` into the home directory, then run these commands individually, proceeding only after each succeeds:
+
+```sh
+cd "$HOME" && printf '%s  %s\n' 5e4f5a124d79361440b61f5a104acf618c988ce92fa190fcee7977e088b5d403 install-edge-source.py | sha256sum -c -
+sudo python3 -I -B "$HOME/install-edge-source.py" --check
+sudo python3 -I -B "$HOME/install-edge-source.py" --debug
+```
+
+The check-only result is not installed source. After the last command, record its fixed terminal source-readback stage and result; do not infer success from the earlier carrier verification. Do not replay old installer #111 or the failed historical #61 child. Stop on any HOLD and retain the fixed safe diagnostic. No production runtime/pointer, app timer, role or API receive is authorized by this source-only sequence.
