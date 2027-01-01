@@ -4,8 +4,8 @@ No repository refs, public launcher invocation, real site/registry/key or activa
 import contextlib,hashlib,os,shutil,subprocess,tempfile,types
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-WRAPPER_SHA='fb0cff03fcf8ba06646f364b68660204d2226c28a720328b96006a1ae629fb60'
-ENTRY_SHA='caff23f39f74b4152c9f0882a227e76abcdd6fc875cfa2ab7d5d780973e9e22c'
+WRAPPER_SHA='d593770a353e47fba57b44dd2b676cb461a8a613661160b2299b3b25e9e5355b'
+ENTRY_SHA='a5152f8ffeaa31d8ef833270dc13a07cab73531c27a30dc1b9d8f1e1218ee4b6'
 FIXTURE_PINS={'native_normal_lifecycle.py':'e1e56ac17bc8797c08ba6992a1c889be6f5ab33e82f234db4d586c2655f49873','test_normal_lifecycle.py':'44f476183adaf80c052c0eab94aa955cd12ed27c20f7f21d8a57b7340c35e91a','test_normal_plan.py':'28caaeda23ff66c604ab15dbe1bd56fb37815af8789476636b70b3062978bd35'}
 def sha(b):return hashlib.sha256(b).hexdigest()
 def need(x):
@@ -15,7 +15,7 @@ def exact(path,pin):
  b=path.read_bytes();need(sha(b)==pin);return b
 @contextlib.contextmanager
 def prepare(repo_root):
-    # Test checkout only: exact V17 wrapper and #126 fixture pins first.
+    # Test checkout only: exact V18 wrapper and #126 fixture pins first.
     repo_root=Path(repo_root)
     source=exact(repo_root/'install-app-route.sh',WRAPPER_SHA)
     fixtures={n:exact(repo_root/'api-normal-controller-held'/n,h) for n,h in FIXTURE_PINS.items()}

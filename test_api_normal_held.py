@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': '996d323e42eed17cdd68c714d5385644a72f0b907c7bd00bcef8cc14d6e0bbd1', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '22ea319e50725a4e3cb47213192404848dfefa2ffdc46db5f731c1d33abd4295', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': '75d6ce63c59467b58e0c6d43e2c66fb24e6aa48a0ae67dbd7c5020ba1674c041', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '8d6a1345048539c1b95fbc0a0451d0eed1c6ebe371c7b3a3b5423c514a0c6177', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -329,6 +329,23 @@ class NormalReceiveHeld(unittest.TestCase):
                 self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:])
                 self.assertIn(b'PACKED_ACTIVE_COMPOSITION 18/18',result.stdout)
 
+    def test_actual_packed_final_pair_and_lock_retry(self):
+        # Actual full unpack, real canonical pair comparison and actual
+        # disposable Linux flock; only fixture metadata/clock projected.
+        source=Path(__file__).with_name('install-app-route.sh').read_text()
+        with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
+            root=Path(td);work=Path(wd);script=work/'fixture.sh'
+            script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\nunpack_api_receive_held "$1"\nunpack_api_fresh_receive "$1"\nunpack_api_normal_held "$1"\n')
+            env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}
+            unpack=subprocess.run(['/bin/bash',str(script),td],env=env,capture_output=True,check=True,timeout=30)
+            self.assertEqual(unpack.stdout,NATIVE_CLEAN_UNPACK_STDOUT);self.assertEqual(unpack.stderr,b'')
+            fixture=work/'final-proof.py';fixture.write_text(FINAL_PAIR_LOCK_FIXTURE)
+            env['PYTHONPATH']=':'.join(str(root/n) for n in ('normal-receive','fresh-receive','candidate'))
+            for flags in ([],['-O']):
+                result=subprocess.run(['/usr/bin/python3','-B',*flags,str(fixture),td],env=env,capture_output=True,timeout=90)
+                self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:])
+                self.assertIn(b'Ran 14 tests',result.stderr)
+
     def test_selectors_hard_off(self):
         path=Path(__file__).with_name('install-app-route.sh')
         for action,msg in [('--apply-normal',b'HOLD_API_NORMAL_APPLY_NOT_COMMISSIONED')]:
@@ -342,9 +359,21 @@ class NormalReceiveHeld(unittest.TestCase):
             self.assertEqual(r.returncode,2)
 
     def test_exact_native_result_shape(self):
-        positive=subprocess.CompletedProcess([],1,b'API_NORMAL_RECEIVE_STAGE FIXED_PACKAGE_CUSTODY\nAPI_NORMAL_RECEIVE_STAGE VERIFIED_LOCAL_SOURCE_AND_TARGET\nAPI_NORMAL_RECEIVE_STAGE PAUSED_SOURCE_AND_LOCKS\nDEBUG API_NORMAL_RECEIVE FileNotFoundError\n',b'HOLD_API_NORMAL_PAUSED_SOURCE_OR_LOCKS; stage=PAUSED_SOURCE_AND_LOCKS; no pull, apply, role or timer action\n')
+        positive=subprocess.CompletedProcess([],1,NATIVE_CLEAN_STDOUT,NATIVE_CLEAN_STDERR)
         verify_native_entrypoint_result(positive)
-        for out,err,rc in [(positive.stdout.replace(b'VERIFIED_LOCAL_SOURCE_AND_TARGET',b'ENTRY'),positive.stderr,1),(positive.stdout,positive.stderr,0),(positive.stdout,positive.stderr.replace(b'PAUSED_SOURCE_OR_LOCKS',b'PACKAGE_CUSTODY'),1),(positive.stdout+b'PASS_API_NORMAL_READ_ONLY_RECEIVE',positive.stderr,1),(positive.stdout.replace(b'FileNotFoundError',b'PermissionError'),positive.stderr,1)]:
+        lines=positive.stdout.splitlines(keepends=True)
+        for out,err,rc in [
+            (positive.stdout.replace(b'VERIFIED_LOCAL_SOURCE_AND_TARGET',b'ENTRY'),positive.stderr,1),
+            (positive.stdout,positive.stderr,0),
+            (positive.stdout,positive.stderr.replace(b'PAUSED_SOURCE_OR_LOCKS',b'PACKAGE_CUSTODY'),1),
+            (positive.stdout+b'PASS_API_NORMAL_READ_ONLY_RECEIVE',positive.stderr,1),
+            (positive.stdout.replace(b'RuntimeError',b'PermissionError'),positive.stderr,1),
+            (positive.stdout+b'API_NORMAL_RECEIVE_APP_LOCK_BUSY retry_in_seconds=10 remaining_seconds=300\n',positive.stderr,1),
+            (positive.stdout+b'PRIVATE_RAW_SENTINEL\n',positive.stderr,1),
+            (b''.join(lines[1:]),positive.stderr,1),
+            (b''.join([lines[1],lines[0],*lines[2:]]),positive.stderr,1),
+            (positive.stdout,positive.stderr+b'\n',1),
+        ]:
             with self.assertRaises(RuntimeError):verify_native_entrypoint_result(subprocess.CompletedProcess([],rc,out,err))
 
 ACTIVE_COMPOSE_FIXTURE=r"""
@@ -431,6 +460,175 @@ for active in ('blue','green'):
 print('PACKED_ACTIVE_COMPOSITION 18/18: both colors, actual signed verifier and typed CLI outcomes; synthetic Docker observations only')
 """
 
+FINAL_PAIR_LOCK_FIXTURE=r"""
+import contextlib,io
+import ast,copy,hashlib,json,sys,types,unittest,subprocess
+from pathlib import Path
+from unittest.mock import patch
+ROOT=Path(sys.argv.pop(1))/'normal-receive'
+import api_route_contract as AC,api_adoption_gate as EG,runtime_adapter as L
+def load(n,p):
+ m=types.ModuleType(n);m.__file__=str(p);exec(compile(p.read_bytes(),str(p),'exec'),m.__dict__);return m
+legacy=ROOT.parent/'api-receive-check.py'
+B=load('fixture_base',legacy)
+R=load('fixture_normal',ROOT/'normal_receive.py')
+E=load('fixture_entry',ROOT/'normal-entry.py')
+class FinalCases(unittest.TestCase):
+ def setUp(self):
+  self.vector={k:'blue' for k in EG.APPS}
+  self.edge=(b'manifest',b'marker',b'water')
+  self.pair=[self.vector]
+  paths=AC.paths()
+  for i in (1,2):
+   meta={p:dict(host_dev=1,host_inode=100+j,bound_dev=1,bound_inode=100+j,uid=uid,gid=33,mode=0o750,resolved=p,acl_free=True,members=['http.sock'] if j%2 else [],stable=True) for j,(p,uid) in enumerate(paths.items())}
+   self.pair.append(dict(carrier='sha256:'+str(i)*64,container_id=str(i+2)*64,vector=copy.deepcopy(self.vector),signed_mounts=AC.mount_contract(),actual_mounts=[dict(Type='bind',Source=p,Destination=p,RW=False,Propagation='rprivate') for p in paths],mount_metadata=meta,route_scope=list(EG.APPS),generation_sha256='5'*64))
+  self.pair=tuple(self.pair);self.expected=[R.normal_pair_identity(B,L,self.pair)];self.trace=[]
+  self.stage=[];self.actual=copy.deepcopy(self.pair);self.source=self.edge
+  self.fresh=types.SimpleNamespace(fresh_edge_identity=lambda adapter:self.event('source',self.source))
+  self.ops=types.SimpleNamespace(pair=lambda:self.event('child',self.actual))
+  self.fail={}
+ def event(self,key,value=None):
+  self.trace.append(key)
+  if key in self.fail:raise self.fail[key]
+  return value
+ def check(self):R.final_edge_reproof(B,L,self.fresh,self.edge,self.ops,self.expected,lambda:self.event('custody'),lambda:self.event('lock'))
+ def test_current_v17_exact_compound_pass_and_same_read_order(self):
+  # Exact V17 final expression, then the original custody/fence callbacks.
+  original=copy.deepcopy(self.actual)
+  R.N.need(self.fresh.fresh_edge_identity(L)==self.edge and R.normal_pair_identity(B,L,self.ops.pair())==self.expected[0],'FINAL_PAIR');self.event('custody');self.event('lock')
+  trace=self.trace.copy();self.trace.clear();self.check();self.assertEqual(self.trace,trace);self.assertEqual(self.actual,original)
+  for role in self.actual[1:]:
+   role['actual_mounts'].reverse();role['signed_mounts'].reverse()
+   for row in role['mount_metadata'].values():row['members']=[] if row['members'] else ['http.sock']
+  self.check()
+ def test_full_identity_drift_not_relaxed(self):
+  self.actual[1]['container_id']='9'*64
+  with self.assertRaisesRegex(RuntimeError,'FINAL_PAIR'):self.check()
+  self.actual=copy.deepcopy(self.pair)
+  for role in self.actual[1:]:
+   row=next(iter(role['mount_metadata'].values()));row['host_inode']+=10;row['bound_inode']+=10
+  with self.assertRaisesRegex(RuntimeError,'FINAL_PAIR'):self.check()
+  self.actual=copy.deepcopy(self.pair);self.actual[2]['generation_sha256']='8'*64
+  with self.assertRaisesRegex(RuntimeError,'FINAL_EDGE_IDENTITY'):self.check()
+ def test_every_final_boundary_holds_short_circuit(self):
+  for key,reason,order in [('source','FINAL_EDGE_SOURCE_READ',['source']),('child','FINAL_EDGE_CHILD_PROOF',['source','child']),('custody','FINAL_SOURCE_CUSTODY',['source','child','custody']),('lock','FINAL_LOCK_CUSTODY',['source','child','custody','lock'])]:
+   self.trace.clear();self.fail={key:RuntimeError('PRIVATE_SECRET')}
+   with self.subTest(key=key),self.assertRaisesRegex(RuntimeError,reason) as exc:self.check()
+   self.assertEqual(self.trace,order);self.assertNotIn('PRIVATE_SECRET',str(exc.exception));E.CURRENT_STAGE='FINAL_EDGE_PAIR';self.assertIn('reason='+reason,E.diagnostic(exc.exception)[0])
+  self.trace.clear();self.fail={};self.source=(b'changed',*self.edge[1:])
+  with self.assertRaisesRegex(RuntimeError,'FINAL_EDGE_SOURCE_DRIFT'):self.check()
+  self.assertEqual(self.trace,['source'])
+ def test_existing_typed_child_custody_reasons_retained(self):
+  for key,reason in [('child','EDGE_CHILD_READ'),('child','EDGE_INVARIANT_DRIFT'),('child','EDGE_SOCKET_MEMBERS'),('custody','SOURCE_DRIFT')]:
+   self.fail={key:RuntimeError('API_NORMAL_PLAN_'+reason)}
+   with self.assertRaisesRegex(RuntimeError,reason):self.check()
+ def test_actual_readonly_ops_pair_full_fence(self):
+  trace=[]
+  adapter=types.SimpleNamespace(raw=L.raw,strict=L.strict,ENV={},LOCKS=('a','b','c','d'))
+  proxy=types.SimpleNamespace(pair_identity=B.pair_identity,read_runner=lambda *a:None,pair_read=lambda *a:(trace.append('actual_child_boundary') or self.actual))
+  read,_=R.normal_readonly_adapters(proxy,adapter,None,None,None,{'source':'exact'},self.expected)
+  self.ops=read((1,2,3,4),lambda x:None,None)
+  self.check();self.assertEqual(trace,['actual_child_boundary'])
+  self.actual[1]['container_id']='9'*64
+  with self.assertRaisesRegex(RuntimeError,'EDGE_INVARIANT_DRIFT'):self.check()
+
+
+ def test_actual_entrypoint_final_reason_no_raw_or_authority(self):
+  for key,reason in (('source','FINAL_EDGE_SOURCE_READ'),('child','FINAL_EDGE_CHILD_PROOF'),('custody','FINAL_SOURCE_CUSTODY'),('lock','FINAL_LOCK_CUSTODY')):
+   self.fail={key:RuntimeError('PRIVATE_SECRET')}
+   def main():
+    E.CURRENT_STAGE='FINAL_EDGE_PAIR';self.check()
+   with patch.object(E,'main',side_effect=main),patch.object(E.sys,'argv',[E.__file__,'--debug']),contextlib.redirect_stdout(io.StringIO()) as out,self.assertRaises(SystemExit) as exc:E.entrypoint()
+   msg=str(exc.exception);self.assertIn('stage=FINAL_EDGE_PAIR; reason='+reason,msg);self.assertIn('no pull, apply, role or timer action',msg);self.assertNotIn('PRIVATE_SECRET',msg);self.assertNotIn('PASS',out.getvalue());self.assertEqual(out.getvalue(),'DEBUG API_NORMAL_RECEIVE RuntimeError\n')
+
+import os,errno,fcntl,stat,tempfile,types,unittest,contextlib,io
+from pathlib import Path
+from unittest.mock import patch
+import runtime_adapter as L
+class RootProjection:
+ def __init__(self,st):
+  for n in ('st_dev','st_ino','st_mode','st_nlink','st_size','st_mtime_ns','st_ctime_ns'):setattr(self,n,getattr(st,n))
+  self.st_uid=self.st_gid=0
+class P:
+ def __init__(self,p):self.p=p
+ def __str__(self):return str(self.p)
+ def __fspath__(self):return str(self.p)
+ @property
+ def parent(self):return self.p.parent
+ def lstat(self):return RootProjection(self.p.lstat())
+class LockCases(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.paths=[P(Path(self.tmp.name)/str(i)) for i in range(4)]
+  for p in self.paths:p.p.touch(mode=0o600)
+  self.opened=[];self.closed=[];self.sleeps=[];self.now=0
+  self.real_open=os.open;self.real_close=os.close
+  def op(path,*args):
+   fd=self.real_open(path,*args);self.opened.append(fd);return fd
+  def close(fd):self.closed.append(fd);self.real_close(fd)
+  self.os=types.SimpleNamespace(open=op,close=close,fstat=lambda fd:RootProjection(os.fstat(fd)),listxattr=os.listxattr,O_RDWR=os.O_RDWR,O_NOFOLLOW=os.O_NOFOLLOW,O_NONBLOCK=os.O_NONBLOCK)
+  self.adapter=types.SimpleNamespace(LOCKS=tuple(self.paths),os=self.os,stat=stat,fcntl=fcntl,dircheck=lambda p:None,identity=L.identity,need=L.need)
+ def sleep(self,n):
+  self.assertEqual(len(self.opened),len(self.closed))
+  for fd in set(self.opened):
+   with self.assertRaises(OSError):os.fstat(fd)
+  self.sleeps.append(n);self.now+=n
+ def test_actual_flock_busy_releases_all_before_retry(self):
+  blocker=os.open(self.paths[2],os.O_RDWR);self.addCleanup(os.close,blocker);fcntl.flock(blocker,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  def release(n):self.sleep(n);fcntl.flock(blocker,fcntl.LOCK_UN)
+  with patch.object(R.time,'monotonic',side_effect=lambda:self.now),patch.object(R.time,'sleep',side_effect=release),contextlib.redirect_stdout(io.StringIO()) as out:
+   with R.normal_app_locks(self.adapter) as (fds,fence):self.assertEqual(len(fds),4);fence(tuple(map(str,self.paths)))
+  self.assertEqual(self.sleeps,[10]);self.assertEqual(len(self.closed),7);self.assertIn('retry_in_seconds=10',out.getvalue())
+ def test_bounded_busy_actual_and_no_leak(self):
+  blocker=os.open(self.paths[1],os.O_RDWR);self.addCleanup(os.close,blocker);fcntl.flock(blocker,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  with patch.object(R.time,'monotonic',side_effect=lambda:self.now),patch.object(R.time,'sleep',side_effect=self.sleep),contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(RuntimeError,'APP_FLOCK_BUSY_TIMEOUT'):
+   with R.normal_app_locks(self.adapter):self.fail('yield')
+  self.assertEqual(sum(self.sleeps),300);self.assertEqual(self.sleeps,[10,20,30,40,50,60,70,20]);self.assertEqual(len(self.opened),len(self.closed))
+ def test_open_eagain_not_flock_no_retry(self):
+  self.os.open=lambda *a:(_ for _ in ()).throw(BlockingIOError(errno.EAGAIN,'private'))
+  with patch.object(R.time,'sleep',side_effect=AssertionError('unexpected sleep')),self.assertRaisesRegex(RuntimeError,'APP_LOCK_ACQUISITION_CUSTODY'):
+   with R.normal_app_locks(self.adapter):self.fail('yield')
+ def test_postyield_busy_not_retried_and_fds_close(self):
+  with patch.object(R.time,'sleep',side_effect=AssertionError('unexpected sleep')),self.assertRaisesRegex(BlockingIOError,'private'):
+   with R.normal_app_locks(self.adapter):raise BlockingIOError(errno.EAGAIN,'private')
+  self.assertEqual(len(self.opened),len(self.closed))
+ def test_mode_drift_or_inode_swap_not_retried(self):
+  self.paths[1].p.chmod(0o644)
+  with patch.object(R.time,'sleep',side_effect=AssertionError('unexpected sleep')),self.assertRaisesRegex(RuntimeError,'APP_LOCK_ACQUISITION_CUSTODY'):
+   with R.normal_app_locks(self.adapter):self.fail('yield')
+  self.assertEqual(len(self.opened),len(self.closed))
+ def test_busy_with_inode_drift_does_not_retry(self):
+  real_flock=fcntl.flock
+  def bad(fd,mode):
+   if len(self.opened)==2:
+    self.paths[0].p.rename(self.paths[0].p.with_suffix('.retained'));self.paths[0].p.touch(mode=0o600)
+    raise BlockingIOError(errno.EAGAIN,'private')
+   return real_flock(fd,mode)
+  self.adapter.fcntl=types.SimpleNamespace(flock=bad,LOCK_EX=fcntl.LOCK_EX,LOCK_NB=fcntl.LOCK_NB)
+  with patch.object(R.time,'sleep',side_effect=AssertionError('unexpected sleep')),self.assertRaisesRegex(RuntimeError,'APP_LOCK_ACQUISITION_CUSTODY'):
+   with R.normal_app_locks(self.adapter):self.fail('yield')
+  self.assertEqual(len(self.opened),len(self.closed))
+ def test_postyield_fence_failure_is_typed_no_retry(self):
+  with patch.object(R.time,'sleep',side_effect=AssertionError('unexpected sleep')),self.assertRaisesRegex(RuntimeError,'APP_LOCK_FENCE'):
+   with R.normal_app_locks(self.adapter):
+    self.paths[0].p.rename(self.paths[0].p.with_suffix('.retained'));self.paths[0].p.touch(mode=0o600)
+  self.assertEqual(len(self.opened),len(self.closed))
+ def test_busy_contender_renamed_during_sleep_never_enters_new_domain(self):
+  path=self.paths[2].p;blocker=os.open(path,os.O_RDWR);self.addCleanup(os.close,blocker);fcntl.flock(blocker,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  initial_inode=os.fstat(blocker).st_ino
+  def replace(n):
+   self.sleep(n);path.rename(path.with_suffix('.retained'));path.touch(mode=0o600)
+   self.assertNotEqual(path.stat().st_ino,initial_inode)
+   # Retained original inode stays locked during the retry boundary.
+   witness=os.open(path.with_suffix('.retained'),os.O_RDWR)
+   try:
+    with self.assertRaises(BlockingIOError):fcntl.flock(witness,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   finally:os.close(witness)
+  with patch.object(R.time,'monotonic',side_effect=lambda:self.now),patch.object(R.time,'sleep',side_effect=replace),contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(RuntimeError,'APP_LOCK_ACQUISITION_CUSTODY'):
+   with R.normal_app_locks(self.adapter):self.fail('yield new lock domain')
+  self.assertEqual(self.sleeps,[10]);self.assertEqual(len(self.opened),3);self.assertEqual(len(self.opened),len(self.closed))
+if __name__=='__main__':unittest.main()
+"""
+
 # Actual wrapper entrypoint, run only once in the existing hosted API Docker
 # matrix after its existing fixture image has already been built.
 NATIVE_CLEAN_SCRIPT=r"""
@@ -458,13 +656,13 @@ def native_entrypoint():
     result=subprocess.run(['/usr/bin/docker','run','--rm','-i','--pull=never','--network','none','--read-only','--user','0:0','--cap-drop','ALL','--security-opt','no-new-privileges','--tmpfs','/root:rw,nosuid,nodev,mode=0700,size=16m','--tmpfs','/run:rw,nosuid,nodev,mode=0755,size=1m','--tmpfs','/tmp:rw,nosuid,nodev,mode=1777,size=1m','--entrypoint','/bin/bash',im,'-c',NATIVE_CLEAN_SCRIPT],input=body,env=env,capture_output=True,timeout=90)
     verify_native_entrypoint_result(result)
     print('Actual isolated normal receive wrapper: package custody and embedded target binding passed; missing API locks correctly held')
+# Exact deterministic checksum lines from actual unchanged four unpack
+# functions, followed only by the clean-root stage and debug output.
+NATIVE_CLEAN_UNPACK_STDOUT=b'adopt-controller.py: OK\napi-source-adopt.py: OK\ncandidate-roll.py: OK\ncandidate/SHA256SUMS: OK\ncandidate/api_adoption_gate.py: OK\ncandidate/api_route_authority_v3.py: OK\ncandidate/api_route_contract.py: OK\ncandidate/broker_inactive_stage.py: OK\ncandidate/broker_mounts.py: OK\ncandidate/canonical-roll.py: OK\ncandidate/controller.py: OK\ncandidate/controller_capability.py: OK\ncandidate/edge-checkpoint-reader.py: OK\ncandidate/edge-reader.py: OK\ncandidate/edge_checkpoint_reader.py: OK\ncandidate/fifth_scope.py: OK\ncandidate/release_anchor.py: OK\ncandidate/route_authority.py: OK\ncandidate/route_core_v3.py: OK\ncandidate/route_generation_v3.py: OK\ncandidate/route_handoff.py: OK\ncandidate/route_local.py: OK\ncandidate/route_local_v3.py: OK\ncandidate/route_mount_contract_v3.py: OK\ncandidate/route_runtime.py: OK\ncandidate/route_scope_migration.py: OK\ncandidate/route_store.py: OK\ncandidate/runtime.py: OK\ncandidate/runtime_adapter.py: OK\ncandidate/signed_authority.py: OK\ncandidate/stage_builder.py: OK\ncandidate/stage_transaction.py: OK\napi-receive-check.py: OK\ncombined-sequence.py: OK\ninstall-edge-source.py: OK\ncapacity_profile.py: OK\ncheck.py: OK\nfirst_target.py: OK\nreceipt.json: OK\nreceive_target.py: OK\nnormal_plan.py: OK\nnormal_authority.py: OK\nnormal_target.py: OK\nnormal_builder.py: OK\nnormal_receive.py: OK\nnormal_apply.py: OK\nnormal-entry.py: OK\nnormal-target-receipt.json: OK\n'
+NATIVE_CLEAN_STDOUT=NATIVE_CLEAN_UNPACK_STDOUT+b'API_NORMAL_RECEIVE_STAGE FIXED_PACKAGE_CUSTODY\nAPI_NORMAL_RECEIVE_STAGE VERIFIED_LOCAL_SOURCE_AND_TARGET\nAPI_NORMAL_RECEIVE_STAGE PAUSED_SOURCE_AND_LOCKS\nDEBUG API_NORMAL_RECEIVE RuntimeError\n'
+NATIVE_CLEAN_STDERR=b'HOLD_API_NORMAL_PAUSED_SOURCE_OR_LOCKS; stage=PAUSED_SOURCE_AND_LOCKS; reason=APP_LOCK_ACQUISITION_CUSTODY; no pull, apply, role or timer action\n'
 def verify_native_entrypoint_result(result):
-    stages=[line for line in result.stdout.splitlines() if line.startswith(b'API_NORMAL_RECEIVE_STAGE ')]
-    expected=[b'API_NORMAL_RECEIVE_STAGE FIXED_PACKAGE_CUSTODY',b'API_NORMAL_RECEIVE_STAGE VERIFIED_LOCAL_SOURCE_AND_TARGET',b'API_NORMAL_RECEIVE_STAGE PAUSED_SOURCE_AND_LOCKS']
-    hold=b'HOLD_API_NORMAL_PAUSED_SOURCE_OR_LOCKS; stage=PAUSED_SOURCE_AND_LOCKS; no pull, apply, role or timer action'
-    if (result.returncode!=1 or stages!=expected or result.stderr.strip()!=hold or
-        b'DEBUG API_NORMAL_RECEIVE FileNotFoundError' not in result.stdout.splitlines() or
-        b'PASS_API_NORMAL_READ_ONLY_RECEIVE' in result.stdout+result.stderr):
+    if result.returncode!=1 or result.stdout!=NATIVE_CLEAN_STDOUT or result.stderr!=NATIVE_CLEAN_STDERR:
         raise RuntimeError('NORMAL_ENTRY_FIXTURE_UNEXPECTED_RESULT')
 
 if __name__=='__main__':unittest.main()

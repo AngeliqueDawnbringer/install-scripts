@@ -19,6 +19,7 @@ NORMAL_ROOT=L.ROOT/'normal-controller-v1'
 SOURCE=L.ROOT/'roll.py'
 SOURCE_INTENT=L.ROOT/'api-normal-controller-source-intent.json'
 SOURCE_COMMITTED=L.ROOT/'api-normal-controller-source-committed.json'
+SOURCE_WITNESS=L.ROOT/'api-normal-controller-source-completion-witness.json'
 OPTIONAL_INTENT=L.ROOT/'api-controller-source-intent.json'
 OPTIONAL_COMMITTED=L.ROOT/'api-controller-source-committed.json'
 MODE='normal-existing-v1'
@@ -52,13 +53,35 @@ def read_package(roll):
     N.need(roll.trusted_read(NORMAL_ROOT/'SHA256SUMS')==manifest,'NORMAL_PACKAGE_DRIFT')
     return files
 
+def current_completion(raw):
+    # Independent root-private witness avoids a recursive marker self pin.
+    # Exact completion bytes and its actual inode must both remain bound.
+    before=SOURCE_COMMITTED.lstat();seen=L.identity(before)
+    N.need(stat.S_ISREG(before.st_mode) and stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1 and L.read(SOURCE_COMMITTED,65536)==raw and L.identity(SOURCE_COMMITTED.lstat())==seen,'NORMAL_COMMITTED_MARKER_CUSTODY')
+    witness_before=SOURCE_WITNESS.lstat();witness_id=L.identity(witness_before)
+    N.need(stat.S_ISREG(witness_before.st_mode) and stat.S_IMODE(witness_before.st_mode)==0o600 and witness_before.st_nlink==1,'NORMAL_COMPLETION_WITNESS_CUSTODY')
+    witness=L.read(SOURCE_WITNESS,65536)
+    expected={'schema':'api-normal-controller-source-completion-witness-v1','completion_sha256':sha(raw),'completion_identity':list(seen)}
+    N.need(witness==L.raw(expected) and L.identity(SOURCE_WITNESS.lstat())==witness_id and L.identity(SOURCE_COMMITTED.lstat())==seen,'NORMAL_COMPLETION_WITNESS')
+    return witness,seen,witness_id
+
+def current_source_identity(roll,source_sha):
+    # Source marker must authorize the actual installed inode, not only
+    # identical bytes written by an unrelated replacement.
+    before=SOURCE.lstat()
+    N.need(stat.S_ISREG(before.st_mode) and stat.S_IMODE(before.st_mode)==0o700 and before.st_nlink==1 and sha(roll.trusted_read(SOURCE))==source_sha,'CURRENT_NORMAL_SOURCE')
+    expected=L.identity(before)
+    N.need(L.identity(SOURCE.lstat())==expected,'NORMAL_SOURCE_IDENTITY_DRIFT')
+    return list(expected)
+
 def validate_committed(raw,roll,fds,package,packet):
     N.need(type(raw) is bytes and 0<len(raw)<=65536,'NORMAL_COMMITTED_BYTES')
     package_sha,receipt_sha,source_sha=pins(roll)
     obj=L.strict(raw)
-    fields={'schema','mode','source_sha256','package_sha256','receipt_sha256','initial_state_sha256','initial_packet_sha256','boot_id','lock_identities','edge_source'}
-    N.need(type(obj) is dict and set(obj)==fields and L.raw(obj)==raw and obj['schema']=='api-normal-controller-source-committed-v1' and obj['mode']==MODE,'NORMAL_COMMITTED_SCHEMA')
+    fields={'schema','mode','source_sha256','source_identity','package_sha256','receipt_sha256','initial_state_sha256','initial_packet_sha256','boot_id','lock_identities','edge_source'}
+    N.need(type(obj) is dict and set(obj)==fields and L.raw(obj)==raw and obj['schema']=='api-normal-controller-source-committed-v3' and obj['mode']==MODE,'NORMAL_COMMITTED_SCHEMA')
     N.need(obj['source_sha256']==source_sha and obj['package_sha256']==package_sha and obj['receipt_sha256']==receipt_sha and hx(obj['initial_state_sha256']) and hx(obj['initial_packet_sha256']),'NORMAL_COMMITTED_PINS')
+    N.need(type(obj['source_identity']) is list and len(obj['source_identity'])==9 and all(type(x) is int for x in obj['source_identity']) and obj['source_identity']==current_source_identity(roll,source_sha),'NORMAL_COMMITTED_SOURCE_IDENTITY')
     # Explicit first source commission boot only. Later reboot needs its
     # own reviewed no-vault boot reattestation; never treat old OFDs as current.
     N.need(obj['boot_id']==roll.source_boot_id() and obj['lock_identities']==roll.source_lock_identities(fds),'NORMAL_BOOT_LOCKS')
@@ -80,11 +103,11 @@ class NormalOps(L.LocalOps):
         N.need(READY is True and T.READY is True,'NORMAL_SOURCE_NOT_COMMISSIONED')
         for path in (SOURCE_INTENT,OPTIONAL_INTENT,OPTIONAL_COMMITTED):absent(path)
         _,_,source_sha=pins(self.roll)
-        N.need(sha(self.roll.trusted_read(SOURCE))==source_sha,'CURRENT_NORMAL_SOURCE')
+        before_identity=current_source_identity(self.roll,source_sha)
         package=read_package(self.roll);receipt=L.read(SOURCE_COMMITTED,65536)
-        N.need(stat.S_IMODE(SOURCE_COMMITTED.lstat().st_mode)==0o600,'NORMAL_MARKER_MODE')
+        N.need(stat.S_IMODE(SOURCE_COMMITTED.lstat().st_mode)==0o600,'NORMAL_MARKER_MODE');completion=current_completion(receipt)
         obj=validate_committed(receipt,self.roll,self.fds,package,packet)
-        N.need(L.read(SOURCE_COMMITTED,65536)==receipt and read_package(self.roll)==package and sha(self.roll.trusted_read(SOURCE))==source_sha,'NORMAL_SOURCE_DRIFT')
+        N.need(L.read(SOURCE_COMMITTED,65536)==receipt and read_package(self.roll)==package and current_source_identity(self.roll,source_sha)==before_identity==obj['source_identity'] and current_completion(receipt)==completion,'NORMAL_SOURCE_DRIFT')
         for path in (SOURCE_INTENT,OPTIONAL_INTENT,OPTIONAL_COMMITTED):absent(path)
         self.checked();return obj,package
     def verify_normal_committed_source(self,packet=None):

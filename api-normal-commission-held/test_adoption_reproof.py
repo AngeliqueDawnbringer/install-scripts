@@ -19,8 +19,8 @@ class Tests(unittest.TestCase):
         @contextlib.contextmanager
         def locks():yield (1,2,3,4),lambda x:None
         adapter=SimpleNamespace(held_app_locks=locks,LOCKS=('a','b','c','d'))
-        adopter=SimpleNamespace(STATE=state,CURRENT=source,OLD=A.sha(old),paused=lambda l:None,stage_locked=lambda *a:(_ for _ in ()).throw(AssertionError('source mutation')))
+        adopter=SimpleNamespace(STATE=state,CURRENT=source,OLD=A.sha(old),paused=lambda l:None)
         def prove(*args):args[-1]();return actual
-        with patch.object(A,'READY',True),patch.object(U,'READY',True),patch.object(U,'SOURCE_INTENT',root/'normal-intent'),patch.object(U,'SOURCE_COMMITTED',root/'normal-complete'),patch.object(U,'OPTIONAL_INTENT',root/'optional-intent'),patch.object(U,'OPTIONAL_COMMITTED',root/'optional-complete'),patch.object(A.R,'normal_check_locked',side_effect=prove):
+        with patch.object(A,'source_app_locks',side_effect=lambda *_:locks()),patch.object(A,'READY',True),patch.object(U,'READY',True),patch.object(U,'SOURCE_INTENT',root/'normal-intent'),patch.object(U,'SOURCE_COMMITTED',root/'normal-complete'),patch.object(U,'OPTIONAL_INTENT',root/'optional-intent'),patch.object(U,'OPTIONAL_COMMITTED',root/'optional-complete'),patch.object(A.R,'normal_check_locked',side_effect=prove):
           with self.assertRaisesRegex(RuntimeError,'PREFETCH_REPROOF_DRIFT'):A.commission(None,None,None,None,adapter,None,None,root,local,adopter,None,None,lambda:None,data['normal-target-receipt.json'],new,data,expected)
         self.assertEqual(source.read_bytes(),old);self.assertEqual({p.name for p in root.iterdir()},{'roll.py','state.json'})
