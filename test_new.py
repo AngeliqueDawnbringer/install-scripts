@@ -7,6 +7,7 @@ from test_edge_installer import EdgeLauncher  # register public Edge launcher in
 from test_edge_shell import EdgeShell
 from test_edge_source_bootstrap import EdgeSourceBootstrap  # register exact source-only launcher fixtures
 from test_api_source_apply import APIApplyGuard, APIApplyTransaction, APIApplyPackaging  # register exact held source apply fixtures
+from test_api_fresh_receive import FreshReceiveAdapter  # exact held standalone read-only target fixture
 from test_edge_first_v3_check import Diagnostic as EdgeFirstV3Diagnostic
 from test_edge_current_rollback_check import CurrentRollback as EdgeCurrentRollbackDiagnostic
 from test_techshift_bootstrap import Console as TechShiftBootstrapCompatibility
@@ -726,4 +727,21 @@ class APIControllerAdoptionSource(unittest.TestCase):
         # Never invoke enabled receive on a real host during ordinary CI.
         result=subprocess.run(['/bin/bash',str(path),'api','--receive-check','--invalid'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,2)
 
+
+
+class FreshTargetReceivePackage(unittest.TestCase):
+    def test_explicit_held_overlay(self):
+        import hashlib,subprocess
+        path=Path(__file__).with_name('install-app-route.sh');source=path.read_text()
+        isolated=source.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\nunpack_api_receive_held "$1"\nunpack_api_fresh_receive "$1"\n'
+        with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
+            root=Path(td);script=Path(wd)/'fixture.sh';script.write_text(isolated)
+            result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,0,result.stderr)
+            members={'capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'check.py': 'b66e431573d442ef7a05ff9e5aff9443fa17ce0c73730dc8345477d2d5d9c4c2', 'first_target.py': '854eb664ba62efe644801c5e310d57aac946ae2e677ec23888ba8f6be8f978df', 'receipt.json': '7a47d52e704716c397eb03098c9ec407e2442dec8fd0fa1dfd72eb7e88c16e1c', 'receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb'}
+            self.assertEqual({q.name for q in (root/'fresh-receive').iterdir()},set(members))
+            for n,h in members.items():self.assertEqual(hashlib.sha256((root/'fresh-receive'/n).read_bytes()).hexdigest(),h)
+            self.assertEqual(hashlib.sha256((root/'api-receive-check.py').read_bytes()).hexdigest(),'5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46')
+            self.assertIn(b'READY=False',(root/'fresh-receive/check.py').read_bytes())
+        result=subprocess.run(['/bin/bash',str(path),'api','--receive-check-054'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30)
+        self.assertNotEqual(result.returncode,0);self.assertIn(b'HOLD_API_FRESH_RECEIVE_NOT_COMMISSIONED',result.stderr)
 if __name__=='__main__': unittest.main()
