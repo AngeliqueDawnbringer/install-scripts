@@ -5,7 +5,7 @@ Exact signed immutable source-only commission; no runtime deployment claim.
 """
 import base64,contextlib,datetime,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,sys,tarfile,tempfile,time
 P=pathlib.Path
-READY=False
+READY=True
 COMMISSIONED_CARRIER='sha256:db4762f913a6d2b07066f0042d4dc83f61358a24ff51b5001330c67dfef783da'
 COMMISSIONED_CONFIG='sha256:1ba3011a659d27959f43cfe45b0e2deac1427fd9222ceef9ccea34b98016ee7e'
 COMMISSIONED_ARCHIVE='375358bd239c4bfe01b055e43f5742319a73ee8f6b8ce2989ab5ade818be3eb7'
