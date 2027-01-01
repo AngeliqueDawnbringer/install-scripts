@@ -6,9 +6,9 @@ Exact signed immutable source-only commission; no runtime deployment claim.
 import base64,contextlib,datetime,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,sys,tarfile,tempfile,time
 P=pathlib.Path
 READY=True
-COMMISSIONED_CARRIER='sha256:db4762f913a6d2b07066f0042d4dc83f61358a24ff51b5001330c67dfef783da'
-COMMISSIONED_CONFIG='sha256:1ba3011a659d27959f43cfe45b0e2deac1427fd9222ceef9ccea34b98016ee7e'
-COMMISSIONED_ARCHIVE='375358bd239c4bfe01b055e43f5742319a73ee8f6b8ce2989ab5ade818be3eb7'
+COMMISSIONED_CARRIER='sha256:8a5ef8e0b3d25b9455c598596195a390d2b66c54247109f58107fcecb1ca7ecd'
+COMMISSIONED_CONFIG='sha256:529617e5c5511c687f8661fc5717a6de7d08c5c642feab08f4f506e741e55c8a'
+COMMISSIONED_ARCHIVE='329ac1dba15df9b516c587b086732433a4ab080c4bdb678b10fc5b57842307b6'
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
 DER_PIN='c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e'
 RISK_MAX_EXPIRY=1799110882
@@ -145,26 +145,66 @@ def classic_private_read(path,cap):
   x=os.fstat(f.fileno());need(ident(a)==ident(x) and not sensitive&set(os.listxattr(f.fileno())));b=f.read(cap+1);y=os.fstat(f.fileno());need(ident(a)==ident(y) and not sensitive&set(os.listxattr(f.fileno())))
  ancestors();need(len(b)==a.st_size and ident(a)==ident(path.lstat()) and not sensitive&set(os.listxattr(path,follow_symlinks=False)));return b
 def lock_identity(st):return st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink
-def safe_lock(path):
- need(path.is_absolute() and path.resolve(strict=True)==path)
- for p in (path,*path.parents):
-  s=p.lstat();need(s.st_uid==0 and not s.st_mode&0o022 and not p.is_symlink() and (p==path or stat.S_ISDIR(s.st_mode)) and not any(x in ('system.posix_acl_access','system.posix_acl_default','security.capability') for x in os.listxattr(p,follow_symlinks=False)))
- st=path.lstat();need(stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1);return st
+LOCK_ROLES=('WEB_PATCH','WEB_NEW','API_BOOTSTRAP','API_ADMIN','TECHSHIFT')
+LOCK_BUSY_DELAYS=(2,4,8)
+CHILD_STARTED=False
+class LockHold(RuntimeError):
+ def __init__(self,role,category):
+  need(role in LOCK_ROLES and category in ('MISSING','METADATA','ACL','BUSY','RACE','IO'))
+  self.role=role;self.category=category
+  super().__init__('SOURCE_BOOTSTRAP_LOCK_'+role+'_'+category)
+def safe_lock(path,role,*,after_open=False):
+ def check(ok,category):
+  if not ok:raise LockHold(role,category)
+ try:
+  check(path.is_absolute(),'METADATA')
+  check(path.resolve(strict=True)==path,'METADATA')
+  for p in (path,*path.parents):
+   s=p.lstat()
+   check(s.st_uid==0 and not s.st_mode&0o022 and not p.is_symlink() and (p==path or stat.S_ISDIR(s.st_mode)),'METADATA')
+   check(not any(x in ('system.posix_acl_access','system.posix_acl_default','security.capability') for x in os.listxattr(p,follow_symlinks=False)),'ACL')
+  st=path.lstat();check(stat.S_ISREG(st.st_mode) and st.st_uid==st.st_gid==0 and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1,'METADATA');return st
+ except FileNotFoundError:raise LockHold(role,'RACE' if after_open else 'MISSING') from None
+ except OSError:raise LockHold(role,'IO') from None
+def acquire_one(p,role,held):
+ before=safe_lock(p,role)
+ try:fd=os.open(p,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+ except FileNotFoundError:raise LockHold(role,'RACE') from None
+ except OSError:raise LockHold(role,'IO') from None
+ held.callback(os.close,fd)
+ def reprove():
+  if lock_identity(before)!=lock_identity(os.fstat(fd)) or lock_identity(before)!=lock_identity(safe_lock(p,role,after_open=True)):
+   raise LockHold(role,'RACE')
+  if {'system.posix_acl_access','system.posix_acl_default','security.capability'}&set(os.listxattr(fd)):
+   raise LockHold(role,'ACL')
+ reprove()
+ try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+ except BlockingIOError:
+  reprove();raise LockHold(role,'BUSY') from None
+ except OSError:raise LockHold(role,'IO') from None
+ reprove();return fd,reprove
 @contextlib.contextmanager
 def app_custody():
- # Actual existing file-description locks; current child acquires Edge
- # afterwards. All direct app callers are prevented from entering during
- # the one-time exchange; any busy/missing/changed lock fails before child.
- with contextlib.ExitStack() as held:
-  fds=[]
-  for p in APP_LOCKS:
-   before=safe_lock(p);fd=os.open(p,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK);held.callback(os.close,fd)
-   need(lock_identity(before)==lock_identity(os.fstat(fd))==lock_identity(safe_lock(p)))
-   fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-   need(lock_identity(os.fstat(fd))==lock_identity(safe_lock(p)));fds.append(fd)
+ # Retry only proven flock contention; release all acquired OFDs before
+ # waiting. Nothing creates/unlinks/chmods a lock or controls other timers.
+ for attempt in range(len(LOCK_BUSY_DELAYS)+1):
+  held=contextlib.ExitStack();fds=[];checks=[]
+  try:
+   need(len(APP_LOCKS)==len(LOCK_ROLES)==5)
+   for p,role in zip(APP_LOCKS,LOCK_ROLES):
+    fd,check=acquire_one(p,role,held);fds.append(fd);checks.append(check)
+  except LockHold as error:
+   held.close()
+   if error.category!='BUSY' or attempt==len(LOCK_BUSY_DELAYS):raise
+   print(str(error)+'; bounded retry',flush=True);time.sleep(LOCK_BUSY_DELAYS[attempt]);continue
+  except BaseException:
+   held.close();raise
   def fence():
-   need(len(fds)==len(APP_LOCKS)==5 and len(set(fds))==5 and all(lock_identity(os.fstat(fd))==lock_identity(safe_lock(p)) for p,fd in zip(APP_LOCKS,fds)))
-  fence();yield tuple(fds),fence;fence()
+   need(len(fds)==len(APP_LOCKS)==5 and len(set(fds))==5)
+   for check in checks:check()
+  with held:
+   fence();yield tuple(fds),fence;fence()
+  return
 def run(args,timeout,*,out=True):
  p=subprocess.run(args,env=ENV,stdout=subprocess.PIPE if out else None,stderr=subprocess.DEVNULL if out else None,timeout=timeout,check=True)
  if out:need(type(p.stdout) is bytes and len(p.stdout)<=8*1024*1024)
@@ -173,6 +213,7 @@ def options(argv):
  need(type(argv) is list and len(argv)<=2 and len(set(argv))==len(argv) and all(x in ('--check','--verbose','--debug') for x in argv) and not ('--verbose' in argv and '--debug' in argv))
  return '--check' in argv,[x for x in argv if x!='--check']
 def main():
+ global CHILD_STARTED
  check,flags=options(sys.argv[1:]);need(READY is True and digest(COMMISSIONED_CARRIER) and digest(COMMISSIONED_CONFIG) and h(COMMISSIONED_ARCHIVE));need(os.geteuid()==0)
  os.umask(0o077);os.environ.clear();os.environ.update(ENV)
  print('SOURCE_BOOTSTRAP_VERIFY_EXISTING_CONFIG',flush=True)
@@ -208,6 +249,7 @@ def main():
    # so even launcher interruption cannot release them during child life.
    # The authenticated child acquires canonical Edge afterwards; no double
    # app acquisition and no other app timer control.
+   CHILD_STARTED=True
    subprocess.run(['/usr/bin/python3','-I','-B',str(root/'install-edge.py'),ref,*flags],env=ENV,cwd=str(root),pass_fds=fds,timeout=SOURCE_COMMISSION_TIMEOUT,check=True)
    fence()
    # Child's runtime/journal/rollback/own-timer fences own installation.
@@ -217,4 +259,5 @@ def main():
   print('SOURCE_BOOTSTRAP_EXACT_INSTALLED_SOURCE_READBACK; no runtime deployment claim',flush=True)
 if __name__=='__main__':
  try:main()
+ except LockHold as error:raise SystemExit(str(error)+('; installed source outcome unverified' if CHILD_STARTED else '; no source or runtime mutation')) from None
  except Exception:raise SystemExit('HOLD source-only bootstrap; inspect fixed stage above; no automatic retry') from None
