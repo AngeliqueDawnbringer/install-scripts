@@ -1,0 +1,21 @@
+# Inert proposed units; actual sandbox and protected daemon-denial not verified.
+[Service]
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -B /opt/dawn-edge-fixture-allocator/activation.py
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+InaccessiblePaths=/srv/dawn-image-build /srv/dawn-ci-build-web /srv/github-runner-edge -/run/docker.sock -/etc/shadow -/etc/gshadow
+ReadWritePaths=/srv/dawn-edge-fixture-leases /var/lib/dawn-edge-fixture-ledger
+ReadOnlyPaths=/etc/dawn-edge-fixture-allocator/tickets
+UMask=0077
+# Socket proposal: root:actual group1001 mode0660 in root:1001 0750 directory.
+# Activation FD and actual stale listener/peer/path proof not yet commissioned.

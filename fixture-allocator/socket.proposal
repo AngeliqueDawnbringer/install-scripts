@@ -1,0 +1,14 @@
+# Inert proposed socket unit, not installed.
+[Socket]
+ListenStream=/run/dawn-edge-fixture-allocator/control.sock
+SocketUser=root
+SocketGroup=1001
+SocketMode=0660
+DirectoryMode=0750
+FileDescriptorName=fixture-control
+Accept=no
+# root:1001 parent mode0750 must be created/verified by the reviewed installer;
+# DirectoryMode alone does not set group. Client pin and actual peer require
+# deliberate readback; getsockname is not proof of listener/path association.
+[Install]
+WantedBy=sockets.target
