@@ -600,9 +600,9 @@ class APIControllerAdoptionSource(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             root=Path(td);script=Path(wd)/'fixture.sh';script.write_text(isolated)
             result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,0,result.stderr)
-            held={'api-receive-check.py': '94da12a197c116a7dfda496f2320802ec6b137bed6035ddd386255122f9dd89b', 'combined-sequence.py': 'a2ae01a68e1a9c9b4b32b5c90eba7c132c7a44af6915fb75bee5a0936ccc3b8c', 'install-edge-source.py': '07eaf7696486c660ba4382bacf81ae15db702f05282e27b3c67e4bc7eb492ba8'}
+            held={'api-receive-check.py': '5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46', 'combined-sequence.py': 'a2ae01a68e1a9c9b4b32b5c90eba7c132c7a44af6915fb75bee5a0936ccc3b8c', 'install-edge-source.py': '07eaf7696486c660ba4382bacf81ae15db702f05282e27b3c67e4bc7eb492ba8'}
             for name,digest in held.items():self.assertEqual(hashlib.sha256((root/name).read_bytes()).hexdigest(),digest)
-            self.assertIn(b'RECEIVE_READY=False',(root/'api-receive-check.py').read_bytes());self.assertIn(b'READY=False',(root/'combined-sequence.py').read_bytes())
+            self.assertIn(b'RECEIVE_READY=True',(root/'api-receive-check.py').read_bytes());self.assertIn(b'READY=False',(root/'combined-sequence.py').read_bytes())
             r=types.ModuleType('fixture_reader_projection');r.__file__=str(root/'candidate/edge-reader.py');exec(compile((root/'candidate/edge-reader.py').read_bytes(),r.__file__,'exec'),r.__dict__)
             labels={n:'fixture' for n in r._SOURCE_LABELS};ref='fixture@sha256:'+'1'*64;raw=json.dumps({'os':'linux','architecture':'amd64','rootfs':{'type':'layers','diff_ids':None},'config':{'Labels':labels}},separators=(',',':')).encode();row={'Id':'sha256:'+hashlib.sha256(raw).hexdigest(),'RepoDigests':[ref],'Config':{'Labels':labels}}
             for rootfs in ({'Type':'layers'},{'Type':'layers','Layers':None}):
@@ -610,7 +610,9 @@ class APIControllerAdoptionSource(unittest.TestCase):
                 with self.assertRaises(RuntimeError):r._source_projection(row,ref,None)
                 self.assertEqual(r._source_projection(row,ref,lambda *_:raw),labels)
             row['RootFS']={'Type':'layers','Layers':[]};self.assertEqual(r._source_projection(row,ref,None),labels)
-        for args in (['edge-api-receive'],['api','--receive-check']):
-            result=subprocess.run(['/bin/bash',str(path),*args],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertNotEqual(result.returncode,0);self.assertIn(b'HOLD_EDGE_API_RECEIVE_NOT_COMMISSIONED',result.stderr)
+        self.assertIn('    local ready=true\n',source)
+        result=subprocess.run(['/bin/bash',str(path),'edge-api-receive'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertNotEqual(result.returncode,0);self.assertIn(b'HOLD_EDGE_API_RECEIVE_NOT_COMMISSIONED',result.stderr)
+        # Never invoke enabled receive on a real host during ordinary CI.
+        result=subprocess.run(['/bin/bash',str(path),'api','--receive-check','--invalid'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,2)
 
 if __name__=='__main__': unittest.main()
