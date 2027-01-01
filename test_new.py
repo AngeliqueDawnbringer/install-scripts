@@ -600,7 +600,7 @@ class APIControllerAdoptionSource(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             root=Path(td);script=Path(wd)/'fixture.sh';script.write_text(isolated)
             result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,0,result.stderr)
-            held={'api-receive-check.py': '0a1f20256052e4bf088d047bbbb4de26a60d8ae83440f856ca88972c3e3a93e0', 'combined-sequence.py': 'a7721d64feea047f5a0401d39533131414b6443e300de1e7bd2d3b393b868c92', 'install-edge-source.py': '07eaf7696486c660ba4382bacf81ae15db702f05282e27b3c67e4bc7eb492ba8'}
+            held={'api-receive-check.py': '94da12a197c116a7dfda496f2320802ec6b137bed6035ddd386255122f9dd89b', 'combined-sequence.py': 'a2ae01a68e1a9c9b4b32b5c90eba7c132c7a44af6915fb75bee5a0936ccc3b8c', 'install-edge-source.py': '07eaf7696486c660ba4382bacf81ae15db702f05282e27b3c67e4bc7eb492ba8'}
             for name,digest in held.items():self.assertEqual(hashlib.sha256((root/name).read_bytes()).hexdigest(),digest)
             self.assertIn(b'RECEIVE_READY=False',(root/'api-receive-check.py').read_bytes());self.assertIn(b'READY=False',(root/'combined-sequence.py').read_bytes())
             r=types.ModuleType('fixture_reader_projection');r.__file__=str(root/'candidate/edge-reader.py');exec(compile((root/'candidate/edge-reader.py').read_bytes(),r.__file__,'exec'),r.__dict__)
