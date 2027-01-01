@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '3deb67d4a58d4871786d79ab8395dbb415804eb6af7bdec8a433c20fb3712859', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': 'eae224befb435d69fdbb33fcbc24dff102c3fd5e4fb2f22aa0e65db8a5bb3dc7', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -33,6 +33,22 @@ class NormalReceiveHeld(unittest.TestCase):
             entry=types.ModuleType('fixture_normal_entry');entry.__file__=str(members/'normal-entry.py')
             raw=(members/'normal-entry.py').read_bytes();exec(compile(raw,entry.__file__,'exec'),entry.__dict__)
             self.assertTrue(entry.READY)
+            # Exercise the actual run_verified custody seam using real
+            # unpacked members, with only root-owned-file access mocked on
+            # this disposable unprivileged fixture. V13 stale embedded pin
+            # would reach this exact predicate and fail before any host read.
+            trusted=types.SimpleNamespace(trusted_root_file=lambda p:p.read_bytes())
+            self.assertEqual(set(entry.NORMAL_MEMBERS),set(expected)-{'normal-entry.py','normal-target-receipt.json'})
+            self.assertEqual(entry.verify_normal_members(trusted,members),{n:(members/n).read_bytes() for n in entry.NORMAL_MEMBERS})
+            self.assertIn(b'nfiles=verify_normal_members(base,normal)',raw)
+            stale=dict(entry.NORMAL_MEMBERS)
+            stale['normal_authority.py']='87a1770443b5f46043c9f1c4d2469d0861866a0089ee15c3c405c2bb24cd7a48'
+            with patch.object(entry,'NORMAL_MEMBERS',stale),self.assertRaisesRegex(RuntimeError,'HOLD_API_FRESH_RECEIVE'):
+                entry.verify_normal_members(trusted,members)
+            for name in entry.NORMAL_MEMBERS:
+                foreign=types.SimpleNamespace(trusted_root_file=lambda p:p.read_bytes()+b'x' if p.name==name else p.read_bytes())
+                with self.subTest(member=name),self.assertRaisesRegex(RuntimeError,'HOLD_API_FRESH_RECEIVE'):
+                    entry.verify_normal_members(foreign,members)
             fixture=b'exact-fresh-test-bytes';fake=types.SimpleNamespace(trusted_root_file=lambda p:fixture)
             with patch.object(entry,'FRESH_CHECK_SHA',hashlib.sha256(fixture).hexdigest()):
                 captured=entry.capture_fresh(fake,members)
