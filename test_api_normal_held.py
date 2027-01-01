@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': '3f2831beac453c914bd566d4ae591f0bf30779c5dd068018dd8837f84c80e2df', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': 'f52355942c215ff310e68e87fc62787f82db691e2c284bb0b6e3611ce422dc81', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '4a7502f6ab5889433eec10e1aa702b2c9138f0b49ab83ce71b67004180e0dc9e', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': 'bffd8cd41b0ae0eff336a7388af079410f346f6a5488f833a8d45347fc126ba9', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': '5d010c0db19a6e94a6d035bcbd8a1285415b30d6600952cc297bff6ef9ebe73b', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': 'f52355942c215ff310e68e87fc62787f82db691e2c284bb0b6e3611ce422dc81', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '4a7502f6ab5889433eec10e1aa702b2c9138f0b49ab83ce71b67004180e0dc9e', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '5507866cb6b01be9ffa8294220712615f7c21ef51f2a363c20d19cd24700f6fc', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -82,6 +82,34 @@ class NormalReceiveHeld(unittest.TestCase):
             def invalid_layout(_):raise RuntimeError('BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH')
             ns['N'].normal_observation=invalid_layout
             with self.assertRaisesRegex(RuntimeError,'BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'):ns['final_reproof'](initial,initial['snapshot'],observe)
+            # Execute the actual nested observation body against fake bounded
+            # callbacks; each injected dependency failure must expose only
+            # the correct typed phase, never the private exception message.
+            observe_node=next(node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=='observe')
+            obs_stages=[];current={'fail':None,'seen':[]}
+            def obs_stage(name):obs_stages.append(name)
+            def event(name,value):
+                current['seen'].append(name)
+                if current['fail']==name:raise RuntimeError('PRIVATE_SENTINEL')
+                return value
+            state={'active':'blue','previous':'green','order':[2,1]};active={'slot':'blue'};retained={'slot':'green'}
+            def signed(p):return event('OBSERVE_SIGNED_ACTIVE_JOBS' if p is active else 'OBSERVE_SIGNED_RETAINED_JOBS',({'run':2,'attempt':1},{},(True,True) if p is active and current['fail']!='OBSERVE_SIGNED_JOB_STATE' else (False,False)))
+            def stable():return event(obs_stages[-1],None)
+            def mounts(p):return event('OBSERVE_ACTIVE_MOUNTS' if p is active else 'OBSERVE_RETAINED_MOUNTS',{'broker':[{'Destination':'/socket'}]})
+            def retained_fn(slot,s,**kw):return event('OBSERVE_ACTIVE_PROOF' if slot=='blue' else 'OBSERVE_RETAINED_PROOF',active if slot=='blue' else retained)
+            env={'stage':obs_stage,'source_stable':stable,'N':types.SimpleNamespace(need=need),'fresh':types.SimpleNamespace(fresh_edge_identity=lambda a:'edge',PACKAGE='pkg'),'edge':'edge','adapter':types.SimpleNamespace(raw=canonical,strict=json.loads),'before':canonical(state),'ops':types.SimpleNamespace(read=lambda:event('OBSERVE_STATE_READ',state),pair=lambda:event('OBSERVE_EDGE_VECTOR',[{'api':'blue'}]),broker_snapshot=lambda:event('OBSERVE_SNAPSHOT_PIN',{'mounts':[]})),'builder':types.SimpleNamespace(retained=retained_fn,verify_active=lambda p:event('OBSERVE_ACTIVE_HEALTH',True)),'authority':types.SimpleNamespace(signed=signed,enrollment_absent=lambda a,b:event('OBSERVE_ENROLLMENT_NAMESPACE',{'state':'not-commissioned'}),broker_stage_mounts=mounts),'R':types.SimpleNamespace(order=tuple),'expected':{k:'a'*64 for k in ('manifest_sha256','marker_sha256','water_sha256')},'expected_pair':[b'pair'],'sha':lambda x:hashlib.sha256(x).hexdigest(),'lock':lambda:None}
+            exec(compile(ast.Module(body=[observe_node],type_ignores=[]),'fixture-observe','exec'),env)
+            good=env['observe']();self.assertEqual(good['state'],state)
+            expected_stages=('OBSERVE_SOURCE_CUSTODY','OBSERVE_STATE_READ','OBSERVE_ACTIVE_PROOF','OBSERVE_RETAINED_PROOF','OBSERVE_ACTIVE_HEALTH','OBSERVE_SIGNED_ACTIVE_JOBS','OBSERVE_SIGNED_RETAINED_JOBS','OBSERVE_SIGNED_JOB_STATE','OBSERVE_EDGE_VECTOR','OBSERVE_SNAPSHOT_PIN','OBSERVE_ENROLLMENT_NAMESPACE','OBSERVE_ACTIVE_MOUNTS','OBSERVE_RETAINED_MOUNTS','OBSERVE_FINAL_CUSTODY')
+            self.assertEqual(tuple(obs_stages),expected_stages)
+            for phase in expected_stages:
+                current['fail']=phase;obs_stages.clear()
+                with self.subTest(phase=phase),self.assertRaisesRegex(RuntimeError,'API_NORMAL_PLAN_SIGNED_INCUMBENT' if phase=='OBSERVE_SIGNED_JOB_STATE' else 'PRIVATE_SENTINEL') as failure:env['observe']()
+                self.assertEqual(obs_stages[-1],phase)
+                with patch.object(entry,'CURRENT_STAGE',phase):
+                    msg,_=entry.diagnostic(failure.exception);self.assertIn('stage='+phase,msg);self.assertNotIn('PRIVATE_SENTINEL',msg)
+            with patch.object(entry,'CURRENT_STAGE','INITIAL_LAYOUT_VALIDATION'):
+                msg,_=entry.diagnostic(RuntimeError('BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'));self.assertIn('stage=INITIAL_LAYOUT_VALIDATION',msg);self.assertIn('reason=BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH',msg)
             # Diagnostic details are exact enums only, never raw content.
             for exc,reason in [(RuntimeError('API_NORMAL_PLAN_FINAL_LAYOUT'),'FINAL_LAYOUT'),(RuntimeError('BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'),'BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'),(ValueError('API_FIRST_TARGET_SCOPE_HOLD'),'FIRST_TARGET_SCOPE_HOLD')]:
                 self.assertIn('reason='+reason,entry.diagnostic(exc)[0])
