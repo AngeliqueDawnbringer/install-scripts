@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '87a1770443b5f46043c9f1c4d2469d0861866a0089ee15c3c405c2bb24cd7a48', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': 'cd6a1bc62f5a95b6ca5d03e9012783ccc445ccdf987a49ed397e5f827d57cbda', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '3deb67d4a58d4871786d79ab8395dbb415804eb6af7bdec8a433c20fb3712859', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -195,7 +195,7 @@ class NormalReceiveHeld(unittest.TestCase):
             proofa={'slot':'blue','roles':{role:{'container_id':'blue-'+role,'config':role+'-config'} for role in roles}}
             proofb={'slot':'green','roles':{role:{'container_id':'green-'+role,'config':role+'-config'} for role in roles}}
             def observation(p):
-                rows={role:{'Id':p['roles'][role]['container_id'],'Image':p['roles'][role]['config'],'State':{'Running':True,'Pid':11 if p is proofa else 12},'Mounts':[{'Type':'bind','Destination':'/socket','Source':root+'/'+p['slot']+'/'+role,'RW':True}]} for role in roles}
+                rows={role:{'Id':p['roles'][role]['container_id'],'Image':p['roles'][role]['config'],'State':{'Running':True,'Restarting':False,'Pid':11 if p is proofa else 12},'Mounts':[{'Type':'bind','Destination':'/socket','Source':root+'/'+p['slot']+'/'+role,'RW':True}]} for role in roles}
                 return ({'run':2,'attempt':1},rows,(True,True) if p is proofa else (False,False),{role:{'Id':p['roles'][role]['config'],'Config':{'Labels':{}}} for role in roles})
             oa,ob=observation(proofa),observation(proofb);actual_brokers={x[1]['broker']['Id']:copy.deepcopy(x[1]['broker']) for x in (oa,ob)};reads=[]
             class Common:
@@ -216,8 +216,26 @@ class NormalReceiveHeld(unittest.TestCase):
                 changed=copy.deepcopy(oa);changed[1]['review']['Mounts'].append({'Type':'bind','Destination':'/drone-vault','Source':'/foreign'})
                 with self.assertRaisesRegex(RuntimeError,'RESERVED_DESTINATION'):auth.enrollment_observation(proofa,proofb,changed,ob)
                 actual_brokers['blue-broker']['State']['Pid']=99
-                with self.assertRaisesRegex(RuntimeError,'ENROLLMENT_READBACK_DRIFT'):auth.enrollment_observation(proofa,proofb,oa,ob)
+                with self.assertRaisesRegex(RuntimeError,'ENROLLMENT_ACTIVE_BROKER_PROCESS'):auth.enrollment_observation(proofa,proofb,oa,ob)
                 actual_brokers['blue-broker']['State']['Pid']=11
+                # Complete rows, only outer list order may vary.
+                extra={'Type':'bind','Destination':'/pg','Source':root+'/pg-socket','RW':False,'Propagation':'rprivate'}
+                oa[1]['broker']['Mounts'].append(extra)
+                actual_brokers['blue-broker']['Mounts']=list(reversed(copy.deepcopy(oa[1]['broker']['Mounts'])))
+                self.assertEqual(auth.enrollment_observation(proofa,proofb,oa,ob),out)
+                for key,value in [('RW',True),('RW',0),('Source','/foreign'),('Propagation','shared'),('Mode','ro')]:
+                    actual_brokers['blue-broker']['Mounts']=list(reversed(copy.deepcopy(oa[1]['broker']['Mounts'])))
+                    actual_brokers['blue-broker']['Mounts'][0][key]=value
+                    with self.subTest(key=key,value=value),self.assertRaisesRegex(RuntimeError,'ENROLLMENT_ACTIVE_BROKER_MOUNTS'):auth.enrollment_observation(proofa,proofb,oa,ob)
+                actual_brokers['blue-broker']['Mounts']=copy.deepcopy(oa[1]['broker']['Mounts'])*2
+                with self.assertRaisesRegex(RuntimeError,'ENROLLMENT_ACTIVE_BROKER_MOUNTS'):auth.enrollment_observation(proofa,proofb,oa,ob)
+                actual_brokers['blue-broker']['Mounts']=copy.deepcopy(oa[1]['broker']['Mounts'])
+                actual_brokers['green-broker']['State']['Restarting']=True
+                with self.assertRaisesRegex(RuntimeError,'ENROLLMENT_RETAINED_BROKER_RESTART'):auth.enrollment_observation(proofa,proofb,oa,ob)
+                actual_brokers['green-broker']['State']['Restarting']=False
+                for late,reason in [(('marker-absent',(11,1,1)),'NAMESPACE_CLASS'),(('namespace-path-absent',(11,2,1)),'PROCESS_IDENTITY')]:
+                    with patch.dict(en,{'namespace_absence':__import__('unittest').mock.Mock(side_effect=[('namespace-path-absent',(11,1,1)),late])}):
+                        with self.assertRaisesRegex(RuntimeError,'ENROLLMENT_ACTIVE_'+reason):auth.enrollment_observation(proofa,proofb,oa,ob)
                 with patch.dict(en,{'namespace_absence':lambda _:need(False,'READINESS_NAMESPACE_PRESENT')}):
                     with self.assertRaisesRegex(RuntimeError,'READINESS_NAMESPACE_PRESENT'):auth.enrollment_observation(proofa,proofb,oa,ob)
             prof_tree=ast.parse((members/'normal_builder.py').read_text())
