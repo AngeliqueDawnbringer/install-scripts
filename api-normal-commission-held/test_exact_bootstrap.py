@@ -1,11 +1,11 @@
 """Disposable current wrapper unpack, no main call or production host."""
 import hashlib,os,pathlib,subprocess,tempfile,types,unittest
 ROOT=pathlib.Path(__file__).resolve().parent
-WRAPPER_SHA='c31019c550a9d345d9095b7a80a45e5635313d6d13b10002921128c2ac06b03f'
+WRAPPER_SHA='fb0cff03fcf8ba06646f364b68660204d2226c28a720328b96006a1ae629fb60'
 def sha(b):return hashlib.sha256(b).hexdigest()
 class Tests(unittest.TestCase):
- def test_exact_v16_protected_legacy_outer_pins(self):
-    # Test-only explicit source; hash must match approved V16 bytes before shell execution.
+ def test_exact_v17_protected_legacy_outer_pins(self):
+    # Test-only explicit source; hash must match approved V17 bytes before shell execution.
     path=pathlib.Path(os.environ.get('DAWN_TEST_INSTALLER_PATH',str(ROOT.parent/'install-app-route.sh')))
     source=path.read_bytes();self.assertEqual(sha(source),WRAPPER_SHA)
     self.assertTrue(source.endswith(b'main "$@"\n'))

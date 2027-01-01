@@ -72,32 +72,36 @@ def final_reproof(initial,layout,observe):
     stage('NORMAL_LAYOUT_VALIDATION');final_layout=N.normal_observation(final_obs)
     stage('NORMAL_LAYOUT_REPROOF');N.need(F.raw(layout)==F.raw(final_layout),'FINAL_LAYOUT')
 
-def retained_diagnostic(builder,target,before,selected=None):
+def retained_diagnostic(builder,target,before,selected=None,*,active=False):
     # Preserve the legacy complete immutable carrier search and uniqueness.
     # Only normal read-only caller uses this; never replace the old optional
     # adopter's implementation. All role identity/health/signed checks remain.
+    N.need(type(active) is bool,'PAIR')
+    side='ACTIVE' if active else 'RETAINED'
+    expected=(True,True) if active else (False,False)
     import broker_mounts as B
     from api_route_authority_v3 import API_POLICY
     ignored=(ValueError,TypeError,KeyError,IndexError,RuntimeError)
     operational=(OSError,subprocess.CalledProcessError,subprocess.TimeoutExpired)
-    N.need(selected==before.get('active') and target==before.get('previous') and target!=selected,'INACTIVE_NOT_SELECTED')
+    if active:N.need(selected==before.get('active')==target and target in ('blue','green'),'ROUTE')
+    else:N.need(selected==before.get('active') and target==before.get('previous') and target!=selected,'INACTIVE_NOT_SELECTED')
     try:ids=builder._named(target)
-    except ignored+operational:N.need(False,'RETAINED_NAMED_READ')
-    N.need(bool(ids),'RETAINED_NAMES_EMPTY')
+    except ignored+operational:N.need(False,side+'_NAMED_READ')
+    N.need(bool(ids),side+'_NAMES_EMPTY')
     try:
         rows=builder.docker('image','ls','--digests','--no-trunc','--format','{{json .}}',API_POLICY['carrier']).splitlines()
-        N.need(0<len(rows)<=128,'RETAINED_CARRIER_LIST');refs=set()
+        N.need(0<len(rows)<=128,side+'_CARRIER_LIST');refs=set()
         for line in rows:
-            x=builder_strict(line);N.need(x['Repository']==API_POLICY['carrier'],'RETAINED_CARRIER_LIST');d=x['Digest']
+            x=builder_strict(line);N.need(x['Repository']==API_POLICY['carrier'],side+'_CARRIER_LIST');d=x['Digest']
             if d=='<none>':continue
-            N.need(re.fullmatch('sha256:[a-f0-9]{64}',d),'RETAINED_CARRIER_LIST');refs.add(API_POLICY['carrier']+'@'+d)
-    except ignored+operational:N.need(False,'RETAINED_CARRIER_LIST')
+            N.need(re.fullmatch('sha256:[a-f0-9]{64}',d),side+'_CARRIER_LIST');refs.add(API_POLICY['carrier']+'@'+d)
+    except ignored+operational:N.need(False,side+'_CARRIER_LIST')
     matches=[];reasons=set();matching=0
     for ref in sorted(refs):
         # Legacy reads the actual carrier/label map outside the candidate
         # skip block; failure here is still terminal, not a skipped carrier.
         try:carrier=builder.a.inspect('image',ref);labels=carrier['Config']['Labels']
-        except ignored+operational:N.need(False,'RETAINED_CARRIER_INSPECT')
+        except ignored+operational:N.need(False,side+'_CARRIER_INSPECT')
         try:
             body=base64.b64decode(labels['net.dawn.release'],validate=True);doc=builder_strict(body)
             if doc['version']!=before['versions'][target]:continue
@@ -106,14 +110,16 @@ def retained_diagnostic(builder,target,before,selected=None):
         try:
             roles={r:{'manifest':doc['images'][int(r=='broker')],'config':before['ids'][target][int(r=='broker')],'container_id':ids[r]} for r in B.ROLES}
             proof={'slot':target,'revision':doc['sha'],'carrier_ref':ref,'carrier_config':carrier['Id'],'payload_sha256':sha(body),'roles':roles}
-            _,_,jobs,_=builder.a.signed_inactive_observation(proof,before,selected);N.need(jobs==(False,False),'RETAINED_SINGLETON_STATE');matches.append(proof)
-        except operational:N.need(False,'RETAINED_MATCHING_IO')
+            jobs=(builder.a.signed(proof)[2] if active else builder.a.signed_inactive_observation(proof,before,selected)[2])
+            N.need(jobs==expected,'RETAINED_SINGLETON_STATE');matches.append(proof)
+        except operational:N.need(False,side+'_MATCHING_IO')
         except ignored as failure:reasons.add(A.retained_reason(failure))
     if len(matches)==1:return matches[0]
-    N.need(len(matches)==0,'RETAINED_AMBIGUOUS_MATCH')
-    N.need(matching>0,'RETAINED_NO_VERSION_MATCH')
-    N.need(len(reasons)==1,'RETAINED_MULTIPLE_REJECTION_REASONS')
-    N.need(False,next(iter(reasons)))
+    N.need(len(matches)==0,side+'_AMBIGUOUS_MATCH')
+    N.need(matching>0,side+'_NO_VERSION_MATCH')
+    N.need(len(reasons)==1,side+'_MULTIPLE_REJECTION_REASONS')
+    reason=next(iter(reasons))
+    N.need(False,side+'_SINGLETON_STATE' if reason=='RETAINED_SINGLETON_STATE' else reason)
 
 
 def builder_strict(raw):
@@ -152,7 +158,7 @@ def normal_check_locked(base,fresh,roll,legacy,adapter,authority_module,builder_
         stage('OBSERVE_SOURCE_CUSTODY');source_stable();N.need(fresh.fresh_edge_identity(adapter)==edge,'EDGE_SOURCE')
         stage('OBSERVE_STATE_READ');s=ops.read();N.need(adapter.raw(s)==adapter.raw(adapter.strict(before)),'STATE')
         stage('OBSERVE_EDGE_VECTOR');vector=ops.pair()[0];N.need(vector['api']==s['active'],'ROUTE')
-        stage('OBSERVE_ACTIVE_PROOF');active=builder.retained(s['active'],s,active=True);N.need(active is not None,'PAIR')
+        stage('OBSERVE_ACTIVE_PROOF');active=retained_diagnostic(builder,s['active'],s,vector['api'],active=True);N.need(active is not None,'PAIR')
         stage('OBSERVE_RETAINED_PROOF');retained=retained_diagnostic(builder,s['previous'],s,vector['api']);N.need(retained is not None,'PAIR')
         stage('OBSERVE_ACTIVE_HEALTH');builder.verify_active(active)
         stage('OBSERVE_SIGNED_ACTIVE_JOBS');active_signed=authority.signed_observation(active);av,_,aj,_=active_signed

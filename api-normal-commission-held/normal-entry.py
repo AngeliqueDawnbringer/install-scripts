@@ -11,10 +11,10 @@ def need(ok):
 def sha(b):return hashlib.sha256(b).hexdigest()
 def load(name,path,b):
  need(name not in sys.modules);m=types.ModuleType(name);m.__file__=str(path);sys.modules[name]=m;exec(compile(b,str(path),'exec'),m.__dict__);return m
-NORMAL_MEMBERS={'capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'first_target.py': '3f913c447f37a8391adf4220a73eea62f2211ae488f3b406c1c8af9c8ac36069', 'legacy-loader.py': '53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088', 'legacy-receive-base.py': '5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46', 'legacy-receive-fresh.py': 'b9aa7022112a75fdc48c77ea1458a3bab5858cf0ae517df604bbe19d7409d329', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760', 'normal_apply.py': 'c2ff2e30cfe9359a41f433c94d46802fc5e3c44f65c65af0bf4ada6e202f7e1f', 'normal_authority.py': 'ab71c9c26dfbb7976d296781b9391d4fc2428c9713f5235b797ac478912a224d', 'normal_builder.py': 'f67fd064329334b65fa89cc66a42740ecc78117f92daf177d3790d914cfd0206', 'normal_plan.py': '2d90ba3dd19aa379fb4888032fa7bf343487927f97f8056b8b241ee0d6fa9f98', 'normal_receive.py': '671bdfa3ac13f09c8299419c967e70b072b1073977e22614e69741936568d8c2', 'normal_runtime.py': 'c557d62856f420632483034000b2c514e80d0ff1aa4cc11f59edb88f82cb8963', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb'}
-NORMAL_PACKAGE_SHA='0de096881d9e6c1adfac3520898af0f617e6ca0fd57eea696d991073db4f43b4'
-NORMAL_SOURCE_SHA='90bb626770fecda18456c03e510362b8067353b06becdb502165bccb62cc1715'
-NORMAL_ADOPT_SHA='7394a0655251d183f563dd70fb3f1e0ae0f868976c2ee64647900e4940cda673'
+NORMAL_MEMBERS={'capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'first_target.py': '3f913c447f37a8391adf4220a73eea62f2211ae488f3b406c1c8af9c8ac36069', 'legacy-loader.py': '53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088', 'legacy-receive-base.py': '5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46', 'legacy-receive-fresh.py': 'b9aa7022112a75fdc48c77ea1458a3bab5858cf0ae517df604bbe19d7409d329', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760', 'normal_apply.py': 'c2ff2e30cfe9359a41f433c94d46802fc5e3c44f65c65af0bf4ada6e202f7e1f', 'normal_authority.py': 'ab71c9c26dfbb7976d296781b9391d4fc2428c9713f5235b797ac478912a224d', 'normal_builder.py': 'f67fd064329334b65fa89cc66a42740ecc78117f92daf177d3790d914cfd0206', 'normal_plan.py': '2d90ba3dd19aa379fb4888032fa7bf343487927f97f8056b8b241ee0d6fa9f98', 'normal_receive.py': '2a205fac2df0dbd568d02df9f7c8c6f5b5a8bc74ef998f84b659ea407dd2bdaf', 'normal_runtime.py': 'c557d62856f420632483034000b2c514e80d0ff1aa4cc11f59edb88f82cb8963', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb'}
+NORMAL_PACKAGE_SHA='71a7a2888fc779031c680b7510f55b0c1e0ebadcd330ad35855f8d955ac66a5d'
+NORMAL_SOURCE_SHA='7541454b0100eefc6ddffbc9cec80638031032bd2cd012de763e3a738562e605'
+NORMAL_ADOPT_SHA='c42b6467d905824a1b8eb0d9b14046e5f87ab840c21f6905744d971143e0b05e'
 ADOPT_READY=False
 NORMAL_PREFETCH_SHA='1db4fd919db499c84c45de34f1d3ff6db54572df2f2e704d5a9afcb45a5ae7ff'
 CURRENT_STAGE='ENTRY'
@@ -39,7 +39,9 @@ def verify_commission_bytes(base,normal):
  need(sha(source)==NORMAL_SOURCE_SHA and sha(adopt)==NORMAL_ADOPT_SHA and sha(prefetch)==NORMAL_PREFETCH_SHA)
  return nfiles,receipt,source,adopt,prefetch
 
-def run_verified(root,runner):
+def run_verified(root,runner,command):
+ need(command in ('--check','--commission'))
+ if command=='--commission' and ADOPT_READY is not True:raise SystemExit('HOLD_API_NORMAL_SOURCE_COMMISSION_NOT_AUTHORIZED')
  stage('FIXED_PACKAGE_CUSTODY')
  # Exact existing temporary package root (validated by existing checker).
  folder=root/'fresh-receive';need(root.parent==P('/root') and root.name.startswith('.dawn-route-app.') and root.resolve(strict=True)==root and stat.S_IMODE(root.lstat().st_mode)==0o700 and root.lstat().st_uid==0)
@@ -80,7 +82,7 @@ def run_verified(root,runner):
  need(T.READY is True and C.READY is True and T.RECEIPT_SHA==C.NORMAL_RECEIPT_SHA==NORMAL_RECEIPT_SHA and T.COMPOSE_BLOB==C.NORMAL_COMPOSE_BLOB)
  # Explicit future source transaction only. Current source check never
  # imports runtime or adopt module; never change a source/timer.
- if sys.argv[1:2]==['--commission']:
+ if command=='--commission':
   need(ADOPT_READY is True)
   for name in ('normal_apply','normal_runtime'):
    load(name,package/(name+'.py'),nfiles[name+'.py'])
@@ -111,7 +113,7 @@ def summary(result):
  t=result['target'];v=t['release']
  need(result['activation_authorized'] is False and result['publication_authorized'] is False and result['source_controller_applied'] is False and t['both_slots_adopted'] is False and t['activation_authorized'] is False and t['publication_authorized'] is False)
  return {'schema':'api-normal-receive-summary-v1','status':'PASS_API_NORMAL_READ_ONLY_RECEIVE','mode':result['mode'],'target_version':v['version'],'target_revision':v['revision'],'target_order':v['order'],'target_carrier_ref':v['carrier_ref'],'target_receipt_sha256':t['receipt_sha256'],'mount_plan_sha256':result['mount_plan_sha256'],'initial_state_sha256':result['initial_state_sha256'],'normal_package_sha256':NORMAL_PACKAGE_SHA,'normal_source_sha256':NORMAL_SOURCE_SHA,'activation_authorized':False,'publication_authorized':False,'source_controller_applied':False,'both_slots_adopted':False,'timer_started':False,'drone0_activation_authorized':False}
-def diagnostic(failure):
+def diagnostic(failure,command):
  m=sys.modules.get('normal_receive');phase=getattr(m,'CURRENT_STAGE',CURRENT_STAGE) if m is not None and CURRENT_STAGE=='VERIFIED_LOCAL_SOURCE_AND_TARGET' else CURRENT_STAGE
  if phase not in STAGE_CATEGORIES:phase='ENTRY'
  category=STAGE_CATEGORIES[phase]
@@ -119,6 +121,7 @@ def diagnostic(failure):
  kind=type(failure).__name__ if type(failure) in (RuntimeError,ValueError,TypeError,KeyError,FileNotFoundError,OSError,subprocess.CalledProcessError) else 'Exception'
  reasons={'EDGE_CHILD_READ','EDGE_INVARIANT_DRIFT','EDGE_PAIR_INVALID','EDGE_SOCKET_MEMBERS','SOURCE_DRIFT','EDGE_SOURCE','EDGE_SOURCE_DRIFT','STATE','PAIR','SIGNED_INCUMBENT','ROUTE','FINAL_OBSERVATION_SHAPE','FINAL_STATE','FINAL_ACTIVE','FINAL_RETAINED','FINAL_SOURCE','FINAL_SNAPSHOT','FINAL_ACTIVE_MOUNTS','FINAL_RETAINED_MOUNTS','FINAL_SELECTED','FINAL_ACTIVE_JOBS','FINAL_RETAINED_JOBS','FINAL_ENROLLMENT','FINAL_PAIR','FINAL_LAYOUT','TARGET_CLOCK_DRIFT','SNAPSHOT_SHA','SNAPSHOT_DRIFT','BROKER_PROCESS','BROKER_ROOT_DRIFT','BROKER_PROCESS_DRIFT','READINESS_NAMESPACE_UNSAFE','READINESS_NAMESPACE_PRESENT','READINESS_NAMESPACE_DRIFT','ENROLLMENT_READBACK_DRIFT','ROLE_SET','SNAPSHOT','RESERVED_DESTINATION','RESERVED_VAULT_SOURCE','RESERVED_BROKER_SOURCE','BROKER_UID','STICKY_HOLD','PENDING_SINGLETON_CHECKPOINT','OBSERVATION','ENROLLMENT_UNKNOWN_OR_ACTIVE','JOBS','PAIR_ID','MOUNT_DESTINATION','SIGNED_BROKER_LABEL','BROKER_ID','BROKER_PID','RETAINED_NAMED_READ','RETAINED_NAMES_EMPTY','RETAINED_CARRIER_LIST','RETAINED_CARRIER_INSPECT','RETAINED_MATCHING_IO','RETAINED_SINGLETON_STATE','RETAINED_AMBIGUOUS_MATCH','RETAINED_NO_VERSION_MATCH','RETAINED_MULTIPLE_REJECTION_REASONS','RETAINED_MATCHING_REJECTED','SIGNED_CLOCK','SIGNED_PROOF_SCOPE','SIGNED_CARRIER_ID','SIGNED_DIGEST_ASSOCIATION','SIGNED_LABEL_BOUND','SIGNED_PAYLOAD','SIGNED_SIGNATURE','SIGNED_JSON','SIGNED_AUDIENCE','SIGNED_IMAGE_DIGESTS','SIGNED_ROLE_CLOSURE','SIGNED_IMAGE_IDENTITY','SIGNED_IMAGE_SOURCE','SIGNED_PROCESS_IDENTITY','SIGNED_ROLE_COMMAND','SIGNED_JOB_SHAPE','SIGNED_DUPLICATE_CONTAINER','SIGNED_OWNED_ROLE','SIGNED_HTTP_HEALTH','SIGNED_SINGLETON_STATE','SIGNED_JOBS_SHAPE','SIGNED_SOCKET_MOUNT','SIGNED_OTHER_REJECTED','SIGNED_CARRIER_INSPECT'}
  reasons|={'INACTIVE_NOT_SELECTED','INACTIVE_PREVIOUS','INACTIVE_STAGE_INTENT','INACTIVE_SIGNED_ORDER','INACTIVE_VERIFY_MODE','PREFETCH_FINAL_PAIR','INCUMBENT_ONLY_MODE'}
+ reasons|={'ACTIVE_'+name for name in ('NAMED_READ','NAMES_EMPTY','CARRIER_LIST','CARRIER_INSPECT','MATCHING_IO','SINGLETON_STATE','AMBIGUOUS_MATCH','NO_VERSION_MATCH','MULTIPLE_REJECTION_REASONS')}
  reasons|={'ENROLLMENT_'+side+'_'+reason for side in ('ACTIVE','RETAINED') for reason in ('BROKER_ID','BROKER_PROCESS','BROKER_RESTART','BROKER_MOUNTS','NAMESPACE_CLASS','PROCESS_IDENTITY')}
  reasons|={prefix+role for prefix in ('SIGNED_CONTAINER_INSPECT_','SIGNED_IMAGE_INSPECT_','SIGNED_HTTP_HEALTH_','SIGNED_SOCKET_MOUNT_') for role in ('PUBLIC','BROKER','INTAKE','REVIEW','NOTIFY','OBSERVER','ISSUER')}
  raw_reason=str(failure) if type(failure) is RuntimeError else ''
@@ -127,17 +130,23 @@ def diagnostic(failure):
  mount_reasons={'SLOT','ROWS','ROW','ROW_SCOPE','BASELINE_SOCKET','ACTUAL_ROWS','ACTUAL_DUPLICATE','ACTUAL_PRIVATE','ACTUAL_MOUNT_MISMATCH'}
  if raw_reason.startswith('BROKER_MOUNT_') and raw_reason.removeprefix('BROKER_MOUNT_') in mount_reasons:detail='; reason='+raw_reason
  if type(failure) is ValueError and str(failure)=='API_FIRST_TARGET_SCOPE_HOLD':detail='; reason=FIRST_TARGET_SCOPE_HOLD'
- return 'HOLD_API_NORMAL_'+category+'; stage='+phase+detail+'; no apply, role, pointer or timer action' + ('; immutable cache may have been fetched' if sys.argv[1:2]==['--commission'] else '; no pull'),kind
-def main():
+ return 'HOLD_API_NORMAL_'+category+'; stage='+phase+detail+'; no apply, role, pointer or timer action' + ('; immutable cache may have been fetched' if command=='--commission' else '; no pull'),kind
+def main(args):
  if READY is not True or NORMAL_RECEIPT_SHA is None:raise SystemExit('HOLD_API_NORMAL_SIGNED_CONTRACT_REQUIRED')
- need('SELF_RAW' in globals() and 'SELF_SHA' in globals() and sha(SELF_RAW)==SELF_SHA and os.geteuid()==0 and sys.argv[1:] in (['--check'],['--check','--verbose'],['--check','--debug'],['--commission'],['--commission','--verbose'],['--commission','--debug']))
- if sys.argv[1]=='--commission' and ADOPT_READY is not True:raise SystemExit('HOLD_API_NORMAL_SOURCE_COMMISSION_NOT_AUTHORIZED')
+ need('SELF_RAW' in globals() and 'SELF_SHA' in globals() and sha(SELF_RAW)==SELF_SHA and os.geteuid()==0 and type(args) is tuple and args in (('--check',),('--check','--verbose'),('--check','--debug'),('--commission',),('--commission','--verbose'),('--commission','--debug')))
+ command=args[0]
+ if command=='--commission' and ADOPT_READY is not True:raise SystemExit('HOLD_API_NORMAL_SOURCE_COMMISSION_NOT_AUTHORIZED')
  os.umask(0o077);os.environ.clear();os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8')
- result=run_verified(P(__file__).absolute().parent.parent,subprocess.run)
- print(json.dumps(summary(result) if sys.argv[1]=='--check' else result,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False),flush=True)
-if __name__=='__main__':
- try:main()
+ result=run_verified(P(__file__).absolute().parent.parent,subprocess.run,command)
+ print(json.dumps(summary(result) if command=='--check' else result,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False),flush=True)
+def entrypoint():
+ # Preserve original validated invocation before authenticated loader code
+ # can replace global sys.argv. This never changes operational readiness.
+ args=tuple(sys.argv[1:]);command=args[0] if args else None
+ debug=args in (('--check','--debug'),('--commission','--debug'))
+ try:main(args)
  except Exception as failure:
-  message,kind=diagnostic(failure)
-  if sys.argv[1:]==['--debug']:print('DEBUG API_NORMAL_RECEIVE '+kind,flush=True)
+  message,kind=diagnostic(failure,command)
+  if debug:print('DEBUG API_NORMAL_RECEIVE '+kind,flush=True)
   raise SystemExit(message) from None
+if __name__=='__main__':entrypoint()

@@ -34,7 +34,9 @@ class Tests(unittest.TestCase):
  def inactive_observation(self,proof,state,selected):
     self.events.append('inactive-signed');self.assertEqual((proof,state,selected),(self.inactive,self.before,'blue'))
     return {},self.mounts,(False,False),{}
- def retained(self,builder,target,before,selected):
+ def retained(self,builder,target,before,selected,*,active=False):
+    if active:
+      self.events.append('active-search');self.assertEqual((target,before,selected),('blue',self.before,'blue'));return self.active
     self.events.append('retained-search');self.assertEqual((target,before,selected),('green',self.before,'blue'));return self.inactive
  def run_receive(self,incumbent_only=False):
     def target(*args):
@@ -45,7 +47,7 @@ class Tests(unittest.TestCase):
  def test_prefetch_and_full_packet_same_authenticated_inactive_scope(self):
     pre=self.run_receive(True)
     self.assertEqual(pre['schema'],'api-normal-cache-preflight-v1');self.assertNotIn('target',self.events);self.assertEqual(self.events.count('retained-search'),2);self.assertEqual(self.events.count('inactive-signed'),2)
-    self.assertLess(self.events.index('OBSERVE_EDGE_VECTOR'),self.events.index('retained-search'))
+    self.assertLess(self.events.index('OBSERVE_EDGE_VECTOR'),self.events.index('active-search'));self.assertLess(self.events.index('active-search'),self.events.index('retained-search'))
     self.events.clear();out=self.run_receive(False)
     self.assertEqual(out['schema'],'api-normal-stage-authority-v1');self.assertEqual(out['source'],pre['source']);self.assertEqual(out['initial_state_sha256'],pre['initial_state_sha256']);self.assertEqual(out['mount_plan_sha256'],pre['mount_plan_sha256'])
     self.assertEqual(self.events.count('target'),2);self.assertEqual(self.events.count('retained-search'),2)

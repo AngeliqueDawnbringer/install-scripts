@@ -72,11 +72,26 @@ class Tests(unittest.TestCase):
  def test_explicit_commission_held_before_bootstrap(self):
     m=self.m;m.SELF_RAW=self.raw;m.SELF_SHA=sha(self.raw)
     with patch.object(m.os,'geteuid',return_value=0),patch.object(m.sys,'argv',[m.__file__,'--commission']),patch.object(m,'run_verified',side_effect=AssertionError('host read')):
-        with self.assertRaisesRegex(SystemExit,'SOURCE_COMMISSION_NOT_AUTHORIZED'):m.main()
+        with self.assertRaisesRegex(SystemExit,'SOURCE_COMMISSION_NOT_AUTHORIZED'):m.main(('--commission',))
  def test_readonly_dispatch_synthetic_exact_summary(self):
     m=self.m;m.SELF_RAW=self.raw;m.SELF_SHA=sha(self.raw)
     receipt=json.loads((ROOT/'normal-controller-v1/normal-target-receipt.json').read_bytes())
     t=dict(release=dict(version=receipt['version'],revision=receipt['revision'],order=[receipt['run'],receipt['attempt']],carrier_ref=receipt['carrier']['name']+'@'+receipt['carrier']['digest']),receipt_sha256=m.NORMAL_RECEIPT_SHA,both_slots_adopted=False,activation_authorized=False,publication_authorized=False)
     result=dict(target=t,mode='NORMAL_UPGRADE',mount_plan_sha256='a'*64,initial_state_sha256='b'*64,activation_authorized=False,publication_authorized=False,source_controller_applied=False)
-    with patch.object(m.os,'geteuid',return_value=0),patch.object(m.os,'umask'),patch.object(m.os,'environ',{}),patch.object(m.sys,'argv',[m.__file__,'--check']),patch.object(m,'run_verified',return_value=result),contextlib.redirect_stdout(io.StringIO()) as out:m.main()
-    s=json.loads(out.getvalue());self.assertEqual(s['normal_package_sha256'],m.NORMAL_PACKAGE_SHA);self.assertEqual(s['normal_source_sha256'],m.NORMAL_SOURCE_SHA);self.assertFalse(s['source_controller_applied'])
+    expected=m.summary(result);result['private_internal_packet_sentinel']={'private':'raw data'};calls=[]
+    def clobber(root,runner,command):
+        calls.append(command);m.sys.argv=['candidate-roll.py','api'];return result
+    for args in (('--check',),('--check','--verbose'),('--check','--debug')):
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m.os,'umask'),patch.object(m.os,'environ',{}),patch.object(m.sys,'argv',[m.__file__,*args]),patch.object(m,'run_verified',side_effect=clobber),contextlib.redirect_stdout(io.StringIO()) as out:m.entrypoint()
+        actual=json.loads(out.getvalue());self.assertEqual(actual,expected);self.assertNotIn('private_internal_packet_sentinel',out.getvalue());self.assertFalse(actual['source_controller_applied'])
+    self.assertEqual(calls,['--check']*3)
+    # Both direct helper and actual CLI reject uncommissioned operation before
+    # package/host reads, irrespective of ambient argv or debug mode.
+    for args in (('--commission',),('--commission','--debug')):
+        with patch.object(m.os,'geteuid',return_value=0),patch.object(m.sys,'argv',[m.__file__,*args]),patch.object(m,'run_verified',side_effect=AssertionError('host read')),self.assertRaisesRegex(SystemExit,'SOURCE_COMMISSION_NOT_AUTHORIZED'):m.entrypoint()
+    with self.assertRaisesRegex(SystemExit,'SOURCE_COMMISSION_NOT_AUTHORIZED'):m.run_verified(Path('/not-used'),None,'--commission')
+    # The actual helper and main consume only explicit captured command,
+    # never global argv after authenticated loader imports.
+    for name in ('main','run_verified'):
+        node=next(n for n in ast.parse(self.raw).body if isinstance(n,ast.FunctionDef) and n.name==name)
+        self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr=='argv' for n in ast.walk(node)))

@@ -7,7 +7,7 @@ import hashlib,json,os,pathlib,re,stat,subprocess,sys,time,types
 P=pathlib.Path
 ROOT=P('/var/lib/dawn-rollout/api');SOURCE=ROOT/'roll.py';PACKAGE=ROOT/'normal-controller-v1';LEGACY=ROOT/'typed-controller-v1'
 READY=False
-NORMAL_PACKAGE_SHA='0de096881d9e6c1adfac3520898af0f617e6ca0fd57eea696d991073db4f43b4'
+NORMAL_PACKAGE_SHA='71a7a2888fc779031c680b7510f55b0c1e0ebadcd330ad35855f8d955ac66a5d'
 NORMAL_RECEIPT_SHA='7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'
 NORMAL_SELF_SHA=None
 LEGACY_LOADER_SHA='53aef2b6e13b4156fbe57e9062bf0b8c64eb6bf39dd08c36337d4da31944b088'

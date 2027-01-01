@@ -10,8 +10,8 @@ import normal_receive as R
 import normal_runtime as U
 import runtime_adapter as L
 READY=False
-NORMAL_SOURCE_SHA='90bb626770fecda18456c03e510362b8067353b06becdb502165bccb62cc1715'
-NORMAL_PACKAGE_SHA='0de096881d9e6c1adfac3520898af0f617e6ca0fd57eea696d991073db4f43b4'
+NORMAL_SOURCE_SHA='7541454b0100eefc6ddffbc9cec80638031032bd2cd012de763e3a738562e605'
+NORMAL_PACKAGE_SHA='71a7a2888fc779031c680b7510f55b0c1e0ebadcd330ad35855f8d955ac66a5d'
 NORMAL_RECEIPT_SHA='7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'
 def need(ok,name):N.need(ok,name)
 def sha(b):return U.sha(b)
