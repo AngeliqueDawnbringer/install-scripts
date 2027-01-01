@@ -28,6 +28,7 @@ class Tests(unittest.TestCase):
     snap=fixture()['snapshot'];raw=json.dumps(snap).encode();reads=[]
     module=types.SimpleNamespace(Authority=Common,ROOT=Path('/fixed'),read=lambda p,*a:(reads.append(p.name),raw if p.name=='runtime.json' else hashlib.sha256(raw).hexdigest().encode())[1],strict=json.loads)
     locks=[];a=A.build_authority(module,lambda p:locks.append(p),None)
+    fake_signed=patch.object(a,'signed',side_effect=lambda p,**kw:Common.signed(a,p));fake_signed.start();self.addCleanup(fake_signed.stop)
     self.assertFalse(hasattr(a,'owner_pin'));self.assertFalse(hasattr(a,'broker_host_custody'));self.assertFalse(hasattr(a,'broker_stage_bound'))
     self.assertEqual(a.broker_snapshot(),snap);self.assertEqual(reads,['runtime.json','runtime.sha256','runtime.json','runtime.sha256'])
     f=fixture()

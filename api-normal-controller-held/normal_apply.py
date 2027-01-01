@@ -52,6 +52,11 @@ def stage_and_promote(packet,ops,builder,controller,profile_verify):
     F.same(initial,ops.observe_normal_pair())
     intent=deepcopy(before);intent['stage_intent']={'schema':'api-normal-inactive-stage-v1','slot':target,'control_order':list(release['order']),'revision':release['revision'],'active_proof_sha256':F.sha(old),'retained':deepcopy(retained),'mount_plan_sha256':F.sha(layout)}
     if intent.get('previous')==target:intent['previous']=None
+    # The current active signed healthy slot, not the rejected target,
+    # is the rollback anchor. Check existing direct/front proof before
+    # irreversible inactive replacement.
+    builder.a.health(old)
+    N.need(controller.pair_fence(ops)['api']==old['slot'] and F.raw(controller.read(ops))==F.raw(before),'ACTIVE_ANCHOR_DRIFT')
     request_absent(ops);controller.cas(ops,before,intent)
     request_absent(ops)
     # Exact legacy mounts; never append broker_mounts.mount_options().

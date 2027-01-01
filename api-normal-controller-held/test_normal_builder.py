@@ -1,4 +1,4 @@
-import unittest,json
+import unittest,json,copy
 from types import SimpleNamespace
 from unittest.mock import patch,Mock
 from pathlib import Path
@@ -44,27 +44,47 @@ class Tests(unittest.TestCase):
   with self.assertRaises(ValueError):V.normal_incumbent_profile(authority,proof)
   self.labels.pop('net.dawn.broker-capability')
   self.assertEqual(V.normal_incumbent_profile(authority,proof),'legacy')
- def test_actual_create_uses_signed_both_opts_and_cmd(self):
+ def create_fixture(self):
   with self.pins():target=self.resolve()
   release=target['release'];slot='green';layout=self.layout;opts=['--memory','192m','--mount','type=bind,src=/var/lib/dawn-api/pg-socket,dst=/pg,readonly']
   retained={'slot':slot,'roles':{r:dict(container_id=format(i+1,'064x'),config=release['broker_config' if r=='broker' else 'api_config']) for i,r in enumerate(B.ROLES)}}
   old={r:x['container_id'] for r,x in retained['roles'].items()}
-  rows={r:dict(Id=cid,Image=retained['roles'][r]['config'],State=dict(Running=False)) for r,cid in old.items()}
-  ops=SimpleNamespace(checked=lambda:None)
-  auth=SimpleNamespace(signed=lambda p:({},rows,(False,False)),inspect=lambda _,id:next(x for x in rows.values() if x['Id']==id))
+  rows={r:dict(Id=cid,Image=retained['roles'][r]['config'],Name='/fixture-'+r,Config=dict(Labels={}),Mounts=layout[r]['Mounts'],State=dict(Running=False,Pid=0,Restarting=False,Status='exited')) for r,cid in old.items()}
+  ops=SimpleNamespace(checked=lambda:None,read=lambda:{},pair=lambda:({'api':'blue'},None,None))
+  auth=SimpleNamespace(signed_inactive_observation=lambda *a,**kw:({},rows,(False,False),{}),inspect=lambda _,id:next(x for x in rows.values() if x['Id']==id))
   leg=SimpleNamespace(options=lambda *a,**kw:(opts,['old-command']),snapshot=lambda:layout)
   obj=V.NormalBuilder(ops,auth,leg,self.raw,None);obj.normal_slot=slot;obj.bound=target;obj.layout=layout;obj._named=lambda _:old
   obj.gate=lambda:None;obj.verify_normal_release=lambda v:True;obj.normal_created_rows=lambda *a:{}
   calls=[]
   def docker(*args,**kw):
-   if args[0]=='create':calls.append(args);return (format(100+len(calls),'064x')+'\n').encode()
+   calls.append(args)
+   if args[0]=='create':return (format(100+len(calls),'064x')+'\n').encode()
    return b''
   obj.docker=docker
-  result=obj.create_stopped(slot,release,retained,lambda r,o:obj.exact_normal_options(r,o,layout,target))
+  invoke=lambda:obj.create_stopped(slot,release,retained,lambda r,o:obj.exact_normal_options(r,o,layout,target))
+  return obj,auth,rows,calls,invoke
+ def test_actual_create_uses_signed_both_opts_and_cmd(self):
+  obj,auth,rows,calls,invoke=self.create_fixture();result=invoke()
   self.assertEqual(len(result),7)
-  for role,args in zip(B.ROLES,calls):
+  for role,args in zip(B.ROLES,[a for a in calls if a[0]=='create']):
    self.assertEqual(args[-len(P.COMMANDS[role]):],P.COMMANDS[role]);self.assertEqual(args[args.index('--memory')+1],str(P.MEMORY[role]//1048576)+'m')
   self.assertFalse(any('old-command' in a for a in calls))
+ def test_late_singleton_status_drift_never_deletes_that_role(self):
+  for role in V.JOBS:
+   for status in ('created','removing','dead','nonsense',None):
+    for drift_read in (1,2):
+     with self.subTest(role=role,status=status,drift_read=drift_read):
+      obj,auth,rows,calls,invoke=self.create_fixture();cid=rows[role]['Id'];original=auth.inspect;reads=0
+      def inspect(kind,ident):
+       nonlocal reads
+       row=copy.deepcopy(original(kind,ident))
+       if ident==cid:
+        reads+=1
+        if reads==drift_read:row['State']['Status']=status
+       return row
+      auth.inspect=inspect
+      with self.assertRaisesRegex(RuntimeError,'INACTIVE_PROCESS_STATE|RETAINED_STOP'):invoke()
+      self.assertNotIn(('rm',cid),calls);self.assertFalse(any(a[0]=='create' for a in calls))
  def test_builder_hard_off(self):
   obj=V.NormalBuilder(None,None,None,b'',None)
   with self.assertRaises(RuntimeError):obj.gate()

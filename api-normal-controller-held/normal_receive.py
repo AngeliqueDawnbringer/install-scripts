@@ -1,3 +1,4 @@
+import base64,re,subprocess
 """Held actual #116 integration seam. Not an enabled entrypoint."""
 from copy import deepcopy
 import hashlib
@@ -29,6 +30,55 @@ def validate_bound_target(receipt,verified_target,incumbent_order):
     N.need(verified_target.get('activation_authorized') is False and verified_target.get('publication_authorized') is False and R.order(verified_target['release']['order'])>R.order(incumbent_order),'TARGET_ORDER')
     return deepcopy(verified_target)
 
+def retained_diagnostic(builder,target,before,selected=None):
+    # Preserve the legacy complete immutable carrier search and uniqueness.
+    # Only normal read-only caller uses this; never replace the old optional
+    # adopter's implementation. All role identity/health/signed checks remain.
+    import broker_mounts as B
+    from api_route_authority_v3 import API_POLICY
+    ignored=(ValueError,TypeError,KeyError,IndexError,RuntimeError)
+    operational=(OSError,subprocess.CalledProcessError,subprocess.TimeoutExpired)
+    N.need(selected==before.get('active') and target==before.get('previous') and target!=selected,'INACTIVE_NOT_SELECTED')
+    try:ids=builder._named(target)
+    except ignored+operational:N.need(False,'RETAINED_NAMED_READ')
+    N.need(bool(ids),'RETAINED_NAMES_EMPTY')
+    try:
+        rows=builder.docker('image','ls','--digests','--no-trunc','--format','{{json .}}',API_POLICY['carrier']).splitlines()
+        N.need(0<len(rows)<=128,'RETAINED_CARRIER_LIST');refs=set()
+        for line in rows:
+            x=builder_strict(line);N.need(x['Repository']==API_POLICY['carrier'],'RETAINED_CARRIER_LIST');d=x['Digest']
+            if d=='<none>':continue
+            N.need(re.fullmatch('sha256:[a-f0-9]{64}',d),'RETAINED_CARRIER_LIST');refs.add(API_POLICY['carrier']+'@'+d)
+    except ignored+operational:N.need(False,'RETAINED_CARRIER_LIST')
+    matches=[];reasons=set();matching=0
+    for ref in sorted(refs):
+        # Legacy reads the actual carrier/label map outside the candidate
+        # skip block; failure here is still terminal, not a skipped carrier.
+        try:carrier=builder.a.inspect('image',ref);labels=carrier['Config']['Labels']
+        except ignored+operational:N.need(False,'RETAINED_CARRIER_INSPECT')
+        try:
+            body=base64.b64decode(labels['net.dawn.release'],validate=True);doc=builder_strict(body)
+            if doc['version']!=before['versions'][target]:continue
+        except ignored:continue
+        matching+=1
+        try:
+            roles={r:{'manifest':doc['images'][int(r=='broker')],'config':before['ids'][target][int(r=='broker')],'container_id':ids[r]} for r in B.ROLES}
+            proof={'slot':target,'revision':doc['sha'],'carrier_ref':ref,'carrier_config':carrier['Id'],'payload_sha256':sha(body),'roles':roles}
+            _,_,jobs,_=builder.a.signed_inactive_observation(proof,before,selected);N.need(jobs==(False,False),'RETAINED_SINGLETON_STATE');matches.append(proof)
+        except operational:N.need(False,'RETAINED_MATCHING_IO')
+        except ignored as failure:reasons.add(A.retained_reason(failure))
+    if len(matches)==1:return matches[0]
+    N.need(len(matches)==0,'RETAINED_AMBIGUOUS_MATCH')
+    N.need(matching>0,'RETAINED_NO_VERSION_MATCH')
+    N.need(len(reasons)==1,'RETAINED_MULTIPLE_REJECTION_REASONS')
+    N.need(False,next(iter(reasons)))
+
+
+def builder_strict(raw):
+    # Exact legacy strict JSON parser, not a permissive replacement.
+    import runtime_adapter as L
+    return L.strict(raw)
+
 def normal_check(base,fresh,roll,legacy,adapter,authority_module,builder_module,root,local,adopter,run,clock,package_guard,receipt):
     # Only the exact internally authenticated signed normal receipt can enter.
     # This current source is deliberately hard-off; no user-supplied resolver.
@@ -58,15 +108,15 @@ def normal_check_locked(base,fresh,roll,legacy,adapter,authority_module,builder_
     def observe():
         source_stable();N.need(fresh.fresh_edge_identity(adapter)==edge,'EDGE_SOURCE')
         s=ops.read();N.need(adapter.raw(s)==adapter.raw(adapter.strict(before)),'STATE')
-        active=builder.retained(s['active'],s,active=True);retained=builder.retained(s['previous'],s)
-        N.need(active is not None and retained is not None,'PAIR')
-        builder.verify_active(active);av,_,aj=authority.signed(active);_,_,rj=authority.signed(retained)
-        N.need(aj==(True,True) and rj==(False,False) and R.order([av['run'],av['attempt']])<=R.order(s['order']),'SIGNED_INCUMBENT')
         vector=ops.pair()[0];N.need(vector['api']==s['active'],'ROUTE')
-        snap=ops.broker_snapshot();enrollment=authority.enrollment_absent(active,retained)
-        def mounts(p):
-            return {role:sorted(v,key=lambda row:row['Destination']) for role,v in authority.broker_stage_mounts(p).items()}
-        value={'state':s,'active':active,'retained':retained,'source':dict(manifest_sha256=expected['manifest_sha256'],marker_sha256=expected['marker_sha256'],water_sha256=expected['water_sha256'],pair_sha256=sha(expected_pair[0]),package_sha256=fresh.PACKAGE),'snapshot':snap,'active_mounts':mounts(active),'retained_mounts':mounts(retained),'selected':vector['api'],'active_jobs':[True,True],'retained_jobs':[False,False],'enrollment':enrollment}
+        active=builder.retained(s['active'],s,active=True);retained=retained_diagnostic(builder,s['previous'],s,vector['api'])
+        N.need(active is not None and retained is not None,'PAIR')
+        builder.verify_active(active);act=authority.signed_observation(active);ina=authority.signed_inactive_observation(retained,s,vector['api']);av,_,aj,_=act;_,_,rj,_=ina
+        N.need(aj==(True,True) and rj==(False,False) and R.order([av['run'],av['attempt']])<=R.order(s['order']),'SIGNED_INCUMBENT')
+        snap=ops.broker_snapshot();enrollment=authority.enrollment_observation(active,retained,act,ina)
+        def mounts(signed):
+            return {role:sorted(row['Mounts'],key=lambda m:m['Destination']) for role,row in signed[1].items()}
+        value={'state':s,'active':active,'retained':retained,'source':dict(manifest_sha256=expected['manifest_sha256'],marker_sha256=expected['marker_sha256'],water_sha256=expected['water_sha256'],pair_sha256=sha(expected_pair[0]),package_sha256=fresh.PACKAGE),'snapshot':snap,'active_mounts':mounts(act),'retained_mounts':mounts(ina),'selected':vector['api'],'active_jobs':[True,True],'retained_jobs':[False,False],'enrollment':enrollment}
         source_stable();N.need(fresh.fresh_edge_identity(adapter)==edge,'EDGE_SOURCE_DRIFT');lock();return value
     stage('SIGNED_INCUMBENT_AND_NORMAL_MOUNTS');initial=deepcopy(observe());layout=N.normal_observation(initial)
     # Exact signer/cache verification is separate and never called for
@@ -81,7 +131,7 @@ def normal_check_locked(base,fresh,roll,legacy,adapter,authority_module,builder_
         value=validate_bound_target(receipt,T.resolve(receipt,initial['state']['order'],authority.inspect,verify_key,lock,checked_clock),initial['state']['order'])
         lock();source_stable();return value
     stage('PINNED_NORMAL_TARGET_CACHE');target=resolve_target()
-    stage('FINAL_READBACK');F.same(initial,observe());F.same(layout,N.normal_observation(observe()));source_stable()
+    stage('FINAL_READBACK');final=observe();F.same(initial,final);F.same(layout,N.normal_observation(final));source_stable()
     N.need(fresh.fresh_edge_identity(adapter)==edge and base.pair_identity(ops.pair(),adapter.raw)==expected_pair[0],'FINAL_PAIR');source_stable();lock()
     # Exact target/cache may drift during final incumbent and Edge
     # callbacks. Re-resolve after those callbacks under the same OFDs,

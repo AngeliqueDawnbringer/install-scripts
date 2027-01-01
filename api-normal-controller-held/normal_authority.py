@@ -1,6 +1,6 @@
 """Held normal-only read authority. No owner pin, custody or mutation methods."""
 import hashlib
-import os,stat
+import os,stat,time
 from pathlib import Path
 from copy import deepcopy
 import normal_plan as N
@@ -51,6 +51,58 @@ def namespace_absence(pid):
         for _,_,fd,_ in reversed(held):os.close(fd)
         os.close(root)
 
+# Exact fixed verifier messages only. Never return arbitrary exception text.
+SIGNED_REASONS={
+ 'invalid verifier clock/flags':'SIGNED_CLOCK','API slot proof scope':'SIGNED_PROOF_SCOPE','carrier identity':'SIGNED_CARRIER_ID','immutable digest association':'SIGNED_DIGEST_ASSOCIATION','signed label bound':'SIGNED_LABEL_BOUND','payload identity':'SIGNED_PAYLOAD','signature failed':'SIGNED_SIGNATURE','invalid signed JSON constant':'SIGNED_JSON','signed API audience':'SIGNED_AUDIENCE','release clock':'SIGNED_CLOCK','signed image digests':'SIGNED_IMAGE_DIGESTS','API exact seven-role closure':'SIGNED_ROLE_CLOSURE','actual API image identity':'SIGNED_IMAGE_IDENTITY','API image source label':'SIGNED_IMAGE_SOURCE','API role process identity':'SIGNED_PROCESS_IDENTITY','API role command':'SIGNED_ROLE_COMMAND','API HTTP role command':'SIGNED_ROLE_COMMAND','API singleton role command':'SIGNED_ROLE_COMMAND','slot closure':'SIGNED_ROLE_CLOSURE','checkpoint singleton shape':'SIGNED_JOB_SHAPE','duplicate container':'SIGNED_DUPLICATE_CONTAINER','signed role proof':'SIGNED_PROOF_SCOPE','wrong owned role':'SIGNED_OWNED_ROLE','HTTP not healthy':'SIGNED_HTTP_HEALTH','singleton state':'SIGNED_SINGLETON_STATE','old HTTP process state ambiguous':'SIGNED_HTTP_HEALTH',
+}
+ROLE_NAMES=('PUBLIC','BROKER','INTAKE','REVIEW','NOTIFY','OBSERVER','ISSUER')
+SIGNED_SAFE=set(SIGNED_REASONS.values())|{'SIGNED_ROLE_CLOSURE','SIGNED_JOBS_SHAPE','SIGNED_SOCKET_MOUNT','SIGNED_OTHER_REJECTED','SIGNED_CARRIER_INSPECT','RETAINED_SINGLETON_STATE','RETAINED_MATCHING_REJECTED'}|{prefix+role for prefix in ('SIGNED_CONTAINER_INSPECT_','SIGNED_IMAGE_INSPECT_','SIGNED_HTTP_HEALTH_','SIGNED_SOCKET_MOUNT_') for role in ROLE_NAMES}
+def retained_reason(failure):
+    if type(failure) is RuntimeError:
+        msg=str(failure);name=msg.removeprefix('API_NORMAL_PLAN_')
+        if msg.startswith('API_NORMAL_PLAN_') and name in SIGNED_SAFE:return name
+    return SIGNED_REASONS.get(str(failure),'RETAINED_MATCHING_REJECTED')
+
+def typed_signed(authority,incumbent_module,proof,*,fresh=False,capture_images=False,inactive=False):
+    # Exact existing signed_authority.Authority.signed body, with no change
+    # in verifier or read count. Only tag safe failures from the normal lane.
+    import broker_mounts as B
+    from api_route_contract import HTTP,JOBS
+    rejected=(ValueError,TypeError,KeyError,IndexError,RuntimeError)
+    N.need(type(inactive) is bool and (not inactive or fresh is False),'INACTIVE_VERIFY_MODE')
+    authority.checked();roles=proof['roles'];N.need(set(roles)==set(B.ROLES),'SIGNED_ROLE_CLOSURE');rows={};images={}
+    for r,x in roles.items():
+        try:rows[r]=authority.inspect('container',x['container_id'])
+        except rejected:N.need(False,'SIGNED_CONTAINER_INSPECT_'+r.upper())
+    for r,x in roles.items():
+        try:images[r]=authority.inspect('image',x['config'])
+        except rejected:N.need(False,'SIGNED_IMAGE_INSPECT_'+r.upper())
+    jobs=tuple(rows[r]['State']['Running'] for r in JOBS);N.need(all(type(x) is bool for x in jobs),'SIGNED_JOBS_SHAPE')
+    try:carrier=authority.inspect('image',proof['carrier_ref'])
+    except rejected:N.need(False,'SIGNED_CARRIER_INSPECT')
+    try:
+        # Existing verifier explicitly forbids allow_unhealthy_http together
+        # with a checkpoint. Only exact inactive singleton-stopped proof
+        # uses the existing abandoned-side process-state policy.
+        if inactive:
+            N.need(jobs==(False,False) and all(rows[r]['State'].get('Status')=='exited' for r in JOBS),'RETAINED_SINGLETON_STATE')
+            v=incumbent_module.verify_api(proof,carrier,images,rows,incumbent_module.verify_key,int(time.time()),fresh=False,jobs_running=False,allow_unhealthy_http=True)
+        else:v=incumbent_module.verify_api(proof,carrier,images,rows,incumbent_module.verify_key,int(time.time()),fresh=fresh,jobs_running=False,checkpoint_jobs=jobs)
+    except rejected as failure:
+        reason=retained_reason(failure)
+        if reason=='SIGNED_HTTP_HEALTH':
+            # Attribute only an exact fixed verifier health failure, from the
+            # same already-read state rows. No new read or relaxed predicate.
+            bad=[]
+            for role in HTTP:
+                state=rows[role]['State']
+                if not (state.get('Running') is True and state.get('Restarting') is False and type(state.get('Pid')) is int and state['Pid']>0 and state.get('Health',{}).get('Status')=='healthy'):bad.append(role)
+            if len(bad)==1:reason='SIGNED_HTTP_HEALTH_'+bad[0].upper()
+        N.need(False,reason)
+    for r in HTTP:
+        hits=[x for x in rows[r]['Mounts'] if x.get('Destination')=='/socket'];N.need(len(hits)==1 and hits[0].get('Type')=='bind' and hits[0].get('Source')==B.API_ROOT+'/'+proof['slot']+'/'+r and hits[0].get('RW') is True,'SIGNED_SOCKET_MOUNT_'+r.upper())
+    authority.checked();return (v,rows,jobs,images) if capture_images else (v,rows,jobs)
+
 def build_authority(incumbent_module,fence,runner):
     # Reuse exact already-authenticated module's shared read methods only.
     # No inherited __init__, owner-pin field, private methods or broad adapter.
@@ -59,7 +111,13 @@ def build_authority(incumbent_module,fence,runner):
         checked=common.checked
         docker=common.docker
         inspect=common.inspect
-        signed=common.signed
+        def signed(self,proof,*,fresh=False):return typed_signed(self,incumbent_module,proof,fresh=fresh)
+        def signed_observation(self,proof):return typed_signed(self,incumbent_module,proof,capture_images=True)
+        def signed_inactive_observation(self,proof,state,selected,*,staged=False):
+            N.inactive_scope(proof,state,selected,staged=staged)
+            result=typed_signed(self,incumbent_module,proof,capture_images=True,inactive=True)
+            doc=result[0];N.need(doc['version']==state['versions'][proof['slot']] and tuple((doc['run'],doc['attempt']))<=tuple(state['order']),'INACTIVE_SIGNED_ORDER')
+            self.checked();return result
         jobs=common.jobs
         exact_job=common.exact_job
         health=common.health
@@ -76,6 +134,47 @@ def build_authority(incumbent_module,fence,runner):
             self.checked()
             N.need(incumbent_module.read(incumbent_module.ROOT/'runtime.json')==before and incumbent_module.read(incumbent_module.ROOT/'runtime.sha256',128)==pin,'SNAPSHOT_DRIFT')
             self.checked();return deepcopy(obj)
+        def enrollment_observation(self,active,retained,active_signed,retained_signed):
+            # Internal normal read-only observation. All seven role rows
+            # and images already authenticated together at this same stage.
+            # Only the broker namespace is volatile/feature-specific; repeat
+            # its exact ID/config/mount/PID fences around nofollow absence.
+            import broker_mounts as B
+            from normal_builder import normal_profile_from_observation
+            def broker_identity(row,proof):
+                config=proof['roles']['broker']['config'];N.need(row['Id']==proof['roles']['broker']['container_id'] and row['Image']==config,'BROKER_ID')
+                running=row['State']['Running'];pid=row['State']['Pid']
+                N.need(type(running) is bool and type(pid) is int and (pid>0 if running else pid==0),'BROKER_PID')
+                return (row['Id'],config,running,pid,deepcopy(row['Mounts']))
+            def one(proof,signed):
+                self.checked()
+                doc,rows,jobs,images=signed
+                N.need(set(rows)==set(images)==set(proof['roles'])==set(B.ROLES),'SIGNED_ROLE_CLOSURE')
+                for role,row in rows.items():
+                    for m in row['Mounts']:
+                        dst=m.get('Destination');src=m.get('Source')
+                        N.need(B.path_ok(dst),'MOUNT_DESTINATION')
+                        N.need(not any(B.overlap(dst,t) for t in B.wanted()),'RESERVED_DESTINATION')
+                        if m.get('Type')=='bind':
+                            N.need(B.path_ok(src) and not B.overlap(src,B.API_ROOT+'/drone0-vault'),'RESERVED_VAULT_SOURCE')
+                            if role=='broker':N.need(not any(B.overlap(src,B.API_ROOT+'/'+n) for n in B.NAMES),'RESERVED_BROKER_SOURCE')
+                config=proof['roles']['broker']['config'];x=images['broker']
+                N.need(x['Id']==config and type(x['Config']['Labels']) is dict,'SIGNED_BROKER_LABEL')
+                profile=normal_profile_from_observation(proof,doc,rows,images['public'],x)
+                original=broker_identity(rows['broker'],proof)
+                def current():
+                    self.checked()
+                    try:row=self.inspect('container',original[0])
+                    except (ValueError,TypeError,KeyError,IndexError,RuntimeError):N.need(False,'SIGNED_CONTAINER_INSPECT_BROKER')
+                    N.need(broker_identity(row,proof)==original,'ENROLLMENT_READBACK_DRIFT')
+                current()
+                marker=namespace_absence(original[3]) if original[2] else 'stopped-no-namespace'
+                current()
+                again=namespace_absence(original[3]) if original[2] else 'stopped-no-namespace'
+                N.need(marker==again,'ENROLLMENT_READBACK_DRIFT');current();self.checked()
+                return profile
+            one(active,active_signed);one(retained,retained_signed);self.checked()
+            return dict(state='not-commissioned',active_marker=False,retained_marker=False)
         def enrollment_absent(self,active,retained):
             # Legacy or authenticated NORMAL signed incumbent. Code support is
             # not commissioning evidence; actual namespace absence remains required.

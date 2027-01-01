@@ -58,7 +58,7 @@ class Journal(L.LocalOps):
 
 class Builder:
  def __init__(self,ops,target):
-    self.ops=ops;self.target=target;self.a=SimpleNamespace(signed=self.signed)
+    self.ops=ops;self.target=target;self.a=SimpleNamespace(signed=self.signed,health=self.ops.health)
  def verify_normal_release(self,*a):return True
  def verify_normal_options(self,*a):return True
  def create_stopped(self,slot,release,retained,options):

@@ -53,7 +53,7 @@ class Tests(unittest.TestCase):
         if proof['slot']=='blue':return {},copy.deepcopy(oldrows),(True,False) if point=='old-job-drift' else (True,True)
         return {},copy.deepcopy(rows),(False,False)
     o=SimpleNamespace(verify_normal_committed_source=lambda p:True,observe_normal_pair=lambda:copy.deepcopy(f),finish_request=finish)
-    b=SimpleNamespace(verify_normal_release=lambda v:True,verify_normal_options=lambda *a:True,create_stopped=lambda *a:created,normal_created_rows=lambda *a:copy.deepcopy(rows),docker=docker,start_http=lambda *a:calls.append('start'),signed_proof=lambda *a:new,verify_normal_stage=lambda *a:True,request=request,a=SimpleNamespace(signed=signed))
+    b=SimpleNamespace(verify_normal_release=lambda v:True,verify_normal_options=lambda *a:True,create_stopped=lambda *a:created,normal_created_rows=lambda *a:copy.deepcopy(rows),docker=docker,start_http=lambda *a:calls.append('start'),signed_proof=lambda *a:new,verify_normal_stage=lambda *a:True,request=request,a=SimpleNamespace(signed=signed,health=lambda p:calls.append("active-health") or (None if point!="active-health" else (_ for _ in ()).throw(RuntimeError("active unhealthy")))))
     c=SimpleNamespace(pre_stage=lambda o:copy.deepcopy(s),cas=cas,pair_fence=lambda o:dict(api='blue'),read=lambda o:copy.deepcopy(s),promote=promote)
     with patch.object(A,'READY',True),patch.object(A.R,'READY',True),patch.object(A,'request_absent',side_effect=RuntimeError('REQUEST_JOURNAL_PRESENT') if point=='old-journal' else None):
         if point:
@@ -79,6 +79,8 @@ class Tests(unittest.TestCase):
       with self.subTest(p=p):
         s,c=self.run_case(p);self.assertIn('stage_intent',s);self.assertEqual(s['order'],[1,1]);self.assertNotIn('promote',c)
 
+ def test_active_anchor_unhealthy_never_intent_or_replacement(self):
+    s,c=self.run_case("active-health");self.assertNotIn("stage_intent",s);self.assertEqual(c,["active-health"])
  def test_prior_journal_blocks_before_intent(self):
     s,c=self.run_case('old-journal');self.assertEqual(s['order'],[1,1]);self.assertNotIn('stage_intent',s);self.assertEqual(c,[])
  def test_actual_request_path_metadata_and_committed_cleanup(self):

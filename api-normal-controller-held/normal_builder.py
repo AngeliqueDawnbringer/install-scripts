@@ -49,6 +49,20 @@ def normal_incumbent_profile(authority,proof):
  prof=P.consume(v,a,b,verify);need(prof['compose_blob']==T.COMPOSE_BLOB,'INCUMBENT_NORMAL_COMPOSE')
  for role,row in rows.items():need(P.verify_created(prof,role,row),'INCUMBENT_PROFILE')
  return P.sha(P.canon(prof))
+def normal_profile_from_observation(proof,doc,rows,a,b):
+ # Same legacy/code-support/profile policy as normal_incumbent_profile.
+ # This internal read-only call consumes the authenticated signed observation
+ # immediately acquired under retained app OFDs, not a caller JSON receipt.
+ labels=[x['Config']['Labels'] for x in (a,b)]
+ key='net.dawn.broker-capability'
+ if all(key not in x for x in labels):return 'legacy'
+ need(all(x.get(key)=='drone0-private-bootstrap-code-support-v1' for x in labels),'INCUMBENT_FEATURE_CODE')
+ v={'revision':proof['revision'],'order':[doc['run'],doc['attempt']],'api_manifest':proof['roles']['public']['manifest'],'api_config':proof['roles']['public']['config'],'broker_manifest':proof['roles']['broker']['manifest'],'broker_config':proof['roles']['broker']['config']}
+ def verify(target,order):
+  need(order==tuple(v['order']) and P.canon(target)==P.canon(v),'INCUMBENT_SIGNED_DRIFT');return doc
+ prof=P.consume(v,a,b,verify);need(prof['compose_blob']==T.COMPOSE_BLOB,'INCUMBENT_NORMAL_COMPOSE')
+ for role,row in rows.items():need(P.verify_created(prof,role,row),'INCUMBENT_PROFILE')
+ return P.sha(P.canon(prof))
 def no_enrollment(rows):
  for role,row in rows.items():
   for m in row['Mounts']:
@@ -91,17 +105,23 @@ class NormalBuilder(S.Builder):
   self.gate();need(target==self.normal_slot and P.canon(release)==P.canon(self.bound['release']),'CREATE_TARGET')
   self.verify_normal_release(self.bound);existing=self._named(target)
   need(retained is not None and retained['slot']==target,'RETAINED_REQUIRED')
-  _,rows,jobs=self.a.signed(retained);need(jobs==(False,False) and existing=={r:x['Id'] for r,x in rows.items()},'RETAINED_ID')
+  state=self.ops.read();selected=self.ops.pair()[0]['api'];_,rows,jobs,_=self.a.signed_inactive_observation(retained,state,selected,staged=True);need(jobs==(False,False) and existing=={r:x['Id'] for r,x in rows.items()},'RETAINED_ID')
+  B.verify_mount_rows(self.layout,target,{role:x['Mounts'] for role,x in rows.items()});no_enrollment(rows)
   # Validate all signed commands and option pairs before first removal.
   rendered={}
   for r in B.ROLES:
    opts,_=self.legacy.options(r,target,validate=True)
    actual=self.exact_normal_options(r,opts,self.layout,self.bound);need(options(r,opts)==actual,'OPTIONS_CALLBACK');rendered[r]=actual
+  need(P.canon(self.ops.read())==P.canon(state) and self.ops.pair()[0]['api']==selected,'INACTIVE_SELECTION_DRIFT')
   for r in B.ROLES:
+   self.ops.checked();need(P.canon(self.ops.read())==P.canon(state),'INACTIVE_SELECTION_DRIFT')
    cid=existing[r];row=self.a.inspect('container',cid)
-   need(row['Id']==cid and row['Image']==retained['roles'][r]['config'],'RETAINED_CONFIG')
+   need(row['Id']==cid and row['Image']==retained['roles'][r]['config'] and row['Name']==rows[r]['Name'] and row['Config']['Labels']==rows[r]['Config']['Labels'] and P.canon(row['Mounts'])==P.canon(rows[r]['Mounts']),'RETAINED_CONFIG')
+   st=row['State'];running=st.get('Running');pid=st.get('Pid');health=st.get('Health',{}).get('Status')
+   need(type(running) is bool and type(pid) is int and st.get('Restarting') is False and ((r in HTTP and running and pid>0 and st.get('Status')=='running' and health in ('healthy','unhealthy','starting')) or (not running and pid==0 and ((r in JOBS and st.get('Status')=='exited') or (r in HTTP and st.get('Status') in ('exited','dead') and health in (None,'unhealthy','starting','healthy'))))),'INACTIVE_PROCESS_STATE')
    if row['State']['Running']:need(r in HTTP,'RETAINED_JOB');self.docker('stop','-t','30',cid)
-   need(self.a.inspect('container',cid)['State']['Running'] is False,'RETAINED_STOP');self.docker('rm',cid)
+   self.ops.checked();need(P.canon(self.ops.read())==P.canon(state),'INACTIVE_SELECTION_DRIFT')
+   stopped=self.a.inspect('container',cid);need(stopped['Id']==cid and stopped['Image']==row['Image'] and stopped['Name']==row['Name'] and stopped['State']['Running'] is False and stopped['State']['Pid']==0 and stopped['State']['Restarting'] is False and stopped['State'].get('Status') in (('exited',) if r in JOBS else ('exited','dead')),'RETAINED_STOP');self.docker('rm',cid)
   created={}
   for r in B.ROLES:
    opts,_=self.legacy.options(r,target,validate=True)

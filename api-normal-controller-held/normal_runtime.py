@@ -7,6 +7,7 @@ import hashlib,os,re,stat
 from copy import deepcopy
 from pathlib import Path
 import normal_plan as N
+import normal_receive as R
 import normal_target as T
 import normal_authority as A
 import normal_apply as Q
@@ -99,15 +100,15 @@ class NormalOps(L.LocalOps):
         obj,package,edge=self.bound_source
         N.need(self.committed()==(obj,package) and self.fresh.fresh_edge_identity(L)==edge,'NORMAL_SOURCE_DRIFT')
         s=self.read();N.normal_stable(s)
-        active=self.builder.retained(s['active'],s,active=True);retained=self.builder.retained(s['previous'],s)
-        N.need(active is not None and retained is not None,'NORMAL_PAIR')
-        self.builder.verify_active(active);doc,_,aj=self.authority.signed(active);_,_,rj=self.authority.signed(retained)
-        N.need(aj==(True,True) and rj==(False,False) and T.order([doc['run'],doc['attempt']])<=T.order(s['order']),'NORMAL_JOB_ORDER')
         pair=self.pair();vector=pair[0];N.need(C.compatible_pair(*pair) and vector['api']==s['active'],'NORMAL_FRONT')
+        active=self.builder.retained(s['active'],s,active=True);retained=R.retained_diagnostic(self.builder,s['previous'],s,vector['api'])
+        N.need(active is not None and retained is not None,'NORMAL_PAIR')
+        self.builder.verify_active(active);act=self.authority.signed_observation(active);ina=self.authority.signed_inactive_observation(retained,s,vector['api']);doc,_,aj,_=act;_,_,rj,_=ina
+        N.need(aj==(True,True) and rj==(False,False) and T.order([doc['run'],doc['attempt']])<=T.order(s['order']),'NORMAL_JOB_ORDER')
         ident=self.base.pair_identity(pair,L.raw);expected=self.base.source_proof(edge)
-        snap=self.authority.broker_snapshot();enrollment=self.authority.enrollment_absent(active,retained)
-        def mounts(proof):return {role:sorted(rows,key=lambda x:x['Destination']) for role,rows in self.authority.broker_stage_mounts(proof).items()}
-        out={'state':s,'active':active,'retained':retained,'source':dict(manifest_sha256=expected['manifest_sha256'],marker_sha256=expected['marker_sha256'],water_sha256=expected['water_sha256'],pair_sha256=sha(ident),package_sha256=self.fresh.PACKAGE),'snapshot':snap,'active_mounts':mounts(active),'retained_mounts':mounts(retained),'selected':vector['api'],'active_jobs':[True,True],'retained_jobs':[False,False],'enrollment':enrollment}
+        snap=self.authority.broker_snapshot();enrollment=self.authority.enrollment_observation(active,retained,act,ina)
+        def mounts(signed):return {role:sorted(row['Mounts'],key=lambda x:x['Destination']) for role,row in signed[1].items()}
+        out={'state':s,'active':active,'retained':retained,'source':dict(manifest_sha256=expected['manifest_sha256'],marker_sha256=expected['marker_sha256'],water_sha256=expected['water_sha256'],pair_sha256=sha(ident),package_sha256=self.fresh.PACKAGE),'snapshot':snap,'active_mounts':mounts(act),'retained_mounts':mounts(ina),'selected':vector['api'],'active_jobs':[True,True],'retained_jobs':[False,False],'enrollment':enrollment}
         N.normal_observation(out)
         N.need(self.read()==s and self.base.pair_identity(self.pair(),L.raw)==ident and self.fresh.fresh_edge_identity(L)==edge and self.committed()==(obj,package),'NORMAL_FINAL_DRIFT')
         self.checked();return deepcopy(out)

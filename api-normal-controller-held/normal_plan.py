@@ -38,6 +38,18 @@ def normal_stable(state):
     F.stable(sanitized)
     return state
 
+def inactive_scope(proof,state,selected,*,staged=False):
+    # Not a healthy rollback anchor. Only exact previously signed, owned
+    # nonselected slot may be considered for replacement. No blank/foreign
+    # or partial stage is silently accepted as ordinary update.
+    need(type(staged) is bool and type(state) is dict and selected in ('blue','green') and state.get('active')==selected and proof.get('slot') in ('blue','green') and proof['slot']!=selected,'INACTIVE_NOT_SELECTED')
+    F.proof(proof,state)
+    if not staged:
+        normal_stable(state);need(state.get('previous')==proof['slot'],'INACTIVE_PREVIOUS')
+    else:
+        intent=state.get('stage_intent');need(type(intent) is dict and intent.get('schema')=='api-normal-inactive-stage-v1' and intent.get('slot')==proof['slot'] and F.raw(intent.get('retained'))==F.raw(proof) and state.get('previous') is None and not any(k in state for k in ('pending','route_handoff','retiring','singleton_checkpoint')) and state.get('hold',False) is False,'INACTIVE_STAGE_INTENT')
+    return proof['slot']
+
 def normal_observation(obs):
     # Actual trusted observation must be assembled under all original four
     # OFDs; this pure function has no ability to prove the host itself.

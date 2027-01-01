@@ -64,6 +64,9 @@ class NativeJournal(Journal):
             self.proofs[slot]=self.create_generation(slot,self.proofs[slot]['revision'][0],0)
         s=self.read();s['ids']={slot:[image,image] for slot in ('blue','green')};self.cas(self.read(),s)
         for role in HTTP:call('start',self.proofs['blue']['roles'][role]['container_id'])
+        # Create actual exited, not merely never-started, inactive singleton
+        # fixture processes before either selected singleton is started.
+        self.seed_exited_jobs('green')
         for role in AC.JOBS:call('start',self.proofs['blue']['roles'][role]['container_id'])
         for role in HTTP:call('start',self.proofs['green']['roles'][role]['container_id'])
         self.refresh_jobs();self.health(self.proofs['blue'])
@@ -74,11 +77,55 @@ class NativeJournal(Journal):
             mem='512m' if role in ('public','broker') else '128m'
             mounts=['--mount','type=bind,src='+str(path)+',dst=/socket']
             if role=='issuer':mounts+=['--mount','type=bind,src='+str(self.root/'decisions')+',dst=/decisions']
-            cid=call('create','--pull=never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','32','--memory',mem,'--user',str(os.getuid())+':'+str(os.getgid()),'--label','net.dawn.fixture='+self.prefix,'--label','net.dawn.slot=api-'+slot,'--name',name,*mounts,'--entrypoint','/usr/bin/python3',self.image,'-B','-c',SERVER,role).decode().strip()
+            health=[] if role not in HTTP else ['--health-cmd',"/usr/bin/python3 -c 'import socket;s=socket.socket(socket.AF_UNIX);s.settimeout(1);s.connect(\"/socket/http.sock\");s.close()'",'--health-interval','1s','--health-timeout','2s','--health-retries','2']
+            cid=call('create','--pull=never','--network','none','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges','--pids-limit','32','--memory',mem,'--user',str(os.getuid())+':'+str(os.getgid()),'--label','net.dawn.fixture='+self.prefix,'--label','net.dawn.slot=api-'+slot,'--name',name,*mounts,*health,'--entrypoint','/usr/bin/python3',self.image,'-B','-c',SERVER,role).decode().strip()
             need(re.fullmatch('[a-f0-9]{64}',cid) is not None);self.owned.add(cid)
             row=inspect(cid);need(row['Image']==self.image and row['Config']['Labels']['net.dawn.fixture']==self.prefix and row['State']['Running'] is False)
             roles[role]=dict(manifest=digest(c),config=self.image,container_id=cid)
         return dict(slot=slot,revision=c*64,carrier_ref='ghcr.io/angeliquedawnbringer/dawn-api-release@'+digest(c),carrier_config=digest(c),payload_sha256=c*64,roles=roles)
+    def require_exited_jobs(self,proof):
+        for role in AC.JOBS:
+            cid=proof['roles'][role]['container_id'];row=inspect(cid);state=row['State']
+            need(cid in self.owned and row['Id']==cid and row['Config']['Labels']['net.dawn.fixture']==self.prefix and
+                 state.get('Status')=='exited' and state.get('Running') is False and
+                 state.get('Restarting') is False and type(state.get('Pid')) is int and state['Pid']==0)
+    def seed_exited_jobs(self,slot):
+        need(slot!=self.selected and slot==self.read()['previous'])
+        proof=self.proofs[slot]
+        # Isolated fixture setup: neither selected singleton may be running.
+        for role in AC.JOBS:
+            active=inspect(self.proofs[self.selected]['roles'][role]['container_id'])
+            need(active['Id'] in self.owned and active['Config']['Labels']['net.dawn.fixture']==self.prefix and active['State']['Running'] is False)
+        for role in AC.JOBS:
+            cid=proof['roles'][role]['container_id'];row=inspect(cid)
+            need(cid in self.owned and row['Id']==cid and row['Config']['Labels']['net.dawn.fixture']==self.prefix and row['State'].get('Status')=='created')
+            call('start',cid);call('stop','-t','1',cid)
+            stopped=inspect(cid)['State'];need(stopped.get('Status')=='exited' and stopped.get('Running') is False and stopped.get('Restarting') is False and type(stopped.get('Pid')) is int and stopped['Pid']==0)
+        self.require_exited_jobs(proof)
+    def prove_inactive_stopped(self,slot):
+        # Actual fixture-owned roles with a randomly scoped name. Canonical
+        # names are projected only after verifying their actual isolated
+        # role name and labels; all process/health/PID/config IDs stay actual.
+        need(slot!=self.selected and slot==self.read()['previous'])
+        proof=self.proofs[slot];rows={}
+        self.require_exited_jobs(proof)
+        cid=proof['roles']['review']['container_id'];need(cid in self.owned and inspect(cid)['Config']['Labels']['net.dawn.fixture']==self.prefix)
+        call('stop','-t','1',cid)
+        for _ in range(40):
+            rows={r:inspect(v['container_id']) for r,v in proof['roles'].items()}
+            if all(rows[r]['State'].get('Health',{}).get('Status')=='healthy' for r in HTTP if r!='review'):break
+            time.sleep(.25)
+        else:raise RuntimeError('API_NORMAL_NATIVE_HEALTHCHECK_HOLD')
+        for role,row in rows.items():
+            need(row['Id'] in self.owned and row['Config']['Labels']['net.dawn.fixture']==self.prefix and row['Config']['Labels']['net.dawn.slot']=='api-'+slot and re.fullmatch('/'+re.escape(self.prefix)+'-'+slot+'-'+role+r'-[0-9]+',row['Name']) is not None)
+            row['Name']='/'+AC.container_name(slot,role)
+        need(rows['review']['State']['Running'] is False and rows['review']['State']['Pid']==0)
+        AC.verify_slot(slot,proof['roles'],rows,jobs_running=False,allow_unhealthy_http=True)
+        self.require_exited_jobs(proof)
+        try:AC.verify_slot(slot,proof['roles'],rows,jobs_running=False)
+        except (ValueError,RuntimeError):pass
+        else:raise RuntimeError('API_NORMAL_NATIVE_STRICT_ACCEPTED_STOPPED')
+        self.health(self.proofs[self.selected])
     def refresh_jobs(self):
         self.running={slot:[inspect(self.proofs[slot]['roles'][r]['container_id'])['State']['Running'] for r in AC.JOBS] for slot in ('blue','green')}
         self.assert_no_duplicate()
@@ -100,6 +147,8 @@ class NativeJournal(Journal):
                 need(call('ps','-a','--no-trunc','-q','--filter','id='+cid)==b'');continue
             need(row['Config']['Labels']['net.dawn.fixture']==self.prefix);call('rm','-f',cid)
     def remove_retained(self,proof):
+        need(self.selected!=proof['slot'] and self.read()['stage_intent']['retained']==proof)
+        self.require_exited_jobs(proof)
         for role,v in proof['roles'].items():
             cid=v['container_id'];need(cid in self.owned and inspect(cid)['Config']['Labels']['net.dawn.fixture']==self.prefix)
             if inspect(cid)['State']['Running']:need(role in HTTP);call('stop','-t','1',cid)
@@ -151,7 +200,9 @@ def native():
                     packet=dict(mode=N.NORMAL,schema='api-normal-stage-authority-v1',mount_plan_sha256=F.sha(layout),initial_state_sha256=F.sha(initial['state']),target=dict(release=release,profile={}))
                     return Q.stage_and_promote(packet,ops,NativeBuilder(ops,packet['target']),C,capacity)
                 with patch.object(A,'namespace_absence',side_effect=absence):
+                    ops.prove_inactive_stopped('green')
                     s=stage(2,'c');need(s['active']=='green' and s['hold'] is False and not request.exists());ops.health(ops.proofs['green'])
+                    ops.prove_inactive_stopped('blue')
                     ops.fail='before-commit'
                     try:stage(3,'d')
                     except RuntimeError as err:need(str(err)=='injected commit failure')
@@ -160,7 +211,7 @@ def native():
                     q=pending['route_handoff'];result=C.recover(ops,((2,1),(3,1)));ops.finish_request(q)
                     need(result['active']=='green' and result['hold'] is True and not request.exists());ops.health(ops.proofs['green']);ops.refresh_jobs()
                     need(ops.running=={'blue':[False,False],'green':[True,True]})
-                    print('NORMAL_NATIVE_FIXTURE actual Docker caps/socket/roles; typed simulated Edge; first upgrade and failed second rollback PASS')
+                    print('NORMAL_NATIVE_FIXTURE actual Docker caps/socket/roles; typed simulated Edge; first upgrade and failed second rollback with stopped inactive review and exited singletons PASS')
         finally:
             if ops is not None:ops.cleanup()
 if __name__=='__main__':native()
