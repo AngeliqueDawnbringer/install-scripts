@@ -120,7 +120,8 @@ class FreshReceiveAdapter(unittest.TestCase):
   if fault=='old':current['old']=b'foreign'
   if fault=='pair':ops.pair=lambda:({'api':'green'},'pair','retained')
   if fault=='vault':authority.broker_host_custody=lambda:dict(pin,foreign=True)
-  result=G.fresh_check(base,roll,None,adapter,authority_module,None,Path('/fixture'),local,adopter,release_anchor,broker,first_target,RAW,None,lambda:NOW,lambda:None)
+  with patch.object(G,"fresh_edge_identity",lambda _:current["edge"]):
+   result=G.fresh_check(base,roll,None,adapter,authority_module,None,Path('/fixture'),local,adopter,release_anchor,broker,first_target,RAW,None,lambda:NOW,lambda:None)
   self.assertEqual(calls.count('held'),1);self.assertEqual(calls.count('released'),1)
   self.assertEqual(result['target_version'],'2027.01.01-054.1');self.assertTrue(all(result[k] is False for k in ('activation_authorized','publication_authorized','source_controller_applied','timer_started')))
   self.assertNotIn('vault_files',json.dumps(result));return result
@@ -142,6 +143,32 @@ class FreshReceiveAdapter(unittest.TestCase):
   self.assertNotIn(secret,str(G.diagnostic(RuntimeError(secret),2)))
   self.assertEqual(G.diagnostic(RuntimeError(secret),2)[1],'DEBUG API_FRESH_RECEIVE RuntimeError')
   self.assertIsNone(G.diagnostic(RuntimeError(secret),1)[1])
+  with patch('builtins.print') as output:
+   G.stage('FIXED_PACKAGE_CUSTODY')
+   output.assert_called_once_with('API_FRESH_RECEIVE_STAGE FIXED_PACKAGE_CUSTODY',flush=True)
+  self.assertIn('stage=FIXED_PACKAGE_CUSTODY',G.diagnostic(RuntimeError(secret),0)[0])
+  with self.assertRaises(RuntimeError):G.stage(secret)
+  self.assertNotIn(secret,G.diagnostic(RuntimeError(secret),0)[0])
   self.assertTrue(G.diagnostic(RuntimeError('HOLD_TARGET_CACHE_OR_RUNTIME_UNPROVED'),2)[0].startswith('HOLD_TARGET_CACHE_OR_RUNTIME_UNPROVED'))
 
 
+
+ def test_edge62_pin(self):
+  manifest=base64.b64decode("eyJhcmNoaXZlX3NoYTI1NiI6IjMyOWFjMWRiYTE1ZGY5YjUxNmM1ODdiMDg2NzMyNDMzYTRhYjA4MGM0YmRiNjc4YjEwZmM1YjU3ODQyMzA3YjYiLCJmaWxlcyI6eyJhcGlfYWRvcHRpb25fZ2F0ZS5weSI6IjQ1NDE1MDMwMTNmYTI5YzcyYmVhMTQ4ZmQ0NTRjZmMzYzVlZDNjNTJkMjE4MWY0MjEzZTE2NjA0OTNlMmFhNzgiLCJhcGlfcm91dGVfYXV0aG9yaXR5X3YzLnB5IjoiMTg5NGIzNTQ3Y2Y0MDQ5OWY4OGVjMzE3NjczMzdmOWYzYmY3NjM5NDA2ZjNmMjI5MWVjM2NlZGQwZDBmYjE2OCIsImFwaV9yb3V0ZV9jb250cmFjdC5weSI6IjdhMDYwN2IwY2Y0ZTk4ODRjZTUxM2MwNzUzZGUzMzNmNWJlY2ZjNDRlZDBjYWU2NDJjMWNkMzMxZGFiNzExYWUiLCJkYXduLWVkZ2UtcHJvZHVjdGlvbi5zZXJ2aWNlIjoiZjEyMTk2N2FiYmRmZjZjZjRiYTMzYzYzZGRkNGY3YWMyNjgwMjhmOGUwOGQ3N2NkNWY5YTMyN2UxODA3YmYzZiIsImRhd24tZWRnZS1wcm9kdWN0aW9uLnRpbWVyIjoiYmM2N2NjZjExOWU0NjQ1MDliZTRkMDE1NGM4N2ZmODMxOTQ2NmM3ZWFkOTliMGE5NzVmZmEzZDMzZGZmOGNmOSIsImVkZ2UvY29udHJvbGxlci5weSI6IjAzMzI5OWQ3ZmQwNzBlNGU5ZGFlZDdiYWJiMWQ5MTVlMDFlMjYxNjM3NmUyYmM3YTUxOGZjMTMyMGQyYmViODQiLCJlZGdlL2RlY2lzaW9ucy5qc29uIjoiN2NjMTEyNjI2MDA2NDVjMzU5YTdjNWUzNDI2MTM3MDk3MThmZTNhOTMxNDc0YTI3NTRmNzdkZjNjODUzZGVmNiIsImVkZ2Uvb3duZXJzaGlwLmpzb24iOiJhMDVmMmU1NWY0MmE3ZTNhNDYxYjIxOTMxOTFkMGMzYzBmMThmYWZhMzJhNjI5YTNhMTEyOGU3YjhiOTFlMWNlIiwiZWRnZS9yZWxlYXNlLnB5IjoiN2QwZTlkZThjMTY0OGQzZWNmNmM1NTQwYTcyNDYyYzg1MjRlNDJmNDRkZjQ4NGFmMzhhMmY0NmQ4ZTIxYzk3MiIsImVkZ2UvcmV0aXJlZC5qc29uIjoiNDZhYjk5MWEzMmQyMTA5N2VhZDFhMGExMjg5MzBiZTcyN2JmZDY1ZGQyNTU1MmE2YjA0NGYwY2VhYTBjODE0OSIsImVkZ2UvcnVudGltZS5weSI6IjMzYjg0NTI3NTBjZTcwNmQxYmY3ZTBiMGQxYzVkYzY4NDhlOWIxNWU2ZTExM2Q2MTZmMTBlNDcwMmZmMTIyNGMiLCJlZGdlL3NpdGVzLnB5IjoiMjg1OWRkMjIyYzkwOGI3MDJlZGIyMmI5OTllYzQ2ZjJjYmMxNWE5ZTBjMGYzZjZlYWQxMWQ2ZDFlMTAwNmUzMyIsImVkZ2UvdHJhbnNhY3Rpb24ucHkiOiIyMTYzMDBkNTAwOWY0Zjc2NWU5MjczYjQwYjFmNjhlMzkzODZhMmQ0NzEyYjFjYWJkZDMzYzRmZWMwZWEwZmVjIiwiZmlmdGhfc2NvcGUucHkiOiJmYjEzMzljMWQyMzcwOWY4ZmY1NTQxODlkNTkyMWQ3ODQwZWYxODc2ZjhiYzI3MzI0MWE1NjFkZmIyM2MyNTE0IiwiaW5zdGFsbC1lZGdlLnB5IjoiOTNmZGFlODY4NTkxYTdhNmIzZDAzMjhiYTNiODkzZTg0YjI4ZWMzODA2N2MwYmYxOGUzYWJjNTUzNWFhM2YzMyIsImluc3RhbGxfaW50ZWdyYXRpb24ucHkiOiI1MDg4NWIyODJiZjM5ZjRjMjM4ODA1ODY3MzVmYzFkM2M1MmU1YWIwYzczNzllMTU0MGM0NDFkMDAyMWNjZTE3Iiwicm91dGUtbmdpbnguY29uZiI6ImVhN2VjMWQxYThkOGNlNzgwZDU2MjI2Mzc1YzhlYmQ1ZjgxNzFhMjZlNzllNTljMjZiMDlmOGM2MGUzMWRiMGYiLCJyb3V0ZS1zY29wZS5qc29uIjoiYmEyMzcxZWI1ZjExODljZjUxZTU0ZTViYjRhNTI0ZGRlYjY5MzJjM2RhNWVjZDcxZDMzYWQ0OWViZjFhMGZiOSIsInJvdXRlX2F1dGhvcml0eS5weSI6ImJhNzE1ZjdjNjM5YThkZjJiMDQwZjIyNzJiNGUxNTIxNWNkMmNhZGVlYzZjMzRlN2M3ZTJjZGY3M2Y5MDU1MTkiLCJyb3V0ZV9jb3JlX3YzLnB5IjoiNzhhMjQ5YjdiNWVlODFlYWE3NTlmNmNlYTc3N2NjYzY1MDllNDg1MTVjYjkzYmE3NjI1ZTU0Zjc2MjRkN2ZmYyIsInJvdXRlX2dlbmVyYXRpb25fdjMucHkiOiJjNWFmMGU2MzBlNGY2NTUwNzZjNDMyNGVkNTY3YzM1MTY4NThlY2I3Y2I3NjMxZGE4NGFiODFmMTUwNWE1MGU5Iiwicm91dGVfaGFuZG9mZi5weSI6IjgxMGQzMDE4ZmY2ZDQ1MDdlZWZlMjhhMmJmYmE2OTM1N2U5OTIxZTRlZTg2MDMwMjE0OWU4N2Y3MDY1MDNiMjgiLCJyb3V0ZV9sb2NhbC5weSI6IjI0OGI3Y2M4YzAxYTdhOTg1N2RiNTQyYWQwYjRlNzIzMTRmYWJlYmU0ZGMyODcxZTc4ZmFjMDg0MTg3ZWM0MzQiLCJyb3V0ZV9sb2NhbF92My5weSI6ImIyMDVjMjAwOWZlZjFlN2RlYjE0YmViODg3N2MzMGI2ZjQ3ODY3NDA5NmFhMWNkMzdjNGUyODgxZWJlYmZiYTciLCJyb3V0ZV9tb3VudF9jb250cmFjdF92My5weSI6ImM1NmVmMTVlMWJmMmJhMzQ1Yzc5OTFlNzdkYWQxN2YwY2JjOWZmZWUxMGNlMjY4Mzg4MWUwN2MzMTMxMTA0OWEiLCJyb3V0ZV9ydW50aW1lLnB5IjoiMjc4ZGI3NTRkODgxNmU5YTYxNThkMTk1M2IyZGYwMDQyYzU4YzlkMzU2NDE5OGIxYzE3MzI4ZTA5OGVkNjRlZSIsInJvdXRlX3Njb3BlX21pZ3JhdGlvbi5weSI6IjQzMzUxM2JjYzNiMzdkNmEyNmVkZDMzYWRkMTJkMGQ0MjI4YzAxNjQ3NDE2ZjdlYTllYjg1MmE2NjFkM2Y2NTQiLCJyb3V0ZV9zdG9yZS5weSI6IjdjYWUwYTJiZWE2YmNjNjI1YzRkMWIzZGY1MzNmZTE5OTMzMjRlYmVkNzc1YTJmYjQ1ZDhjNGI1MGRkNjU2ZTgiLCJ1cGRhdGUucHkiOiJmZTVkYjAxM2ViNWYzY2Y0ZTg5OTQ0OWEzOGFkNDRiMGFlNjdlYmMxOGYyYjk4MDRlODUxN2JlNTliMmI0ZWU1IiwidXBkYXRlX2NvbnRyYWN0LnB5IjoiOWIyYTdiMzBhYjNlMjhhYjJhNDBhMjY3ZTEyM2JmNGFiMjI4NjVhMzU3M2QzZjVhMWEwZTNhMmYzNDUyZWE2OCJ9LCJzY2hlbWEiOiJlZGdlLWluc3RhbGxlZC11cGRhdGVyLXYxIiwic291cmNlX2NhcnJpZXIiOiJzaGEyNTY6OGE1ZWY4ZTBiM2QyNWI5NDU1YzU5ODU5NjE5NWEzOTBkMmI2NmM1NDI0NzEwOWY1ODEwN2ZjZWNiMWNhN2VjZCJ9")
+  self.assertEqual(G.sha(manifest),G.SOURCE_MANIFEST)
+  def canon(v):return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode()
+  marker=dict(schema='edge-normal-source-current-v1',carrier=G.SOURCE_CARRIER,carrier_config=G.SOURCE_CONFIG,carrier_sha256=G.SOURCE_BODY,rich_sha256=G.SOURCE_RICH,manifest_sha256=G.SOURCE_MANIFEST,source_order=list(G.SOURCE_ORDER),admitted_at=1798812354)
+  water=dict(schema='edge-normal-source-water-v1',order=list(G.SOURCE_ORDER))
+  def run(m=manifest,c=marker,w=water,intent=False):
+   files={'source-manifest.json':m,'normal-source-current.json':canon(c),'normal-source-water.json':canon(w)}
+   if intent:files['normal-source-intent.json']=b'{}'
+   def read(p,cap):
+    if p.name not in files:raise FileNotFoundError()
+    return files[p.name]
+   return G.fresh_edge_identity(types.SimpleNamespace(read=read,strict=json.loads,raw=canon))
+  self.assertEqual(run()[0],manifest)
+  for k,v in [('carrier','sha256:'+'1'*64),('carrier_config','sha256:'+'2'*64),('carrier_sha256','3'*64),('rich_sha256','4'*64),('source_order',[53149706378,True]),('source_order',[53149706377,1]),('manifest_sha256','5'*64)]:
+   with self.subTest(field=k,value=v),self.assertRaises(RuntimeError):run(c=dict(marker,**{k:v}))
+  with self.assertRaises(RuntimeError):run(w=dict(water,order=[53149706377,1]))
+  with self.assertRaises(RuntimeError):run(intent=True)
+  with self.assertRaises(RuntimeError):run(m=canon(dict(json.loads(manifest),archive_sha256='6'*64)))

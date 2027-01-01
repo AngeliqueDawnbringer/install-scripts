@@ -730,18 +730,22 @@ class APIControllerAdoptionSource(unittest.TestCase):
 
 
 class FreshTargetReceivePackage(unittest.TestCase):
-    def test_explicit_held_overlay(self):
+    def test_explicit_readonly_overlay(self):
         import hashlib,subprocess
         path=Path(__file__).with_name('install-app-route.sh');source=path.read_text()
         isolated=source.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\nunpack_api_receive_held "$1"\nunpack_api_fresh_receive "$1"\n'
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             root=Path(td);script=Path(wd)/'fixture.sh';script.write_text(isolated)
             result=subprocess.run(['/bin/bash',str(script),td],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30);self.assertEqual(result.returncode,0,result.stderr)
-            members={'capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'check.py': 'b66e431573d442ef7a05ff9e5aff9443fa17ce0c73730dc8345477d2d5d9c4c2', 'first_target.py': '854eb664ba62efe644801c5e310d57aac946ae2e677ec23888ba8f6be8f978df', 'receipt.json': '7a47d52e704716c397eb03098c9ec407e2442dec8fd0fa1dfd72eb7e88c16e1c', 'receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb'}
+            members={'capacity_profile.py': '8f79734136e428611dea7e92f0b5998d43135281b45fe0699a0f5356fbc8c983', 'check.py': 'b9aa7022112a75fdc48c77ea1458a3bab5858cf0ae517df604bbe19d7409d329', 'first_target.py': '3f913c447f37a8391adf4220a73eea62f2211ae488f3b406c1c8af9c8ac36069', 'receipt.json': '7a47d52e704716c397eb03098c9ec407e2442dec8fd0fa1dfd72eb7e88c16e1c', 'receive_target.py': '0c32d9279d9ffa021cf8ba975cb1056fd9c32d13aebbfb31458183432e8be6bb'}
             self.assertEqual({q.name for q in (root/'fresh-receive').iterdir()},set(members))
             for n,h in members.items():self.assertEqual(hashlib.sha256((root/'fresh-receive'/n).read_bytes()).hexdigest(),h)
             self.assertEqual(hashlib.sha256((root/'api-receive-check.py').read_bytes()).hexdigest(),'5a58d4303b743dde88211e21c6e36a9688498d26de210f804eb85f7730edfa46')
-            self.assertIn(b'READY=False',(root/'fresh-receive/check.py').read_bytes())
-        result=subprocess.run(['/bin/bash',str(path),'api','--receive-check-054'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30)
-        self.assertNotEqual(result.returncode,0);self.assertIn(b'HOLD_API_FRESH_RECEIVE_NOT_COMMISSIONED',result.stderr)
+            self.assertIn(b'READY=True',(root/'fresh-receive/check.py').read_bytes())
+            self.assertIn(b'READY=False',(root/'fresh-receive/first_target.py').read_bytes())
+            self.assertIn(b'READY=False',(root/'fresh-receive/receive_target.py').read_bytes())
+            self.assertIn(b'READY=False',(root/'api-source-adopt.py').read_bytes())
+        result=subprocess.run(['/bin/bash',str(path),'api','--receive-check-054','--invalid'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30)
+        self.assertEqual(result.returncode,2)
+        self.assertIn('receive_fresh_054_held() (\n    local ready=true',source)
 if __name__=='__main__': unittest.main()
