@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': '2c984282e0ac37969f83baa6b768697f9db1f69f62c3ffe518f82f4d31319c82', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': 'e721c75d84344263ec39a5e8e19556c05f1f3f9ccdc1f6da6effbf22b962bf06', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '4a7502f6ab5889433eec10e1aa702b2c9138f0b49ab83ce71b67004180e0dc9e', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '3fd1d9ecf85f7d26d53a151dcd07a817638191cd76fcefbd59818ed95a244879', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '87a1770443b5f46043c9f1c4d2469d0861866a0089ee15c3c405c2bb24cd7a48', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': 'cd6a1bc62f5a95b6ca5d03e9012783ccc445ccdf987a49ed397e5f827d57cbda', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -87,17 +87,19 @@ class NormalReceiveHeld(unittest.TestCase):
             # the correct typed phase, never the private exception message.
             observe_node=next(node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef) and node.name=='observe')
             obs_stages=[];current={'fail':None,'seen':[]}
-            def obs_stage(name):obs_stages.append(name)
+            def obs_stage(name):
+                obs_stages.append(name)
+                if current['fail']==name and name in ('OBSERVE_ACTIVE_MOUNTS','OBSERVE_RETAINED_MOUNTS'):raise RuntimeError('PRIVATE_SENTINEL')
             def event(name,value):
                 current['seen'].append(name)
                 if current['fail']==name:raise RuntimeError('PRIVATE_SENTINEL')
                 return value
             state={'active':'blue','previous':'green','order':[2,1]};active={'slot':'blue'};retained={'slot':'green'}
-            def signed(p):return event('OBSERVE_SIGNED_ACTIVE_JOBS' if p is active else 'OBSERVE_SIGNED_RETAINED_JOBS',({'run':2,'attempt':1},{},(True,True) if p is active and current['fail']!='OBSERVE_SIGNED_JOB_STATE' else (False,False)))
+            def signed(p):return event('OBSERVE_SIGNED_ACTIVE_JOBS' if p is active else 'OBSERVE_SIGNED_RETAINED_JOBS',({'run':2,'attempt':1},{'broker':{'Mounts':[{'Destination':'/socket'}]}},(True,True) if p is active and current['fail']!='OBSERVE_SIGNED_JOB_STATE' else (False,False),{}))
             def stable():return event(obs_stages[-1],None)
             def mounts(p):return event('OBSERVE_ACTIVE_MOUNTS' if p is active else 'OBSERVE_RETAINED_MOUNTS',{'broker':[{'Destination':'/socket'}]})
             def retained_fn(slot,s,**kw):return event('OBSERVE_ACTIVE_PROOF' if slot=='blue' else 'OBSERVE_RETAINED_PROOF',active if slot=='blue' else retained)
-            env={'stage':obs_stage,'source_stable':stable,'N':types.SimpleNamespace(need=need),'fresh':types.SimpleNamespace(fresh_edge_identity=lambda a:'edge',PACKAGE='pkg'),'edge':'edge','adapter':types.SimpleNamespace(raw=canonical,strict=json.loads),'before':canonical(state),'ops':types.SimpleNamespace(read=lambda:event('OBSERVE_STATE_READ',state),pair=lambda:event('OBSERVE_EDGE_VECTOR',[{'api':'blue'}]),broker_snapshot=lambda:event('OBSERVE_SNAPSHOT_PIN',{'mounts':[]})),'retained_diagnostic':lambda builder,slot,state:retained_fn(slot,state),'builder':types.SimpleNamespace(retained=retained_fn,verify_active=lambda p:event('OBSERVE_ACTIVE_HEALTH',True)),'authority':types.SimpleNamespace(signed=signed,enrollment_absent=lambda a,b:event('OBSERVE_ENROLLMENT_NAMESPACE',{'state':'not-commissioned'}),broker_stage_mounts=mounts),'R':types.SimpleNamespace(order=tuple),'expected':{k:'a'*64 for k in ('manifest_sha256','marker_sha256','water_sha256')},'expected_pair':[b'pair'],'sha':lambda x:hashlib.sha256(x).hexdigest(),'lock':lambda:None}
+            env={'stage':obs_stage,'source_stable':stable,'N':types.SimpleNamespace(need=need),'fresh':types.SimpleNamespace(fresh_edge_identity=lambda a:'edge',PACKAGE='pkg'),'edge':'edge','adapter':types.SimpleNamespace(raw=canonical,strict=json.loads),'before':canonical(state),'ops':types.SimpleNamespace(read=lambda:event('OBSERVE_STATE_READ',state),pair=lambda:event('OBSERVE_EDGE_VECTOR',[{'api':'blue'}]),broker_snapshot=lambda:event('OBSERVE_SNAPSHOT_PIN',{'mounts':[]})),'retained_diagnostic':lambda builder,slot,state:retained_fn(slot,state),'builder':types.SimpleNamespace(retained=retained_fn,verify_active=lambda p:event('OBSERVE_ACTIVE_HEALTH',True)),'authority':types.SimpleNamespace(signed_observation=signed,enrollment_observation=lambda a,b,sa,sb:event('OBSERVE_ENROLLMENT_NAMESPACE',{'state':'not-commissioned'})),'R':types.SimpleNamespace(order=tuple),'expected':{k:'a'*64 for k in ('manifest_sha256','marker_sha256','water_sha256')},'expected_pair':[b'pair'],'sha':lambda x:hashlib.sha256(x).hexdigest(),'lock':lambda:None}
             exec(compile(ast.Module(body=[observe_node],type_ignores=[]),'fixture-observe','exec'),env)
             good=env['observe']();self.assertEqual(good['state'],state)
             expected_stages=('OBSERVE_SOURCE_CUSTODY','OBSERVE_STATE_READ','OBSERVE_ACTIVE_PROOF','OBSERVE_RETAINED_PROOF','OBSERVE_ACTIVE_HEALTH','OBSERVE_SIGNED_ACTIVE_JOBS','OBSERVE_SIGNED_RETAINED_JOBS','OBSERVE_SIGNED_JOB_STATE','OBSERVE_EDGE_VECTOR','OBSERVE_SNAPSHOT_PIN','OBSERVE_ENROLLMENT_NAMESPACE','OBSERVE_ACTIVE_MOUNTS','OBSERVE_RETAINED_MOUNTS','OBSERVE_FINAL_CUSTODY')
@@ -177,10 +179,61 @@ class NormalReceiveHeld(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'SIGNED_SIGNATURE'):run()
                 options['error']=None;options['inspect']=('container','broker')
                 with self.assertRaisesRegex(RuntimeError,'SIGNED_CONTAINER_INSPECT_BROKER'):run()
+                options['inspect']=('container','review')
+                with self.assertRaisesRegex(RuntimeError,'SIGNED_CONTAINER_INSPECT_REVIEW'):run()
                 options['inspect']=None;actual['broker']['Mounts'][0]['Source']='/foreign'
                 with self.assertRaisesRegex(RuntimeError,'SIGNED_SOCKET_MOUNT_BROKER'):run()
                 actual['broker']['Mounts'][0]['Source']=root+'/green/broker';options['custody']=True
                 with self.assertRaisesRegex(RuntimeError,'private custody'):run()
+            # Actual normal-only enrollment observation method uses same
+            # authenticated full signed rows and images, only re-inspects
+            # exact two brokers; optional marker/identity remain mandatory.
+            build=next(x for x in signed_tree.body if isinstance(x,ast.FunctionDef) and x.name=='build_authority')
+            en={'N':types.SimpleNamespace(need=need),'deepcopy':copy.deepcopy,'hashlib':hashlib,'typed_signed':lambda *a,**k:(_ for _ in ()).throw(AssertionError('redundant signed read'))}
+            namespace_calls=[];en['namespace_absence']=lambda pid:namespace_calls.append(pid) or ('namespace-path-absent',(pid,1,1))
+            exec(compile(ast.Module(body=[build],type_ignores=[]),'fixture-enrollment','exec'),en)
+            proofa={'slot':'blue','roles':{role:{'container_id':'blue-'+role,'config':role+'-config'} for role in roles}}
+            proofb={'slot':'green','roles':{role:{'container_id':'green-'+role,'config':role+'-config'} for role in roles}}
+            def observation(p):
+                rows={role:{'Id':p['roles'][role]['container_id'],'Image':p['roles'][role]['config'],'State':{'Running':True,'Pid':11 if p is proofa else 12},'Mounts':[{'Type':'bind','Destination':'/socket','Source':root+'/'+p['slot']+'/'+role,'RW':True}]} for role in roles}
+                return ({'run':2,'attempt':1},rows,(True,True) if p is proofa else (False,False),{role:{'Id':p['roles'][role]['config'],'Config':{'Labels':{}}} for role in roles})
+            oa,ob=observation(proofa),observation(proofb);actual_brokers={x[1]['broker']['Id']:copy.deepcopy(x[1]['broker']) for x in (oa,ob)};reads=[]
+            class Common:
+                def checked(self):pass
+                def docker(self,*args):raise AssertionError('unexpected docker read')
+                def inspect(self,kind,ref):
+                    reads.append((kind,ref));self_test.assertEqual(kind,'container');return actual_brokers[ref]
+                def jobs(self,*a):pass
+                exact_job=health=broker_stage_mounts=broker_capability=jobs
+            self_test=self
+            bm=types.SimpleNamespace(ROLES=roles,API_ROOT=root,NAMES=('decisions','issued','public','drone0-vault'),wanted=lambda:('/drone-enroll','/drone-vault'),path_ok=lambda s:type(s) is str and s.startswith('/'),overlap=lambda a,b:a==b or a.startswith(b+'/') or b.startswith(a+'/'))
+            with patch.dict(sys.modules,{'broker_mounts':bm,'normal_builder':types.SimpleNamespace(normal_profile_from_observation=lambda *a:'legacy')}):
+                auth=en['build_authority'](types.SimpleNamespace(Authority=Common),lambda *_:None,None)
+                out=auth.enrollment_observation(proofa,proofb,oa,ob)
+                self.assertEqual(out,{'state':'not-commissioned','active_marker':False,'retained_marker':False})
+                self.assertEqual(reads,[('container','blue-broker')]*3+[('container','green-broker')]*3)
+                self.assertEqual(namespace_calls,[11,11,12,12])
+                changed=copy.deepcopy(oa);changed[1]['review']['Mounts'].append({'Type':'bind','Destination':'/drone-vault','Source':'/foreign'})
+                with self.assertRaisesRegex(RuntimeError,'RESERVED_DESTINATION'):auth.enrollment_observation(proofa,proofb,changed,ob)
+                actual_brokers['blue-broker']['State']['Pid']=99
+                with self.assertRaisesRegex(RuntimeError,'ENROLLMENT_READBACK_DRIFT'):auth.enrollment_observation(proofa,proofb,oa,ob)
+                actual_brokers['blue-broker']['State']['Pid']=11
+                with patch.dict(en,{'namespace_absence':lambda _:need(False,'READINESS_NAMESPACE_PRESENT')}):
+                    with self.assertRaisesRegex(RuntimeError,'READINESS_NAMESPACE_PRESENT'):auth.enrollment_observation(proofa,proofb,oa,ob)
+            prof_tree=ast.parse((members/'normal_builder.py').read_text())
+            prof_node=next(x for x in prof_tree.body if isinstance(x,ast.FunctionDef) and x.name=='normal_profile_from_observation')
+            profile={'compose_blob':'known'};prof_calls=[]
+            def consume(target,a,b,verify):
+                self.assertEqual(verify(target,tuple(target['order'])),{'run':2,'attempt':1});return profile
+            pn={'need':need,'P':types.SimpleNamespace(canon=canonical,consume=consume,verify_created=lambda p,role,row:prof_calls.append(role) or True,sha=lambda b:hashlib.sha256(b).hexdigest()),'T':types.SimpleNamespace(COMPOSE_BLOB='known')}
+            exec(compile(ast.Module(body=[prof_node],type_ignores=[]),'fixture-normal-profile','exec'),pn)
+            q=copy.deepcopy(proofa);q['revision']='a'*64
+            for role in roles:q['roles'][role]['manifest']='sha256:'+'b'*64
+            aimg=copy.deepcopy(oa[3]['public']);bimg=copy.deepcopy(oa[3]['broker']);f=lambda:pn['normal_profile_from_observation'](q,oa[0],oa[1],aimg,bimg)
+            self.assertEqual(f(),'legacy');aimg['Config']['Labels']['net.dawn.broker-capability']='foreign'
+            with self.assertRaisesRegex(RuntimeError,'INCUMBENT_FEATURE_CODE'):f()
+            aimg['Config']['Labels']['net.dawn.broker-capability']=bimg['Config']['Labels']['net.dawn.broker-capability']='drone0-private-bootstrap-code-support-v1'
+            self.assertEqual(f(),hashlib.sha256(canonical(profile)).hexdigest());self.assertEqual(prof_calls,list(roles))
             # Diagnostic details are exact enums only, never raw content.
             for exc,reason in [(RuntimeError('API_NORMAL_PLAN_FINAL_LAYOUT'),'FINAL_LAYOUT'),(RuntimeError('BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'),'BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'),(ValueError('API_FIRST_TARGET_SCOPE_HOLD'),'FIRST_TARGET_SCOPE_HOLD')]:
                 self.assertIn('reason='+reason,entry.diagnostic(exc)[0])
