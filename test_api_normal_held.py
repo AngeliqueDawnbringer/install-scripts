@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': '75d6ce63c59467b58e0c6d43e2c66fb24e6aa48a0ae67dbd7c5020ba1674c041', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '8d6a1345048539c1b95fbc0a0451d0eed1c6ebe371c7b3a3b5423c514a0c6177', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': 'f0ce1390d2ce74721607e4e7517178f20cd134bc06b0a51e7cb7748023076b0e', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': 'de338cb1995a136800ed608277ddaefa7779f326b2b22e9ff6e59308499a5ea6', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '5783b22af5ee482e0436af5ae036c079060d99a678ea0dc150aa74084b913ff4', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -156,7 +156,7 @@ class NormalReceiveHeld(unittest.TestCase):
             def verify(proof):
                 if mode['error']:raise mode['error']
                 return {},{},mode['jobs']
-            builder=types.SimpleNamespace(_named=lambda slot:mode['names'],docker=rows,a=types.SimpleNamespace(inspect=lambda kind,ref:images[ref],signed=verify))
+            builder=types.SimpleNamespace(_named=lambda slot:mode['names'],docker=rows,a=types.SimpleNamespace(inspect=lambda kind,ref:images[ref],carrier_inspect=lambda ref:images[ref],signed=verify))
             mods={'broker_mounts':types.SimpleNamespace(ROLES=roles),'api_route_authority_v3':types.SimpleNamespace(API_POLICY={'carrier':name})}
             with patch.dict(sys.modules,mods):
                 check=lambda:rn['retained_diagnostic'](builder,'green',before)
@@ -327,7 +327,7 @@ class NormalReceiveHeld(unittest.TestCase):
             for flags in ([],['-O']):
                 result=subprocess.run(['/usr/bin/python3','-B',*flags,str(fixture),td],env=env,capture_output=True,timeout=90)
                 self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:])
-                self.assertIn(b'PACKED_ACTIVE_COMPOSITION 18/18',result.stdout)
+                self.assertIn(b'CONTROLLED_CARRIER_COMPOSITION 18/18',result.stdout)
 
     def test_actual_packed_final_pair_and_lock_retry(self):
         # Actual full unpack, real canonical pair comparison and actual
@@ -344,7 +344,7 @@ class NormalReceiveHeld(unittest.TestCase):
             for flags in ([],['-O']):
                 result=subprocess.run(['/usr/bin/python3','-B',*flags,str(fixture),td],env=env,capture_output=True,timeout=90)
                 self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:])
-                self.assertIn(b'Ran 14 tests',result.stderr)
+                self.assertIn(b'Ran 20 tests',result.stderr)
 
     def test_selectors_hard_off(self):
         path=Path(__file__).with_name('install-app-route.sh')
@@ -377,12 +377,15 @@ class NormalReceiveHeld(unittest.TestCase):
             with self.assertRaises(RuntimeError):verify_native_entrypoint_result(subprocess.CompletedProcess([],rc,out,err))
 
 ACTIVE_COMPOSE_FIXTURE=r"""
+
 import ast,base64,contextlib,copy,hashlib,io,json,subprocess,sys,tempfile,types
 from pathlib import Path
 from unittest.mock import patch
 import normal_receive as R,normal_authority as A,stage_builder as SB,signed_authority as SA
 import api_route_authority_v3 as V,api_route_contract as AC,broker_mounts as B
 root=Path(sys.argv[1]);members=root/'normal-receive'
+import runtime_adapter as L
+B0=types.ModuleType('actual_base');B0.__file__=str(root/'api-receive-check.py');exec(compile(Path(B0.__file__).read_bytes(),B0.__file__,'exec'),B0.__dict__)
 receipt=json.loads((members/'normal-target-receipt.json').read_bytes());doc=json.loads(base64.b64decode(receipt['release_payload']))
 car=receipt['carrier'];ref=car['name']+'@'+car['digest'];roles=tuple(AC.HTTP)+AC.JOBS
 entry=types.ModuleType('fixture_outer');entry.__file__=str(members/'normal-entry.py');exec(compile(Path(entry.__file__).read_bytes(),entry.__file__,'exec'),entry.__dict__)
@@ -415,7 +418,7 @@ def scenario(active,variant):
  elif variant=='retained_issuer_running':containers[ids[other]['issuer']]['State'].update(Running=True,Pid=123,Status='running')
  events=[]
  def runner(args,**kw):
-  need(args[0]=='docker')
+  need(args[0]=='/usr/bin/docker' and kw.get('env')==L.ENV and kw.get('check') is True and kw.get('stdout')==kw.get('stderr')==subprocess.PIPE and type(kw.get('timeout')) is int and kw['timeout']<=60)
   a=args[1:];events.append(tuple(a))
   if a[0]=='ps':
    name=a[-1].removeprefix('name=^/').removesuffix('$');hits=[cid for cid,row in containers.items() if row['Name']=='/'+name]
@@ -432,8 +435,9 @@ def scenario(active,variant):
    p=subprocess.run(['/usr/bin/openssl','pkeyutl','-verify','-rawin','-pubin','-keyform','DER','-inkey',str(t/'der'),'-in',str(t/'body'),'-sigfile',str(t/'sig')],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=10)
    return p.returncode==0
  ops=types.SimpleNamespace(checked=lambda:None,read=lambda:copy.deepcopy(state),pair=lambda:[{'api':active}],broker_snapshot=lambda:{})
- auth=A.build_authority(SA,lambda _:None,runner)
- builder=SB.Builder(ops,auth,None,runner=runner)
+ checked_runner=B0.read_runner(runner,L.ENV)
+ auth=A.build_authority(SA,lambda _:None,checked_runner)
+ builder=SB.Builder(ops,auth,None,runner=checked_runner)
  # The only nonproof boundaries are synthetic source/Edge/vault namespace
  # and snapshot callbacks. Actual packed candidate search, typed signed,
  # role verifier, Ed25519 verification, IDs, mounts and jobs are real code.
@@ -457,10 +461,10 @@ def scenario(active,variant):
    need('DEBUG API_NORMAL_RECEIVE RuntimeError' in out.getvalue() and 'PASS_API_NORMAL_READ_ONLY_RECEIVE' not in out.getvalue())
 for active in ('blue','green'):
  for v in ('good','active_public_stopped','active_observer_stopped','active_broker_foreign_image','active_broker_socket','active_no_version','active_signature','retained_review_stopped','retained_issuer_running'):scenario(active,v)
-print('PACKED_ACTIVE_COMPOSITION 18/18: both colors, actual signed verifier and typed CLI outcomes; synthetic Docker observations only')
+print('CONTROLLED_CARRIER_COMPOSITION 18/18: actual packed read_runner, inspect, signed authority; synthetic daemon rows')
 """
 
-FINAL_PAIR_LOCK_FIXTURE=r"""
+FINAL_PAIR_LOCK_FIXTURE=r'''
 import contextlib,io
 import ast,copy,hashlib,json,sys,types,unittest,subprocess
 from pathlib import Path
@@ -493,7 +497,7 @@ class FinalCases(unittest.TestCase):
   return value
  def check(self):R.final_edge_reproof(B,L,self.fresh,self.edge,self.ops,self.expected,lambda:self.event('custody'),lambda:self.event('lock'))
  def test_current_v17_exact_compound_pass_and_same_read_order(self):
-  # Exact V17 final expression, then the original custody/fence callbacks.
+  # Exact historical V17 final expression and custody/fence callbacks.
   original=copy.deepcopy(self.actual)
   R.N.need(self.fresh.fresh_edge_identity(L)==self.edge and R.normal_pair_identity(B,L,self.ops.pair())==self.expected[0],'FINAL_PAIR');self.event('custody');self.event('lock')
   trace=self.trace.copy();self.trace.clear();self.check();self.assertEqual(self.trace,trace);self.assertEqual(self.actual,original)
@@ -531,7 +535,6 @@ class FinalCases(unittest.TestCase):
   self.check();self.assertEqual(trace,['actual_child_boundary'])
   self.actual[1]['container_id']='9'*64
   with self.assertRaisesRegex(RuntimeError,'EDGE_INVARIANT_DRIFT'):self.check()
-
 
  def test_actual_entrypoint_final_reason_no_raw_or_authority(self):
   for key,reason in (('source','FINAL_EDGE_SOURCE_READ'),('child','FINAL_EDGE_CHILD_PROOF'),('custody','FINAL_SOURCE_CUSTODY'),('lock','FINAL_LOCK_CUSTODY')):
@@ -626,8 +629,106 @@ class LockCases(unittest.TestCase):
   with patch.object(R.time,'monotonic',side_effect=lambda:self.now),patch.object(R.time,'sleep',side_effect=replace),contextlib.redirect_stdout(io.StringIO()),self.assertRaisesRegex(RuntimeError,'APP_LOCK_ACQUISITION_CUSTODY'):
    with R.normal_app_locks(self.adapter):self.fail('yield new lock domain')
   self.assertEqual(self.sleeps,[10]);self.assertEqual(len(self.opened),3);self.assertEqual(len(self.opened),len(self.closed))
-if __name__=='__main__':unittest.main()
-"""
+ def test_truncating_contender_same_inode_not_false_custody_failure(self):
+  with R.normal_app_locks(self.adapter) as (fds,fence):
+   path=self.paths[1];old=RootProjection(os.fstat(fds[1]));old_full=L.identity(old)
+   # Actual losing legacy contender opens w/O_TRUNC before nonblocking
+   # flock; no successful contender lock, same canonical root-owned inode.
+   import time
+   time.sleep(0.002)
+   contender=os.open(path,os.O_RDWR|os.O_TRUNC)
+   try:
+    with self.assertRaises(BlockingIOError):fcntl.flock(contender,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    current=RootProjection(os.fstat(fds[1]))
+    self.assertEqual(R.app_lock_identity(old),R.app_lock_identity(current))
+    self.assertNotEqual(old_full,L.identity(current))
+    fence(tuple(map(str,self.paths)))
+   finally:os.close(contender)
+  self.assertEqual(len(self.opened),len(self.closed))
+ def test_same_inode_truncate_during_busy_retry_is_allowed(self):
+  blocker=os.open(self.paths[2],os.O_RDWR);self.addCleanup(os.close,blocker);fcntl.flock(blocker,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  def release(n):
+   self.sleep(n);q=os.open(self.paths[0],os.O_RDWR|os.O_TRUNC);os.close(q);fcntl.flock(blocker,fcntl.LOCK_UN)
+  with patch.object(R.time,'monotonic',side_effect=lambda:self.now),patch.object(R.time,'sleep',side_effect=release),contextlib.redirect_stdout(io.StringIO()):
+   with R.normal_app_locks(self.adapter) as (fds,fence):self.assertEqual(len(fds),4);fence(tuple(map(str,self.paths)))
+  self.assertEqual(self.sleeps,[10]);self.assertEqual(len(self.opened),len(self.closed))
+ def test_same_inode_permission_or_link_drift_still_denied(self):
+  for change,restore in ((lambda p:p.chmod(0o644),lambda p:p.chmod(0o600)),(lambda p:os.link(p,p.with_suffix('.hardlink')),lambda p:p.with_suffix('.hardlink').unlink())):
+   path=self.paths[1].p
+   try:
+    with self.assertRaisesRegex(RuntimeError,'APP_LOCK_FENCE'):
+     with R.normal_app_locks(self.adapter):change(path)
+   finally:restore(path)
+  self.assertEqual(len(self.opened),len(self.closed))
+
+
+"""Actual controlled carrier read and real disposable lock fence."""
+import ast,base64,copy,fcntl,hashlib,json,os,subprocess,tempfile,types,unittest
+from pathlib import Path
+from unittest.mock import patch
+import normal_authority as A
+import signed_authority as SA
+from api_route_authority_v3 import API_POLICY
+REF=API_POLICY['carrier']+'@sha256:'+'1'*64
+class CarrierCases(LockCases):
+    # Only add these tests; previous kernel lock suite remains separate.
+    def authority(self,runner,fence):
+        return A.build_authority(SA,fence,B.read_runner(runner,L.ENV))
+    def controlled(self,args,**kw):
+        self.assertEqual(args,['/usr/bin/docker','image','inspect',REF])
+        self.assertEqual(kw,dict(env=L.ENV,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=30))
+    def test_controlled_inspect_truncating_contender_pass_and_real_replacement_hold(self):
+        def runner(args,**kw):
+            self.controlled(args,**kw)
+            contender=os.open(self.paths[2],os.O_RDWR|os.O_TRUNC)
+            try:
+                with self.assertRaises(BlockingIOError):fcntl.flock(contender,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            finally:os.close(contender)
+            return types.SimpleNamespace(stdout=b'[{"Config":{"Labels":{"net.dawn.release":"x"}}}]')
+        with patch.object(SA,'LOCKS',tuple(self.paths)):
+            with R.normal_app_locks(self.adapter) as (fds,fence):
+                row=self.authority(runner,fence).carrier_inspect(REF)
+                self.assertEqual(row['Config']['Labels']['net.dawn.release'],'x')
+        def replaced(args,**kw):
+            self.controlled(args,**kw);q=self.paths[0].p;q.rename(q.with_suffix('.retained'));q.touch(mode=0o600)
+            return types.SimpleNamespace(stdout=b'[{}]')
+        with patch.object(SA,'LOCKS',tuple(self.paths)),self.assertRaisesRegex(RuntimeError,'APP_LOCK_FENCE'):
+            with R.normal_app_locks(self.adapter) as (fds,fence):
+                with self.assertRaisesRegex(RuntimeError,'CARRIER_LOCK_AFTER'):self.authority(replaced,fence).carrier_inspect(REF)
+    def test_fixed_inspect_stage_failures_and_safe_outer(self):
+        modes=[('CARRIER_DOCKER_READ',subprocess.CalledProcessError(1,['private'],stderr=b'PRIVATE')),('CARRIER_DOCKER_OUTPUT',b''),('CARRIER_DOCKER_OUTPUT',b'x'*2097153),('CARRIER_JSON',b'[{"a":1,"a":2}]'),('CARRIER_SHAPE',b'[]'),('CARRIER_SHAPE',b'[null]')]
+        with patch.object(SA,'LOCKS',tuple(self.paths)):
+            with R.normal_app_locks(self.adapter) as (fds,fence):
+                for reason,result in modes:
+                    def runner(args,**kw):
+                        self.controlled(args,**kw)
+                        if isinstance(result,Exception):raise result
+                        return types.SimpleNamespace(stdout=result)
+                    with self.assertRaisesRegex(RuntimeError,reason) as exc:self.authority(runner,fence).carrier_inspect(REF)
+                    E.CURRENT_STAGE='OBSERVE_ACTIVE_PROOF';msg,_=E.diagnostic(exc.exception);self.assertIn('reason='+reason,msg);self.assertNotIn('PRIVATE',msg)
+                def no_call(*a,**kw):self.fail('daemon must not run')
+                def bad_fence(*a):raise RuntimeError('private fence')
+                with self.assertRaisesRegex(RuntimeError,'CARRIER_LOCK_BEFORE'):self.authority(no_call,bad_fence).carrier_inspect(REF)
+    def test_search_absolute_controlled_ref_and_missing_labels(self):
+        import stage_builder as SB
+        from broker_mounts import ROLES
+        state={'versions':{'blue':'known'},'ids':{'blue':['a','b']}}
+        def runner(args,**kw):
+            tail=args[1:];self.assertEqual(args[0],'/usr/bin/docker')
+            if tail[0]=='ps':return types.SimpleNamespace(stdout=hashlib.sha256(tail[-1].encode()).hexdigest().encode()+b'\n')
+            if tail[:2]==['image','ls']:return types.SimpleNamespace(stdout=json.dumps({'Repository':API_POLICY['carrier'],'Digest':'sha256:'+'1'*64}).encode()+b'\n')
+            if tail[:2]==['image','inspect']:return types.SimpleNamespace(stdout=b'[{"Config":{}}]')
+            self.fail('unexpected read')
+        with patch.object(SA,'LOCKS',tuple(self.paths)):
+            with R.normal_app_locks(self.adapter) as (fds,fence):
+                checked=B.read_runner(runner,L.ENV);auth=A.build_authority(SA,fence,checked);builder=SB.Builder(types.SimpleNamespace(checked=lambda:None),auth,None,runner=checked)
+                with self.assertRaisesRegex(RuntimeError,'CARRIER_LABELS'):R.retained_diagnostic(builder,'blue',state,active=True)
+
+
+del LockCases
+if __name__=="__main__":unittest.main()
+'''
+
 
 # Actual wrapper entrypoint, run only once in the existing hosted API Docker
 # matrix after its existing fixture image has already been built.
