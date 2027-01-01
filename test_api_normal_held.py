@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': '55c056a9c44c45e6a33552e92b6e324b9d22576dfc87e5c9c47783f12c3c51ab', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': 'f52355942c215ff310e68e87fc62787f82db691e2c284bb0b6e3611ce422dc81', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '4a7502f6ab5889433eec10e1aa702b2c9138f0b49ab83ce71b67004180e0dc9e', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '865c536f5cc34e88112d37994fc09b6860bda01de45ff5b60f9742a07f2ab534', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': '47f0b37800e29471dbbfeb2286c1680df5cc07164f7a7eb78a12dd79555e4662', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': 'f52355942c215ff310e68e87fc62787f82db691e2c284bb0b6e3611ce422dc81', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '4a7502f6ab5889433eec10e1aa702b2c9138f0b49ab83ce71b67004180e0dc9e', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': 'bfffb297c681960a6c8cc7ac37f389478cabb453a78ccdd765fe22cdf1e15736', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -54,6 +54,7 @@ class NormalReceiveHeld(unittest.TestCase):
             report=json.loads(out.getvalue().splitlines()[-1]);self.assertEqual(report['target_revision'],receipt['revision']);self.assertEqual(report['target_order'],[receipt['run'],receipt['attempt']]);self.assertFalse(report['activation_authorized'])
             self.assertFalse(report['publication_authorized']);self.assertFalse(report['timer_started'])
             msg,_=entry.diagnostic(RuntimeError('SECRET_SENTINEL'));self.assertNotIn('SECRET_SENTINEL',msg)
+            msg,_=entry.diagnostic(RuntimeError('API_NORMAL_PLAN_EDGE_INVARIANT_DRIFT'));self.assertIn('reason=EDGE_INVARIANT_DRIFT',msg)
 
     def test_selectors_hard_off(self):
         path=Path(__file__).with_name('install-app-route.sh')
