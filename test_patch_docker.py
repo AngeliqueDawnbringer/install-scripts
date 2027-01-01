@@ -318,6 +318,8 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     if k in ('website','publisher'):return web_switch(root,cfg,old,k)
     if k=='api':
         api_switch(root,cfg,old)
+        from test_api_normal_held import native_entrypoint
+        native_entrypoint()
         from test_api_normal_controller import native
         return native()
     if k!='mail':return

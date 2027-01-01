@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '3deb67d4a58d4871786d79ab8395dbb415804eb6af7bdec8a433c20fb3712859', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '185f98b972f19754e63bbb13ade42748a6f8a087803e0ece04ad2c8c3e71c452', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -33,6 +33,34 @@ class NormalReceiveHeld(unittest.TestCase):
             entry=types.ModuleType('fixture_normal_entry');entry.__file__=str(members/'normal-entry.py')
             raw=(members/'normal-entry.py').read_bytes();exec(compile(raw,entry.__file__,'exec'),entry.__dict__)
             self.assertTrue(entry.READY)
+            # The exact outer handler captures invocation diagnostics before
+            # authenticated adopter load_roll clobbers global sys.argv.
+            def clobber_and_hold():
+                entry.sys.argv=['candidate-roll.py','api','status']
+                entry.CURRENT_STAGE='PAUSED_SOURCE_AND_LOCKS'
+                raise FileNotFoundError('PRIVATE_SENTINEL')
+            for flags in ([],['--verbose'],['--debug']):
+                with self.subTest(flags=flags),patch.object(entry,'main',side_effect=clobber_and_hold),patch.object(entry.sys,'argv',[entry.__file__,*flags]),contextlib.redirect_stdout(io.StringIO()) as out,self.assertRaises(SystemExit) as failure:
+                    entry.entrypoint()
+                self.assertIn('HOLD_API_NORMAL_PAUSED_SOURCE_OR_LOCKS',str(failure.exception));self.assertNotIn('PRIVATE_SENTINEL',str(failure.exception))
+                self.assertEqual(out.getvalue(), 'DEBUG API_NORMAL_RECEIVE FileNotFoundError\n' if flags==['--debug'] else '')
+            entry.CURRENT_STAGE='ENTRY'
+            # Exercise the actual run_verified custody seam using real
+            # unpacked members, with only root-owned-file access mocked on
+            # this disposable unprivileged fixture. V13 stale embedded pin
+            # would reach this exact predicate and fail before any host read.
+            trusted=types.SimpleNamespace(trusted_root_file=lambda p:p.read_bytes())
+            self.assertEqual(set(entry.NORMAL_MEMBERS),set(expected)-{'normal-entry.py','normal-target-receipt.json'})
+            self.assertEqual(entry.verify_normal_members(trusted,members),{n:(members/n).read_bytes() for n in entry.NORMAL_MEMBERS})
+            self.assertIn(b'nfiles=verify_normal_members(base,normal)',raw)
+            stale=dict(entry.NORMAL_MEMBERS)
+            stale['normal_authority.py']='87a1770443b5f46043c9f1c4d2469d0861866a0089ee15c3c405c2bb24cd7a48'
+            with patch.object(entry,'NORMAL_MEMBERS',stale),self.assertRaisesRegex(RuntimeError,'HOLD_API_FRESH_RECEIVE'):
+                entry.verify_normal_members(trusted,members)
+            for name in entry.NORMAL_MEMBERS:
+                foreign=types.SimpleNamespace(trusted_root_file=lambda p:p.read_bytes()+b'x' if p.name==name else p.read_bytes())
+                with self.subTest(member=name),self.assertRaisesRegex(RuntimeError,'HOLD_API_FRESH_RECEIVE'):
+                    entry.verify_normal_members(foreign,members)
             fixture=b'exact-fresh-test-bytes';fake=types.SimpleNamespace(trusted_root_file=lambda p:fixture)
             with patch.object(entry,'FRESH_CHECK_SHA',hashlib.sha256(fixture).hexdigest()):
                 captured=entry.capture_fresh(fake,members)
@@ -267,4 +295,47 @@ class NormalReceiveHeld(unittest.TestCase):
         for args in [['--invalid'],['--debug','--verbose']]:
             r=subprocess.run(['/bin/bash',str(path),'api','--receive-check-normal',*args],capture_output=True,timeout=10)
             self.assertEqual(r.returncode,2)
+
+    def test_exact_native_result_shape(self):
+        positive=subprocess.CompletedProcess([],1,b'API_NORMAL_RECEIVE_STAGE FIXED_PACKAGE_CUSTODY\nAPI_NORMAL_RECEIVE_STAGE VERIFIED_LOCAL_SOURCE_AND_TARGET\nAPI_NORMAL_RECEIVE_STAGE PAUSED_SOURCE_AND_LOCKS\nDEBUG API_NORMAL_RECEIVE FileNotFoundError\n',b'HOLD_API_NORMAL_PAUSED_SOURCE_OR_LOCKS; stage=PAUSED_SOURCE_AND_LOCKS; no pull, apply, role or timer action\n')
+        verify_native_entrypoint_result(positive)
+        for out,err,rc in [(positive.stdout.replace(b'VERIFIED_LOCAL_SOURCE_AND_TARGET',b'ENTRY'),positive.stderr,1),(positive.stdout,positive.stderr,0),(positive.stdout,positive.stderr.replace(b'PAUSED_SOURCE_OR_LOCKS',b'PACKAGE_CUSTODY'),1),(positive.stdout+b'PASS_API_NORMAL_READ_ONLY_RECEIVE',positive.stderr,1),(positive.stdout.replace(b'FileNotFoundError',b'PermissionError'),positive.stderr,1)]:
+            with self.assertRaises(RuntimeError):verify_native_entrypoint_result(subprocess.CompletedProcess([],rc,out,err))
+
+# Actual wrapper entrypoint, run only once in the existing hosted API Docker
+# matrix after its existing fixture image has already been built.
+NATIVE_CLEAN_SCRIPT=r"""
+set -eu
+test "$(id -u)" = 0
+test ! -e /run/docker.sock && test ! -e /var/run/docker.sock
+test ! -e /var/lib/dawn-rollout && test ! -e /var/lib/dawn-api
+for path in /run/dawn-patch.lock /run/dawn-new.lock /run/dawn-api-bootstrap.lock /run/dawn-api-admin.lock; do
+    test ! -e "$path" && test ! -L "$path"
+done
+umask 077
+cat > /root/normal-receive-fixture.sh
+exec /bin/bash /root/normal-receive-fixture.sh api --receive-check-normal --debug
+"""
+def native_entrypoint():
+    import re
+    if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted':
+        raise RuntimeError('NORMAL_ENTRY_FIXTURE_HOSTED_ONLY')
+    env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}
+    ref='dawn-patch-api:tested'
+    im=subprocess.run(['/usr/bin/docker','image','inspect','--format','{{.Id}}',ref],env=env,capture_output=True,check=True,timeout=15).stdout.decode('ascii').strip()
+    if not re.fullmatch(r'sha256:[a-f0-9]{64}',im):
+        raise RuntimeError('NORMAL_ENTRY_FIXTURE_IMAGE')
+    body=Path(__file__).with_name('install-app-route.sh').read_bytes()
+    result=subprocess.run(['/usr/bin/docker','run','--rm','-i','--pull=never','--network','none','--read-only','--user','0:0','--cap-drop','ALL','--security-opt','no-new-privileges','--tmpfs','/root:rw,nosuid,nodev,mode=0700,size=16m','--tmpfs','/run:rw,nosuid,nodev,mode=0755,size=1m','--tmpfs','/tmp:rw,nosuid,nodev,mode=1777,size=1m','--entrypoint','/bin/bash',im,'-c',NATIVE_CLEAN_SCRIPT],input=body,env=env,capture_output=True,timeout=90)
+    verify_native_entrypoint_result(result)
+    print('Actual isolated normal receive wrapper: package custody and embedded target binding passed; missing API locks correctly held')
+def verify_native_entrypoint_result(result):
+    stages=[line for line in result.stdout.splitlines() if line.startswith(b'API_NORMAL_RECEIVE_STAGE ')]
+    expected=[b'API_NORMAL_RECEIVE_STAGE FIXED_PACKAGE_CUSTODY',b'API_NORMAL_RECEIVE_STAGE VERIFIED_LOCAL_SOURCE_AND_TARGET',b'API_NORMAL_RECEIVE_STAGE PAUSED_SOURCE_AND_LOCKS']
+    hold=b'HOLD_API_NORMAL_PAUSED_SOURCE_OR_LOCKS; stage=PAUSED_SOURCE_AND_LOCKS; no pull, apply, role or timer action'
+    if (result.returncode!=1 or stages!=expected or result.stderr.strip()!=hold or
+        b'DEBUG API_NORMAL_RECEIVE FileNotFoundError' not in result.stdout.splitlines() or
+        b'PASS_API_NORMAL_READ_ONLY_RECEIVE' in result.stdout+result.stderr):
+        raise RuntimeError('NORMAL_ENTRY_FIXTURE_UNEXPECTED_RESULT')
+
 if __name__=='__main__':unittest.main()
