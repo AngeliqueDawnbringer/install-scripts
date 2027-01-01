@@ -4,7 +4,7 @@ class NormalReceiveHeld(unittest.TestCase):
     def test_exact_readonly_package(self):
         path=Path(__file__).with_name('install-app-route.sh')
         source=path.read_text()
-        expected={'normal_receive.py': 'e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '185f98b972f19754e63bbb13ade42748a6f8a087803e0ece04ad2c8c3e71c452', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
+        expected={'normal_receive.py': '996d323e42eed17cdd68c714d5385644a72f0b907c7bd00bcef8cc14d6e0bbd1', 'normal_plan.py': '38a6dc891d4d569f78ec59e505055935f3777e31993c4d2cdf08719694a20223', 'normal_authority.py': '1b53b3df4d504d1d10b5665f8c193c4648eb9dcb40474946875000979f681e16', 'normal_apply.py': '195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33', 'normal_builder.py': '39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7', 'normal_target.py': '9817d416aa992b5e1d2391e05eb3af139b0fc88c41e7d448468bceba63bb1bce', 'normal-entry.py': '22ea319e50725a4e3cb47213192404848dfefa2ffdc46db5f731c1d33abd4295', 'normal-target-receipt.json': '7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760'}
         with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
             script=Path(wd)/'fixture.sh'
             script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api_normal_held "$1"\n')
@@ -127,7 +127,7 @@ class NormalReceiveHeld(unittest.TestCase):
             def stable():return event(obs_stages[-1],None)
             def mounts(p):return event('OBSERVE_ACTIVE_MOUNTS' if p is active else 'OBSERVE_RETAINED_MOUNTS',{'broker':[{'Destination':'/socket'}]})
             def retained_fn(slot,s,**kw):return event('OBSERVE_ACTIVE_PROOF' if slot=='blue' else 'OBSERVE_RETAINED_PROOF',active if slot=='blue' else retained)
-            env={'stage':obs_stage,'source_stable':stable,'N':types.SimpleNamespace(need=need),'fresh':types.SimpleNamespace(fresh_edge_identity=lambda a:'edge',PACKAGE='pkg'),'edge':'edge','adapter':types.SimpleNamespace(raw=canonical,strict=json.loads),'before':canonical(state),'ops':types.SimpleNamespace(read=lambda:event('OBSERVE_STATE_READ',state),pair=lambda:event('OBSERVE_EDGE_VECTOR',[{'api':'blue'}]),broker_snapshot=lambda:event('OBSERVE_SNAPSHOT_PIN',{'mounts':[]})),'retained_diagnostic':lambda builder,slot,state:retained_fn(slot,state),'builder':types.SimpleNamespace(retained=retained_fn,verify_active=lambda p:event('OBSERVE_ACTIVE_HEALTH',True)),'authority':types.SimpleNamespace(signed_observation=signed,enrollment_observation=lambda a,b,sa,sb:event('OBSERVE_ENROLLMENT_NAMESPACE',{'state':'not-commissioned'})),'R':types.SimpleNamespace(order=tuple),'expected':{k:'a'*64 for k in ('manifest_sha256','marker_sha256','water_sha256')},'expected_pair':[b'pair'],'sha':lambda x:hashlib.sha256(x).hexdigest(),'lock':lambda:None}
+            env={'stage':obs_stage,'source_stable':stable,'N':types.SimpleNamespace(need=need),'fresh':types.SimpleNamespace(fresh_edge_identity=lambda a:'edge',PACKAGE='pkg'),'edge':'edge','adapter':types.SimpleNamespace(raw=canonical,strict=json.loads),'before':canonical(state),'ops':types.SimpleNamespace(read=lambda:event('OBSERVE_STATE_READ',state),pair=lambda:event('OBSERVE_EDGE_VECTOR',[{'api':'blue'}]),broker_snapshot=lambda:event('OBSERVE_SNAPSHOT_PIN',{'mounts':[]})),'retained_diagnostic':lambda builder,slot,state,**kw:retained_fn(slot,state,**kw),'builder':types.SimpleNamespace(retained=retained_fn,verify_active=lambda p:event('OBSERVE_ACTIVE_HEALTH',True)),'authority':types.SimpleNamespace(signed_observation=signed,enrollment_observation=lambda a,b,sa,sb:event('OBSERVE_ENROLLMENT_NAMESPACE',{'state':'not-commissioned'})),'R':types.SimpleNamespace(order=tuple),'expected':{k:'a'*64 for k in ('manifest_sha256','marker_sha256','water_sha256')},'expected_pair':[b'pair'],'sha':lambda x:hashlib.sha256(x).hexdigest(),'lock':lambda:None}
             exec(compile(ast.Module(body=[observe_node],type_ignores=[]),'fixture-observe','exec'),env)
             good=env['observe']();self.assertEqual(good['state'],state)
             expected_stages=('OBSERVE_SOURCE_CUSTODY','OBSERVE_STATE_READ','OBSERVE_ACTIVE_PROOF','OBSERVE_RETAINED_PROOF','OBSERVE_ACTIVE_HEALTH','OBSERVE_SIGNED_ACTIVE_JOBS','OBSERVE_SIGNED_RETAINED_JOBS','OBSERVE_SIGNED_JOB_STATE','OBSERVE_EDGE_VECTOR','OBSERVE_SNAPSHOT_PIN','OBSERVE_ENROLLMENT_NAMESPACE','OBSERVE_ACTIVE_MOUNTS','OBSERVE_RETAINED_MOUNTS','OBSERVE_FINAL_CUSTODY')
@@ -177,6 +177,35 @@ class NormalReceiveHeld(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,'RETAINED_AMBIGUOUS_MATCH'):check()
                 images[ref1]=label('other');images[ref2]=label('other')
                 with self.assertRaisesRegex(RuntimeError,'RETAINED_NO_VERSION_MATCH'):check()
+                # Actual active search uses identical immutable candidates but
+                # requires both active singleton jobs. Typed reason enters
+                # the exact outer entrypoint handler; no host or raw stderr.
+                images[ref1]=label('v');images[ref2]=label('unrelated')
+                before['versions']['blue']='v';before['ids']['blue']=['a','b']
+                active_check=lambda:rn['retained_diagnostic'](builder,'blue',before,active=True)
+                mode['jobs']=(True,True)
+                self.assertEqual(active_check()['carrier_ref'],ref1)
+                for jobs in ((False,False),(True,False),(False,True)):
+                    mode['jobs']=jobs
+                    with self.assertRaisesRegex(RuntimeError,'ACTIVE_SINGLETON_STATE'):active_check()
+                mode['jobs']=(True,True);mode['error']=RuntimeError('API_NORMAL_PLAN_SIGNED_HTTP_HEALTH_PUBLIC')
+                def active_hold():
+                    entry.CURRENT_STAGE='OBSERVE_ACTIVE_PROOF'
+                    active_check()
+                for flags in ([],['--debug']):
+                    with patch.object(entry,'main',side_effect=active_hold),patch.object(entry.sys,'argv',[entry.__file__,*flags]),contextlib.redirect_stdout(io.StringIO()) as out,self.assertRaises(SystemExit) as failure:
+                        entry.entrypoint()
+                    self.assertIn('stage=OBSERVE_ACTIVE_PROOF; reason=SIGNED_HTTP_HEALTH_PUBLIC',str(failure.exception));self.assertIn('no pull, apply, role or timer action',str(failure.exception))
+                    self.assertEqual(out.getvalue(),'DEBUG API_NORMAL_RECEIVE RuntimeError\n' if flags else '')
+                mode['error']=RuntimeError('PRIVATE_SECRET_SENTINEL')
+                with patch.object(entry,'main',side_effect=active_hold),patch.object(entry.sys,'argv',[entry.__file__,'--debug']),contextlib.redirect_stdout(io.StringIO()),self.assertRaises(SystemExit) as failure:entry.entrypoint()
+                self.assertNotIn('PRIVATE_SECRET_SENTINEL',str(failure.exception));self.assertIn('reason=RETAINED_MATCHING_REJECTED',str(failure.exception))
+                mode['error']=None
+                images[ref2]=label('v')
+                with self.assertRaisesRegex(RuntimeError,'ACTIVE_AMBIGUOUS_MATCH'):active_check()
+                images[ref1]=label('other');images[ref2]=label('other')
+                with self.assertRaisesRegex(RuntimeError,'ACTIVE_NO_VERSION_MATCH'):active_check()
+                entry.CURRENT_STAGE='ENTRY'
             # Run the actual new normal-only signed wrapper with the legacy
             # verifier as an injected boundary; failure must not emit a proof.
             signed_node=next(x for x in signed_tree.body if isinstance(x,ast.FunctionDef) and x.name=='typed_signed')
@@ -284,6 +313,22 @@ class NormalReceiveHeld(unittest.TestCase):
             for exc,reason in [(RuntimeError('API_NORMAL_PLAN_FINAL_LAYOUT'),'FINAL_LAYOUT'),(RuntimeError('BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'),'BROKER_MOUNT_ACTUAL_MOUNT_MISMATCH'),(ValueError('API_FIRST_TARGET_SCOPE_HOLD'),'FIRST_TARGET_SCOPE_HOLD')]:
                 self.assertIn('reason='+reason,entry.diagnostic(exc)[0])
 
+    def test_actual_packed_active_composition(self):
+        # Full unpack and real observe -> search -> typed signed -> verifier
+        # on bounded synthetic Docker rows; no Docker socket or host reads.
+        source=Path(__file__).with_name('install-app-route.sh').read_text()
+        with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as wd:
+            root=Path(td);work=Path(wd);script=work/'fixture.sh'
+            script.write_text(source.rsplit('main "$@"\n',1)[0]+'unpack_api "$1"\nunpack_api_receive_held "$1"\nunpack_api_fresh_receive "$1"\nunpack_api_normal_held "$1"\n')
+            env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'}
+            subprocess.run(['/bin/bash',str(script),td],env=env,capture_output=True,check=True,timeout=30)
+            fixture=work/'proof.py';fixture.write_text(ACTIVE_COMPOSE_FIXTURE)
+            env['PYTHONPATH']=':'.join(str(root/n) for n in ('normal-receive','fresh-receive','candidate'))
+            for flags in ([],['-O']):
+                result=subprocess.run(['/usr/bin/python3','-B',*flags,str(fixture),td],env=env,capture_output=True,timeout=90)
+                self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:])
+                self.assertIn(b'PACKED_ACTIVE_COMPOSITION 18/18',result.stdout)
+
     def test_selectors_hard_off(self):
         path=Path(__file__).with_name('install-app-route.sh')
         for action,msg in [('--apply-normal',b'HOLD_API_NORMAL_APPLY_NOT_COMMISSIONED')]:
@@ -301,6 +346,90 @@ class NormalReceiveHeld(unittest.TestCase):
         verify_native_entrypoint_result(positive)
         for out,err,rc in [(positive.stdout.replace(b'VERIFIED_LOCAL_SOURCE_AND_TARGET',b'ENTRY'),positive.stderr,1),(positive.stdout,positive.stderr,0),(positive.stdout,positive.stderr.replace(b'PAUSED_SOURCE_OR_LOCKS',b'PACKAGE_CUSTODY'),1),(positive.stdout+b'PASS_API_NORMAL_READ_ONLY_RECEIVE',positive.stderr,1),(positive.stdout.replace(b'FileNotFoundError',b'PermissionError'),positive.stderr,1)]:
             with self.assertRaises(RuntimeError):verify_native_entrypoint_result(subprocess.CompletedProcess([],rc,out,err))
+
+ACTIVE_COMPOSE_FIXTURE=r"""
+import ast,base64,contextlib,copy,hashlib,io,json,subprocess,sys,tempfile,types
+from pathlib import Path
+from unittest.mock import patch
+import normal_receive as R,normal_authority as A,stage_builder as SB,signed_authority as SA
+import api_route_authority_v3 as V,api_route_contract as AC,broker_mounts as B
+root=Path(sys.argv[1]);members=root/'normal-receive'
+receipt=json.loads((members/'normal-target-receipt.json').read_bytes());doc=json.loads(base64.b64decode(receipt['release_payload']))
+car=receipt['carrier'];ref=car['name']+'@'+car['digest'];roles=tuple(AC.HTTP)+AC.JOBS
+entry=types.ModuleType('fixture_outer');entry.__file__=str(members/'normal-entry.py');exec(compile(Path(entry.__file__).read_bytes(),entry.__file__,'exec'),entry.__dict__)
+def need(ok):
+ if not ok:raise RuntimeError('FIXTURE_ASSERTION')
+raw=lambda v:json.dumps(v,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+tree=ast.parse((members/'normal_receive.py').read_text())
+observe=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='observe')
+def scenario(active,variant):
+ other='green' if active=='blue' else 'blue';version=doc['version'];ids={};containers={}
+ ari,bri=receipt['roles'][:2];config=ari['config_id']
+ need(config==bri['config_id'])
+ image={'Id':config,'RepoDigests':[x['name']+'@'+x['digest'] for x in (ari,bri)],'Config':{'Labels':{'org.opencontainers.image.revision':doc['sha'],'org.opencontainers.image.source':'https://github.com/'+doc['repo']}}}
+ carrier={'Id':car['config_id'],'RepoDigests':[ref],'Config':{'Labels':{'net.dawn.release':receipt['release_payload'],'net.dawn.signature':receipt['release_signature']}}}
+ for slot in ('blue','green'):
+  ids[slot]={}
+  for i,role in enumerate(roles):
+   cid=hashlib.sha256((slot+role).encode()).hexdigest();ids[slot][role]=cid
+   run=role in AC.HTTP or slot==active;uid=V.ROLE_UID[role];gid=33 if role in AC.HTTP else uid
+   command=['gunicorn','unix:/socket/http.sock',V.ROLE_APP[role]] if role in AC.HTTP else ['python3','tasks.py',{'observer':'observe','issuer':'issue'}[role]]
+   containers[cid]={'Id':cid,'Image':config,'Name':'/'+AC.container_name(slot,role),'Config':{'Labels':{'net.dawn.slot':'api-'+slot},'User':f'{uid}:{gid}','Entrypoint':[],'Cmd':command},'State':{'Running':run,'Restarting':False,'Pid':100+i if run else 0,'Health':{'Status':'healthy'} if role in AC.HTTP else {},'Status':'running' if run else 'exited'},'Mounts':[{'Type':'bind','Source':B.API_ROOT+'/'+slot+'/'+role,'Destination':'/socket','RW':True}] if role in AC.HTTP else []}
+ state={'active':active,'previous':other,'order':[doc['run'],doc['attempt']],'versions':{active:version,other:version},'ids':{active:[config,config],other:[config,config]}}
+ if variant=='active_public_stopped':containers[ids[active]['public']]['State'].update(Running=False,Pid=0,Status='exited',Health={'Status':'unhealthy'})
+ elif variant=='active_observer_stopped':containers[ids[active]['observer']]['State'].update(Running=False,Pid=0,Status='exited')
+ elif variant=='active_broker_foreign_image':containers[ids[active]['broker']]['Image']='sha256:'+'1'*64
+ elif variant=='active_broker_socket':containers[ids[active]['broker']]['Mounts'][0]['Source']='/foreign'
+ elif variant=='active_no_version':state['versions'][active]='2027.01.01-001.1'
+ elif variant=='active_signature':carrier['Config']['Labels']['net.dawn.signature']=base64.b64encode(b'0'*64).decode()
+ elif variant=='retained_review_stopped':containers[ids[other]['review']]['State'].update(Running=False,Pid=0,Status='exited',Health={'Status':'unhealthy'})
+ elif variant=='retained_issuer_running':containers[ids[other]['issuer']]['State'].update(Running=True,Pid=123,Status='running')
+ events=[]
+ def runner(args,**kw):
+  need(args[0]=='docker')
+  a=args[1:];events.append(tuple(a))
+  if a[0]=='ps':
+   name=a[-1].removeprefix('name=^/').removesuffix('$');hits=[cid for cid,row in containers.items() if row['Name']=='/'+name]
+   out=('\n'.join(hits)+'\n').encode()
+  elif a[:2]==['image','ls']:out=raw({'Repository':car['name'],'Digest':car['digest']})+b'\n'
+  elif a[:2]==['container','inspect']:out=raw([containers[a[-1]]])
+  elif a[:2]==['image','inspect']:out=raw([carrier if a[-1]==ref else image])
+  else:raise RuntimeError('unexpected fixture operation')
+  return types.SimpleNamespace(stdout=out,returncode=0)
+ def verify(key,body,sig):
+  need(key==V.API_POLICY['key'])
+  with tempfile.TemporaryDirectory() as td:
+   t=Path(td);(t/'der').write_bytes(base64.b64decode(receipt['signer_public_der']));(t/'body').write_bytes(body);(t/'sig').write_bytes(sig)
+   p=subprocess.run(['/usr/bin/openssl','pkeyutl','-verify','-rawin','-pubin','-keyform','DER','-inkey',str(t/'der'),'-in',str(t/'body'),'-sigfile',str(t/'sig')],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=10)
+   return p.returncode==0
+ ops=types.SimpleNamespace(checked=lambda:None,read=lambda:copy.deepcopy(state),pair=lambda:[{'api':active}],broker_snapshot=lambda:{})
+ auth=A.build_authority(SA,lambda _:None,runner)
+ builder=SB.Builder(ops,auth,None,runner=runner)
+ # The only nonproof boundaries are synthetic source/Edge/vault namespace
+ # and snapshot callbacks. Actual packed candidate search, typed signed,
+ # role verifier, Ed25519 verification, IDs, mounts and jobs are real code.
+ def stage(name):R.stage(name)
+ env=vars(R).copy();env.update(stage=stage,source_stable=lambda:None,fresh=types.SimpleNamespace(fresh_edge_identity=lambda a:'edge',PACKAGE='pkg'),edge='edge',adapter=types.SimpleNamespace(raw=raw,strict=json.loads),before=raw(state),ops=ops,builder=builder,authority=auth,expected={k:'a'*64 for k in ('manifest_sha256','marker_sha256','water_sha256')},expected_pair=[b'pair'],lock=lambda:None)
+ exec(compile(ast.Module(body=[observe],type_ignores=[]),'exact-packed-observe','exec'),env)
+ with patch.object(SA,'verify_key',side_effect=verify),patch.object(A.time,'time',return_value=doc['time']+1),patch.object(auth,'enrollment_observation',return_value={'state':'not-commissioned'}):
+  if variant=='good':
+   with contextlib.redirect_stdout(io.StringIO()):result=env['observe']()
+   need(result['active']['slot']==active and result['retained']['slot']==other and result['active_jobs']==[True,True] and result['retained_jobs']==[False,False])
+   need(len([a for a in events if a[:2]==('image','ls')])==2)
+  else:
+   expected={'active_public_stopped':('OBSERVE_ACTIVE_PROOF','SIGNED_HTTP_HEALTH_PUBLIC'),'active_observer_stopped':('OBSERVE_ACTIVE_PROOF','ACTIVE_SINGLETON_STATE'),'active_broker_foreign_image':('OBSERVE_ACTIVE_PROOF','SIGNED_IMAGE_IDENTITY'),'active_broker_socket':('OBSERVE_ACTIVE_PROOF','SIGNED_SOCKET_MOUNT_BROKER'),'active_no_version':('OBSERVE_ACTIVE_PROOF','ACTIVE_NO_VERSION_MATCH'),'active_signature':('OBSERVE_ACTIVE_PROOF','SIGNED_SIGNATURE'),'retained_review_stopped':('OBSERVE_RETAINED_PROOF','SIGNED_HTTP_HEALTH_REVIEW'),'retained_issuer_running':('OBSERVE_RETAINED_PROOF','RETAINED_SINGLETON_STATE')}[variant]
+   def main():
+    entry.CURRENT_STAGE='VERIFIED_LOCAL_SOURCE_AND_TARGET';env['observe']()
+   with patch.dict(sys.modules,{'normal_receive':R}),patch.object(entry,'main',side_effect=main),patch.object(sys,'argv',[entry.__file__,'--debug']),contextlib.redirect_stdout(io.StringIO()) as out:
+    try:entry.entrypoint()
+    except SystemExit as exc:
+     msg=str(exc);need('stage='+expected[0]+'; reason='+expected[1] in msg and 'no pull, apply, role or timer action' in msg and 'PASS' not in msg and 'PRIVATE' not in msg)
+    else:raise RuntimeError('unexpected proof')
+   need('DEBUG API_NORMAL_RECEIVE RuntimeError' in out.getvalue() and 'PASS_API_NORMAL_READ_ONLY_RECEIVE' not in out.getvalue())
+for active in ('blue','green'):
+ for v in ('good','active_public_stopped','active_observer_stopped','active_broker_foreign_image','active_broker_socket','active_no_version','active_signature','retained_review_stopped','retained_issuer_running'):scenario(active,v)
+print('PACKED_ACTIVE_COMPOSITION 18/18: both colors, actual signed verifier and typed CLI outcomes; synthetic Docker observations only')
+"""
 
 # Actual wrapper entrypoint, run only once in the existing hosted API Docker
 # matrix after its existing fixture image has already been built.
