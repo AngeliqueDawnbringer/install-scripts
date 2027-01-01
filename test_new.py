@@ -748,4 +748,5 @@ class FreshTargetReceivePackage(unittest.TestCase):
         result=subprocess.run(['/bin/bash',str(path),'api','--receive-check-054','--invalid'],env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},capture_output=True,timeout=30)
         self.assertEqual(result.returncode,2)
         self.assertIn('receive_fresh_054_held() (\n    local ready=true',source)
+from test_api_normal_held import NormalReceiveHeld
 if __name__=='__main__': unittest.main()
