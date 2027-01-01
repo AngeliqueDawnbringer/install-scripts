@@ -11803,11 +11803,15 @@ b3MuZW52aXJvbi51cGRhdGUoUEFUSD0nL3Vzci9zYmluOi91c3IvYmluOi9zYmluOi9iaW4nLEhP
 TUU9Jy9yb290JyxMQU5HPSdDLlVURi04JykKIHJlc3VsdD1ydW5fdmVyaWZpZWQoUChfX2ZpbGVf
 XykuYWJzb2x1dGUoKS5wYXJlbnQucGFyZW50LHN1YnByb2Nlc3MucnVuKQogcHJpbnQoanNvbi5k
 dW1wcyhzdW1tYXJ5KHJlc3VsdCksc29ydF9rZXlzPVRydWUsc2VwYXJhdG9ycz0oJywnLCc6Jyks
-ZW5zdXJlX2FzY2lpPVRydWUsYWxsb3dfbmFuPUZhbHNlKSxmbHVzaD1UcnVlKQppZiBfX25hbWVf
-Xz09J19fbWFpbl9fJzoKIHRyeTptYWluKCkKIGV4Y2VwdCBFeGNlcHRpb24gYXMgZmFpbHVyZToK
-ICBtZXNzYWdlLGtpbmQ9ZGlhZ25vc3RpYyhmYWlsdXJlKQogIGlmIHN5cy5hcmd2WzE6XT09Wyct
-LWRlYnVnJ106cHJpbnQoJ0RFQlVHIEFQSV9OT1JNQUxfUkVDRUlWRSAnK2tpbmQsZmx1c2g9VHJ1
-ZSkKICByYWlzZSBTeXN0ZW1FeGl0KG1lc3NhZ2UpIGZyb20gTm9uZQo=
+ZW5zdXJlX2FzY2lpPVRydWUsYWxsb3dfbmFuPUZhbHNlKSxmbHVzaD1UcnVlKQpkZWYgZW50cnlw
+b2ludCgpOgogIyBUaGUgYXV0aGVudGljYXRlZCBhZG9wdGVyIG1heSByZXBsYWNlIHN5cy5hcmd2
+IHdoaWxlIGxvYWRpbmcgaXRzIG93bgogIyBDTEkgbW9kdWxlLiBUaGlzIGludm9jYXRpb24ncyBy
+ZXF1ZXN0ZWQgZGVidWcgbW9kZSByZW1haW5zIGF1dGhvcml0YXRpdmUuCiBkZWJ1Zz1zeXMuYXJn
+dlsxOl09PVsnLS1kZWJ1ZyddCiB0cnk6bWFpbigpCiBleGNlcHQgRXhjZXB0aW9uIGFzIGZhaWx1
+cmU6CiAgbWVzc2FnZSxraW5kPWRpYWdub3N0aWMoZmFpbHVyZSkKICBpZiBkZWJ1ZzpwcmludCgn
+REVCVUcgQVBJX05PUk1BTF9SRUNFSVZFICcra2luZCxmbHVzaD1UcnVlKQogIHJhaXNlIFN5c3Rl
+bUV4aXQobWVzc2FnZSkgZnJvbSBOb25lCmlmIF9fbmFtZV9fPT0nX19tYWluX18nOmVudHJ5cG9p
+bnQoKQo=
 NORMAL_RECEIVE_HELD_6
     base64 -d > "$package/normal-receive/normal-target-receipt.json" <<'NORMAL_TARGET_RECEIPT'
 eyJzY2hlbWEiOiJkYXduLWFwaS1pbW11dGFibGUtcmVhZGJhY2stdjEiLCJyZXBvc2l0b3J5Ijoi
@@ -11894,7 +11898,7 @@ NORMAL_TARGET_RECEIPT
 39375a0bdd830fce236a19a1175fdc96d37d7573d6d2a0b85c493a0e6e6515f7  normal_builder.py
 e2f21fe3fd54a940ffbd6a0ad7428f009f7c197bea9b479708f161412103c4e6  normal_receive.py
 195128bb9114e16446bfdf60fdeb461df72f9d58f552d728b20cac88867cbf33  normal_apply.py
-eae224befb435d69fdbb33fcbc24dff102c3fd5e4fb2f22aa0e65db8a5bb3dc7  normal-entry.py
+185f98b972f19754e63bbb13ade42748a6f8a087803e0ece04ad2c8c3e71c452  normal-entry.py
 7615df949ace65934c73ebd04540d360097bbc02fc525ab60de8b4611557d760  normal-target-receipt.json
 NORMAL_RECEIVE_SHA256
     )
@@ -11915,7 +11919,7 @@ api_normal_held() (
     unpack_api_receive_held "$work"
     unpack_api_fresh_receive "$work"
     unpack_api_normal_held "$work"
-    /usr/bin/python3 -I -B -c 'import hashlib,os,stat,sys; p=sys.argv[1]; expected=sys.argv[2]; fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK); a=os.fstat(fd); f=os.fdopen(fd,'"'"'rb'"'"'); b=f.read(65537); z=os.fstat(f.fileno()); q=os.lstat(p); ident=lambda x:(x.st_dev,x.st_ino,x.st_size,x.st_mode,x.st_uid,x.st_gid,x.st_mtime_ns,x.st_ctime_ns,x.st_nlink); ok=stat.S_ISREG(a.st_mode) and a.st_uid==a.st_gid==0 and a.st_nlink==1 and not a.st_mode&0o022 and 0<a.st_size<=65536 and len(b)==a.st_size and ident(a)==ident(z)==ident(q) and hashlib.sha256(b).hexdigest()==expected; f.close(); ok or sys.exit(2); sys.argv=[p,*sys.argv[3:]]; __file__=p; SELF_RAW=b; SELF_SHA=expected; exec(compile(b,p,'"'"'exec'"'"'),globals())' "$work/normal-receive/normal-entry.py" eae224befb435d69fdbb33fcbc24dff102c3fd5e4fb2f22aa0e65db8a5bb3dc7 "$@"
+    /usr/bin/python3 -I -B -c 'import hashlib,os,stat,sys; p=sys.argv[1]; expected=sys.argv[2]; fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK); a=os.fstat(fd); f=os.fdopen(fd,'"'"'rb'"'"'); b=f.read(65537); z=os.fstat(f.fileno()); q=os.lstat(p); ident=lambda x:(x.st_dev,x.st_ino,x.st_size,x.st_mode,x.st_uid,x.st_gid,x.st_mtime_ns,x.st_ctime_ns,x.st_nlink); ok=stat.S_ISREG(a.st_mode) and a.st_uid==a.st_gid==0 and a.st_nlink==1 and not a.st_mode&0o022 and 0<a.st_size<=65536 and len(b)==a.st_size and ident(a)==ident(z)==ident(q) and hashlib.sha256(b).hexdigest()==expected; f.close(); ok or sys.exit(2); sys.argv=[p,*sys.argv[3:]]; __file__=p; SELF_RAW=b; SELF_SHA=expected; exec(compile(b,p,'"'"'exec'"'"'),globals())' "$work/normal-receive/normal-entry.py" 185f98b972f19754e63bbb13ade42748a6f8a087803e0ece04ad2c8c3e71c452 "$@"
 )
 main() {
     # Combined legacy commission stays hard held; no positive legacy proof
