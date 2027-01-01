@@ -316,7 +316,10 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     if k in ('website','api'):
         source_release(k,root,p.docker('image','inspect','-f','{{.Id}}','dawn-patch-'+k+':tested'))
     if k in ('website','publisher'):return web_switch(root,cfg,old,k)
-    if k=='api':return api_switch(root,cfg,old)
+    if k=='api':
+        api_switch(root,cfg,old)
+        from test_api_normal_controller import native
+        return native()
     if k!='mail':return
     p.ROOT=root
     cfg.write_text('services:\n  mail:\n    network_mode: none\n    image: dawn-mail-worker-mail\n    read_only: true\n    tmpfs: ["/tmp"]\n')

@@ -749,4 +749,5 @@ class FreshTargetReceivePackage(unittest.TestCase):
         self.assertEqual(result.returncode,2)
         self.assertIn('receive_fresh_054_held() (\n    local ready=true',source)
 from test_api_normal_held import NormalReceiveHeld
+from test_api_normal_controller import NormalControllerHeld
 if __name__=='__main__': unittest.main()
