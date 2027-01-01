@@ -177,11 +177,12 @@ class EdgeSourceBootstrap(unittest.TestCase):
   with tempfile.TemporaryDirectory() as td:
    paths=tuple(pathlib.Path(td)/str(i) for i in range(5))
    for p in paths:p.write_bytes(b'');p.chmod(0o600)
-   with patch.object(B,'APP_LOCKS',paths),patch.object(B,'safe_lock',lambda p:p.lstat()):
+   with patch.object(B,'APP_LOCKS',paths),patch.object(B,'safe_lock',lambda p,*a,**kw:p.lstat()),patch.object(B.time,'sleep') as sleep:
     with os.fdopen(os.open(paths[2],os.O_RDWR),'rb') as busy:
      fcntl.flock(busy.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-     with self.assertRaises(BlockingIOError):
+     with self.assertRaises(B.LockHold) as err:
       with B.app_custody():self.fail('busy source custody admitted')
+     self.assertEqual(err.exception.category,'BUSY');self.assertEqual([x.args[0] for x in sleep.call_args_list],[2,4,8])
      with os.fdopen(os.open(paths[0],os.O_RDWR),'rb') as free:fcntl.flock(free.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     with B.app_custody() as (fds,fence):
      fence();self.assertEqual(len(fds),5)
@@ -192,11 +193,45 @@ class EdgeSourceBootstrap(unittest.TestCase):
     finally:child.communicate(b'x',timeout=10)
     self.assertEqual(child.returncode,0)
     with os.fdopen(os.open(paths[1],os.O_RDWR),'rb') as free:fcntl.flock(free.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-    with self.assertRaises(B.Hold):
+    with self.assertRaises(B.LockHold) as err:
      with B.app_custody() as (fds,fence):
       paths[0].rename(paths[0].with_name('retained'));paths[0].write_bytes(b'');fence()
+    self.assertEqual(err.exception.category,'RACE')
  def test_flag_contract_preserve_mode(self):
   self.assertEqual(B.options(['--check','--debug']),(True,['--debug']))
   for args in (['--normal'],['--strict'],['--debug','--verbose'],['--check','--check'],['--carrier','sha256:x']):
    with self.assertRaises(B.Hold):B.options(args)
+ def test_missing(self):
+  with tempfile.TemporaryDirectory() as td:
+   with self.assertRaises(B.LockHold) as e:B.safe_lock(pathlib.Path(td)/'missing','WEB_PATCH')
+   self.assertEqual(e.exception.category,'MISSING')
+ def test_actual_contention_releases_all(self):
+  with tempfile.TemporaryDirectory() as td:
+   pts=[pathlib.Path(td)/str(i) for i in range(5)]
+   for p in pts:p.touch(mode=0o600)
+   busy=os.open(pts[2],os.O_RDWR);fcntl.flock(busy,fcntl.LOCK_EX|fcntl.LOCK_NB);calls=[]
+   def sleep(_):
+    calls.append(1)
+    # Earlier opened app FDs must have been released before sleeping.
+    for p in pts[:2]:
+     fd=os.open(p,os.O_RDWR)
+     try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+     finally:os.close(fd)
+    fcntl.flock(busy,fcntl.LOCK_UN)
+   try:
+    with patch.object(B,'APP_LOCKS',tuple(pts)),patch.object(B,'safe_lock',lambda p,*a,**kw:p.lstat()),patch.object(B.time,'sleep',sleep):
+     with B.app_custody() as (fds,fence):self.assertEqual(len(fds),5);fence()
+    self.assertEqual(calls,[1])
+   finally:os.close(busy)
+ def test_no_retry_nonbusy(self):
+  for category in ('MISSING','METADATA','ACL','RACE','IO'):
+   with patch.object(B,'acquire_one',side_effect=B.LockHold('WEB_PATCH',category)),patch.object(B.time,'sleep') as sleep:
+    with self.assertRaises(B.LockHold):
+     with B.app_custody():self.fail()
+    sleep.assert_not_called()
+ def test_bounded_busy(self):
+  with patch.object(B,'acquire_one',side_effect=B.LockHold('API_ADMIN','BUSY')),patch.object(B.time,'sleep') as sleep:
+   with self.assertRaises(B.LockHold):
+    with B.app_custody():self.fail()
+   self.assertEqual([x.args[0] for x in sleep.call_args_list],[2,4,8])
 if __name__=='__main__':unittest.main()

@@ -6,10 +6,10 @@
 
 The one-time `install-edge-source.py` launcher installs a compatible signed Edge controller/updater source package without rebuilding or replacing the running gateway or ACME role. It is not the regular Edge runtime installer and does not publish or change the production registry tag. It uses the existing root-owned GHCR credential and pinned Ed25519 public key; no new credential, daemon permission, or app-timer changes are required. The exact immutable package is:
 
-- Carrier `sha256:db4762f913a6d2b07066f0042d4dc83f61358a24ff51b5001330c67dfef783da`
-- Carrier config `sha256:1ba3011a659d27959f43cfe45b0e2deac1427fd9222ceef9ccea34b98016ee7e`
-- Source archive `375358bd239c4bfe01b055e43f5742319a73ee8f6b8ce2989ab5ade818be3eb7`
-- Signed source control order `[53071552986,1]`, source ABI 1, compatible runtime ABI 3.
+- Carrier `sha256:8a5ef8e0b3d25b9455c598596195a390d2b66c54247109f58107fcecb1ca7ecd`
+- Carrier config `sha256:529617e5c5511c687f8661fc5717a6de7d08c5c642feab08f4f506e741e55c8a`
+- Source archive `329ac1dba15df9b516c587b086732433a4ab080c4bdb678b10fc5b57842307b6`
+- Signed source control order `[53149706378,1]`, source ABI 1, compatible runtime ABI 3.
 
 The runtime signed identity remains the existing 037.1 role lineage. A signed source carrier, green CI, or a cached carrier is not evidence that the controller was installed or that API/broker receive succeeded. The existing production and rollback gates remain authoritative, including the signed risk expiration (2027-01-05 01:01:22 UTC for this package). Do not extend that deadline by editing a local pin or clock.
 
@@ -17,9 +17,11 @@ The runtime signed identity remains the existing 037.1 role lineage. A signed so
 
 Only after the exact launcher is published through the ordinary protected installer pipeline and its immutable source revision and SHA-256 are verified, download that immutable file to the owner's local host. Run the exact file with `sudo python3 -I -B install-edge-source.py --check` first. The check verifies the existing credential/key and signed immutable source and may cache the exact source carrier; it does not install source or activate a runtime. It is not an offline command and cannot succeed if the immutable carrier or required local Docker projection is unavailable. No credential content should be copied into a terminal report.
 
-If the check succeeds, the owner may run the same verified file with `sudo python3 -I -B install-edge-source.py --debug` (or omit the flag for normal mode, or use `--verbose`). Do not combine verbosity flags, substitute a carrier, or change the launcher. This is a one-time owner-local source commissioning action, not an instruction to cut over the runtime or pause other services. Idle/busy existing app locks, existing Edge state, rollback readiness, source integrity, local credential custody and signed expiry must be proved; if a lock is busy, retry only after the actual ongoing legitimate operation is complete. Do not remove locks, disable timers or bypass the child checks.
+If the check succeeds, the owner may run the same verified file with `sudo python3 -I -B install-edge-source.py --debug` (or omit the flag for normal mode, or use `--verbose`). Do not combine verbosity flags, substitute a carrier, or change the launcher. This is a one-time owner-local source commissioning action, not an instruction to cut over the runtime or pause other services. Idle/busy existing app locks, existing Edge state, rollback readiness, source integrity, local credential custody and signed expiry must be proved; if a lock is busy, the launcher retries only genuine kernel lock contention after 2, 4 and 8 seconds, releasing all acquired app file descriptions before each wait. Other custody failures hold immediately; custody is never bypassed or retried after the authenticated child begins. Do not remove locks, disable timers or bypass the child checks.
 
 The launcher retains the existing five app locks through inherited file descriptions while the authenticated child owns the canonical Edge lock and its installation/rollback checks. It rechecks the exact installed source manifest before success. Unknown, contradictory or unsupported Docker metadata holds; the narrowly supported classic local image-config fallback is read-only and requires the exact immutable digest and root-private custody. No alternate file or daemon path is accepted.
+
+The previous #61 child held before mutation due to a missing diagnostic argument; the #62 signed source corrects that defect. Expected installed canonical source manifest SHA-256: `dd1091f5aa37da2d75746cba9d79e5fe659d8793dea293e5932f9bf2fdc164b3`.
 
 ## Safe diagnostics and evidence
 
