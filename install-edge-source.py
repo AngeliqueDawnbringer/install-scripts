@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """One-time exact immutable signed Edge source-only bootstrap.
 No production pointer write, no new credential, no role pull or runtime cutover.
-The protected publication digest and archive pin remain held until actual review.
+Exact signed immutable source-only commission; no runtime deployment claim.
 """
 import base64,contextlib,datetime,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,sys,tarfile,tempfile,time
 P=pathlib.Path
 READY=False
-COMMISSIONED_CARRIER=None
-COMMISSIONED_ARCHIVE=None
+COMMISSIONED_CARRIER='sha256:db4762f913a6d2b07066f0042d4dc83f61358a24ff51b5001330c67dfef783da'
+COMMISSIONED_CONFIG='sha256:1ba3011a659d27959f43cfe45b0e2deac1427fd9222ceef9ccea34b98016ee7e'
+COMMISSIONED_ARCHIVE='375358bd239c4bfe01b055e43f5742319a73ee8f6b8ce2989ab5ade818be3eb7'
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
 DER_PIN='c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e'
 RISK_MAX_EXPIRY=1799110882
@@ -59,12 +60,50 @@ def bundle(raw,pin):
  need(files['route-scope.json']==b'{"route_scope":"held-signed-edge-route-v3","schema":"edge-route-runtime-scope-v1"}')
  need(("INTEGRATION_PIN='"+sha(files['install_integration.py'])+"'").encode() in files['install-edge.py'] and ("ADAPTER_PIN='"+sha(files['install-edge.py'])+"'").encode() in files['update.py'])
  return files
-def verify_carrier(obj,requested,pin,key,now,verify):
+# Optional strictly local classic Moby image config proof: only for an
+# omitted (not contradictory) zero-layer Docker inspect projection. No
+# additional registry request, credential parsing, daemon API or file scan.
+CLASSIC_CONFIG_CAP=4*1024*1024
+CLASSIC_ROOT=P('/var/lib/docker')
+def classic_config_bytes(row,requested,inspect,runner,reader):
+ # Runtime functions supplied explicitly after authenticated local Docker
+ # pull/inspect. Never trust a caller path; fixed classic Docker layout.
+ need(callable(inspect) and callable(runner) and callable(reader) and type(row) is dict and digest(row.get('Id')) and digest(requested))
+ ref=PREFIX+'@'+requested
+ def same():
+  got=inspect(ref);need(type(got) is list and len(got)==1 and canon(got[0])==canon(row))
+ def layout():
+  root=parse(runner(['/usr/bin/docker','info','--format','{{json .DockerRootDir}}'],30));driver=parse(runner(['/usr/bin/docker','info','--format','{{json .Driver}}'],30));need(type(root) is str and P(root)==CLASSIC_ROOT and root==str(CLASSIC_ROOT) and driver=='overlay2');return root,driver
+ same();before=layout();p=CLASSIC_ROOT/'image'/'overlay2'/'imagedb'/'content'/'sha256'/row['Id'][7:];raw=reader(p,CLASSIC_CONFIG_CAP);need(type(raw) is bytes and 0<len(raw)<=CLASSIC_CONFIG_CAP and 'sha256:'+sha(raw)==row['Id']);need(layout()==before);same();need(reader(p,CLASSIC_CONFIG_CAP)==raw and layout()==before);same();return raw
+# Historical protected readback proved this producer dialect NULL_ZERO.
+# Permit only the exact independently signed immutable carrier/config pair.
+CLASSIC_NULL_DIFF_IDS_PROVEN=False
+SCRATCH_PATH='PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+def scratch_config(c):
+ need(type(c) is dict)
+ labels=c.get('Labels');need(type(labels) is dict and set(labels)=={'net.dawn.release','net.dawn.signature','net.dawn.evidence','net.dawn.installer'} and all(type(v) is str for v in labels.values()))
+ need(all(c.get(k) is None or type(c[k]) is list and c[k]==[] for k in ('Entrypoint','Cmd','OnBuild','Shell')))
+ need(all(c.get(k) is None or type(c[k]) is dict and c[k]=={} for k in ('Volumes','Healthcheck','ExposedPorts')))
+ need(all(c.get(k) is None or type(c[k]) is str and c[k]=='' for k in ('User','StopSignal')))
+ need(c.get('WorkingDir') in (None,'','/') and (c.get('Env') is None or type(c['Env']) is list and c['Env'] in ([],[SCRATCH_PATH])))
+ need(all(c.get(k) is None or c[k] is False for k in ('Tty','OpenStdin','StdinOnce','ArgsEscaped')))
+ return labels
+def scratch_projection(row,requested,fallback):
+ c=row.get('Config');root=row.get('RootFS');labels=scratch_config(c)
+ need(root is None or type(root) is dict and set(root)<={'Type','Layers'} and ('Type' not in root or root['Type']=='layers') and (root.get('Layers') is None or type(root['Layers']) is list and root['Layers']==[]))
+ need(row.get('Os') in (None,'linux') and row.get('Architecture') in (None,'amd64'))
+ if type(root) is dict and root.get('Type')=='layers' and type(root.get('Layers')) is list and root['Layers']==[] and c.get('Env') in (None,[]) and c.get('WorkingDir') in (None,''):return labels
+ need(callable(fallback));raw=fallback(row,requested);need(type(raw) is bytes and 0<len(raw)<=CLASSIC_CONFIG_CAP and 'sha256:'+sha(raw)==row['Id'])
+ v=parse(raw);need(type(v) is dict and v.get('os')=='linux' and v.get('architecture')=='amd64')
+ rf=v.get('rootfs');need(type(rf) is dict and set(rf)=={'type','diff_ids'} and rf['type']=='layers' and (type(rf['diff_ids']) is list and rf['diff_ids']==[] or (CLASSIC_NULL_DIFF_IDS_PROVEN is True or (requested==COMMISSIONED_CARRIER and row['Id']==COMMISSIONED_CONFIG)) and rf['diff_ids'] is None))
+ need(canon(scratch_config(v.get('config')))==canon(labels));return labels
+def verify_carrier(obj,requested,pin,key,now,verify,*,fallback=None):
  # Verify the carrier signature before any rich source or archive decoding.
  need(digest(requested) and h(pin) and type(key) is bytes and sha(key)==KEY_PIN and pos(now) and type(obj) is list and len(obj)==1)
  row=obj[0];need(type(row) is dict and digest(row.get('Id')))
+ if requested==COMMISSIONED_CARRIER:need(row['Id']==COMMISSIONED_CONFIG and pin==COMMISSIONED_ARCHIVE)
  refs=row.get('RepoDigests');full=PREFIX+'@'+requested;need(type(refs) is list and all(type(x) is str for x in refs) and len(set(refs))==len(refs) and [x for x in refs if x.startswith(PREFIX+'@')]==[full])
- c=row['Config'];root=row['RootFS'];labels=c['Labels'];need(type(c) is dict and type(root) is dict and root.get('Type')=='layers' and root.get('Layers') in (None,[]) and set(labels)=={'net.dawn.release','net.dawn.signature','net.dawn.evidence','net.dawn.installer'} and c.get('Entrypoint') in (None,[]) and c.get('Cmd') in (None,[]) and c.get('Env') in (None,[]) and c.get('Volumes') in (None,{}) and c.get('Healthcheck') in (None,{}))
+ labels=scratch_projection(row,requested,fallback)
  raw=label(labels,'net.dawn.release',65536);sig=label(labels,'net.dawn.signature',64);need(len(sig)==64 and verify(raw,sig,key) is True)
  v=parse(raw,True);need(type(v) is dict and set(v)==FIELDS and (v['repo'],v['site'],v['branch'],v['environment'],v['scope'],v['action_holds'],v['names'],v['bases'])==(REPO,'dawnbringer-edge','staging','production','signed-detection-only-artifact',HOLDS,NAMES,[BASE,BASE]))
  need(h(v['sha']) and h(v['evidence']) and all(pos(v[k]) for k in ('run','attempt','time')) and -300<=now-v['time']<=604800)
@@ -93,6 +132,18 @@ def private_read(path,cap):
  with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
   b=os.fstat(f.fileno());raw=f.read(cap+1);c=os.fstat(f.fileno())
  need(len(raw)==a.st_size and ident(a)==ident(b)==ident(c)==ident(path.lstat()));return raw
+def classic_private_read(path,cap):
+ from pathlib import Path
+ path=Path(path);sensitive={'system.posix_acl_access','system.posix_acl_default','security.capability'}
+ def ancestors():
+  need(path.is_absolute() and path.resolve(strict=True)==path)
+  for p in path.parents:
+   x=p.lstat();need(stat.S_ISDIR(x.st_mode) and x.st_uid==0 and not x.st_mode&0o022 and not sensitive&set(os.listxattr(p,follow_symlinks=False)))
+ def ident(x):return (x.st_dev,x.st_ino,x.st_mode,x.st_uid,x.st_gid,x.st_size,x.st_mtime_ns,x.st_ctime_ns,x.st_nlink)
+ ancestors();a=path.lstat();need(stat.S_ISREG(a.st_mode) and a.st_uid==a.st_gid==0 and a.st_nlink==1 and not a.st_mode&0o077 and 0<a.st_size<=cap and not sensitive&set(os.listxattr(path,follow_symlinks=False)))
+ with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+  x=os.fstat(f.fileno());need(ident(a)==ident(x) and not sensitive&set(os.listxattr(f.fileno())));b=f.read(cap+1);y=os.fstat(f.fileno());need(ident(a)==ident(y) and not sensitive&set(os.listxattr(f.fileno())))
+ ancestors();need(len(b)==a.st_size and ident(a)==ident(path.lstat()) and not sensitive&set(os.listxattr(path,follow_symlinks=False)));return b
 def lock_identity(st):return st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink
 def safe_lock(path):
  need(path.is_absolute() and path.resolve(strict=True)==path)
@@ -122,7 +173,7 @@ def options(argv):
  need(type(argv) is list and len(argv)<=2 and len(set(argv))==len(argv) and all(x in ('--check','--verbose','--debug') for x in argv) and not ('--verbose' in argv and '--debug' in argv))
  return '--check' in argv,[x for x in argv if x!='--check']
 def main():
- check,flags=options(sys.argv[1:]);need(READY is True and digest(COMMISSIONED_CARRIER) and h(COMMISSIONED_ARCHIVE));need(os.geteuid()==0)
+ check,flags=options(sys.argv[1:]);need(READY is True and digest(COMMISSIONED_CARRIER) and digest(COMMISSIONED_CONFIG) and h(COMMISSIONED_ARCHIVE));need(os.geteuid()==0)
  os.umask(0o077);os.environ.clear();os.environ.update(ENV)
  print('SOURCE_BOOTSTRAP_VERIFY_EXISTING_CONFIG',flush=True)
  cfg=parse(private_read(ETC/'config.json',65536));need(type(cfg) is dict and set(cfg)=={'auths'} and set(cfg['auths'])=={'ghcr.io'} and type(cfg['auths']['ghcr.io']) is dict and set(cfg['auths']['ghcr.io'])=={'auth'} and type(cfg['auths']['ghcr.io']['auth']) is str and bool(cfg['auths']['ghcr.io']['auth']))
@@ -138,7 +189,10 @@ def main():
    need(exact_key==key);(w/'body').write_bytes(raw);(w/'sig').write_bytes(sig)
    p=subprocess.run(['/usr/bin/openssl','pkeyutl','-verify','-rawin','-pubin','-inkey',str(w/'key.pem'),'-in',str(w/'body'),'-sigfile',str(w/'sig')],env=ENV,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
    return p.returncode==0
-  files,ctrl=verify_carrier(obj,COMMISSIONED_CARRIER,COMMISSIONED_ARCHIVE,key,int(time.time()),verify)
+  def fallback(row,requested):
+   print('SOURCE_BOOTSTRAP_LOCAL_CLASSIC_CONFIG_PROOF',flush=True)
+   return classic_config_bytes(row,requested,lambda ref:parse(run(['/usr/bin/docker','image','inspect',ref],60)),run,classic_private_read)
+  files,ctrl=verify_carrier(obj,COMMISSIONED_CARRIER,COMMISSIONED_ARCHIVE,key,int(time.time()),verify,fallback=fallback)
   print('SOURCE_BOOTSTRAP_SIGNED_SOURCE_ONLY_VERIFIED',flush=True)
   if check:print('CHECK_ONLY: immutable carrier cached; no installed source or runtime mutation');return
   root=w/'source';root.mkdir(mode=0o700);(root/'edge').mkdir(mode=0o700)

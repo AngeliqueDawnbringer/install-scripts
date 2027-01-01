@@ -57,6 +57,112 @@ class EdgeSourceBootstrap(unittest.TestCase):
   for change in (('RootFS',{'Type':'layers','Layers':['foreign']}),('RepoDigests',[B.PREFIX+'@'+self.digest,B.PREFIX+'@'+'sha256:'+'3'*64])):
    obj,verify=self.object();obj[0][change[0]]=change[1]
    with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify)
+ def test_classic_fallback_only_for_omitted_projection(self):
+  obj,verify=self.object();row=obj[0];labels=row['Config']['Labels']
+  raw=B.canon({'os':'linux','architecture':'amd64','rootfs':{'type':'layers','diff_ids':[]},'config':{'Labels':labels}})
+  row['Id']='sha256:'+B.sha(raw);row.pop('RootFS');calls=[]
+  def proof(asked,digest):calls.append((asked['Id'],digest));return raw
+  self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof)[0],self.files);self.assertEqual(len(calls),1)
+  for invalid in ({'Type':'','Layers':[]},{'Type':None,'Layers':[]},{'Type':'layers','Layers':[],'Unknown':True},{'Layers':[],'Unknown':True}):
+   row['RootFS']=invalid
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *a:self.fail('noncanonical projection fallback'))
+  for missing in (None,{}, {'Layers':[]}):
+   row['RootFS']=missing
+   self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof)[0],self.files)
+  row['RootFS']={'Type':'foreign','Layers':[]}
+  with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *a:self.fail('contradiction fallback'))
+  row['RootFS']={'Type':'layers','Layers':['foreign']}
+  with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *a:self.fail('foreign layer fallback'))
+  row['RootFS']={'Type':'layers','Layers':[]}
+  self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *a:self.fail('valid projection fallback'))[0],self.files)
+  row.pop('RootFS')
+  for bad in (raw+b' ',B.canon({'rootfs':{'type':'layers','diff_ids':['evil']},'config':{'Labels':labels}}),B.canon({'rootfs':{'type':'layers','diff_ids':[]},'config':{'Labels':{},'Cmd':['evil']}})):
+   row['Id']='sha256:'+B.sha(bad) if bad!=raw+b' ' else 'sha256:'+B.sha(raw)
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *a:bad)
+ def test_defaults_require_raw_and_executable_metadata_holds(self):
+  obj,verify=self.object();row=obj[0];labels=row['Config']['Labels']
+  rawdict={'os':'linux','architecture':'amd64','rootfs':{'type':'layers','diff_ids':[]},'config':{'Labels':labels,'Env':[B.SCRATCH_PATH],'WorkingDir':'/'}}
+  row['Config'].update(Env=[B.SCRATCH_PATH],WorkingDir='/')
+  def proof():
+   raw=B.canon(rawdict);row['Id']='sha256:'+B.sha(raw);return lambda *_:raw
+  with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify)
+  self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof())[0],self.files)
+  rawdict['rootfs']['diff_ids']=None
+  with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof())
+  with patch.object(B,'CLASSIC_NULL_DIFF_IDS_PROVEN',True):self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof())[0],self.files)
+  rawdict['rootfs']['diff_ids']=[]
+  for key,val in (('Env',['EVIL=1']),('Env',[B.SCRATCH_PATH,'EVIL=1']),('WorkingDir','/foreign'),('Entrypoint',['/bin/sh']),('Cmd',['/bin/sh']),('OnBuild',['RUN x']),('Shell',['/bin/sh']),('User','root'),('Healthcheck',{'Test':['CMD','x']}),('Volumes',{'/x':{}}),('ExposedPorts',{'80/tcp':{}}),('OpenStdin',True),('ArgsEscaped',1)):
+   for baseline in ({'Labels':labels},{'Labels':labels,'Env':[B.SCRATCH_PATH],'WorkingDir':'/'}):
+    row['Config']={**baseline,key:val}
+    with self.subTest(key=key,val=val),self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *_:self.fail('contradiction must not read raw'))
+   row['Config']={'Labels':labels,'Env':[B.SCRATCH_PATH]};before=rawdict['config'];rawdict['config']={**before,key:val}
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof())
+   rawdict['config']=before
+  for key,val in (('os','windows'),('architecture','arm64')):
+   before=rawdict[key];rawdict[key]=val
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof())
+   rawdict[key]=before
+ def test_explicit_empty_layers_only_fast_path(self):
+  obj,verify=self.object();row=obj[0];labels=row['Config']['Labels']
+  raw=B.canon({'os':'linux','architecture':'amd64','rootfs':{'type':'layers','diff_ids':None},'config':{'Labels':labels}});row['Id']='sha256:'+B.sha(raw)
+  for root in ({'Type':'layers'},{'Type':'layers','Layers':None}):
+   row['RootFS']=root
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify)
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *_:raw)
+   with patch.object(B,'COMMISSIONED_CARRIER',self.digest),patch.object(B,'COMMISSIONED_CONFIG',row['Id']),patch.object(B,'COMMISSIONED_ARCHIVE',self.pin):
+    self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *_:raw)[0],self.files)
+  row['RootFS']={'Type':'layers','Layers':[]};self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *_:self.fail('explicit empty layers uses fast path'))[0],self.files)
+ def test_exact_commissioned_config_and_archive_pair(self):
+  obj,verify=self.object();row=obj[0];labels=row['Config']['Labels']
+  raw=B.canon({'os':'linux','architecture':'amd64','rootfs':{'type':'layers','diff_ids':None},'config':{'Labels':labels,'Env':[B.SCRATCH_PATH],'WorkingDir':'/'}})
+  row['Id']='sha256:'+B.sha(raw);row['Config'].update(Env=[B.SCRATCH_PATH],WorkingDir='/');proof=lambda *_:raw
+  with patch.object(B,'COMMISSIONED_CARRIER',self.digest),patch.object(B,'COMMISSIONED_CONFIG',row['Id']),patch.object(B,'COMMISSIONED_ARCHIVE',self.pin):
+   self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=proof)[0],self.files)
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,'c'*64,self.key,self.now,verify,fallback=lambda *_:self.fail('wrong archive read'))
+   row['Id']='sha256:'+'f'*64
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify,fallback=lambda *_:self.fail('wrong config read'))
+   row['Id']='sha256:'+B.sha(raw);foreign='sha256:'+'f'*64;row['RepoDigests']=[B.PREFIX+'@'+foreign]
+   with self.assertRaises(B.Hold):B.verify_carrier(obj,foreign,self.pin,self.key,self.now,verify,fallback=proof)
+ def test_classic_private_file_root_only_and_fd_fences(self):
+  import stat,types
+  with tempfile.TemporaryDirectory() as d:
+   path=pathlib.Path(d)/'raw-config';path.write_bytes(b'fixture');path.chmod(0o600)
+   lstat=pathlib.Path.lstat;fstat=os.fstat;gid=0;fd_attrs=[];ancestor_drift=False;anc_calls=0
+   def trusted(x,mode=None,group=0):
+    keys=('st_dev','st_ino','st_mode','st_uid','st_gid','st_size','st_mtime_ns','st_ctime_ns','st_nlink')
+    a={k:getattr(x,k) for k in keys};a.update(st_uid=0,st_gid=group)
+    if mode is not None:a['st_mode']=stat.S_IFMT(x.st_mode)|mode
+    return types.SimpleNamespace(**a)
+   def ls(p):
+    nonlocal anc_calls
+    if p==path:return trusted(lstat(p),group=gid)
+    anc_calls+=1;return trusted(lstat(p),0o777 if ancestor_drift and anc_calls>len(path.parents) else 0o700)
+   def fs(fd):return trusted(fstat(fd),group=gid)
+   def xa(arg,**kw):return fd_attrs if isinstance(arg,int) else []
+   with patch.object(pathlib.Path,'lstat',ls),patch.object(pathlib.Path,'resolve',lambda p,strict:p),patch.object(os,'fstat',fs),patch.object(os,'listxattr',side_effect=xa):
+    self.assertEqual(B.classic_private_read(path,4096),b'fixture')
+    for mode in (0o640,0o604,0o644,0o610,0o601,0o620,0o602):
+     path.chmod(mode)
+     with self.assertRaises(B.Hold):B.classic_private_read(path,4096)
+    path.chmod(0o600);gid=1
+    with self.assertRaises(B.Hold):B.classic_private_read(path,4096)
+    gid=0;fd_attrs=['system.posix_acl_access']
+    with self.assertRaises(B.Hold):B.classic_private_read(path,4096)
+    fd_attrs=['user.fixture'];self.assertEqual(B.classic_private_read(path,4096),b'fixture')
+    fd_attrs=[];ancestor_drift=True;anc_calls=0
+    with self.assertRaises(B.Hold):B.classic_private_read(path,4096)
+ def test_classic_store_exact_daemon_layout_only(self):
+  obj,verify=self.object();row=obj[0];raw=b'fixture config';row['Id']='sha256:'+B.sha(raw);calls=[]
+  def inspect(ref):self.assertEqual(ref,B.PREFIX+'@'+self.digest);return [copy.deepcopy(row)]
+  def runner(args,timeout):
+   self.assertEqual(timeout,30);self.assertEqual(args[:4],['/usr/bin/docker','info','--format','{{json .DockerRootDir}}'] if '.DockerRootDir' in args[-1] else ['/usr/bin/docker','info','--format','{{json .Driver}}']);return B.canon('/var/lib/docker' if '.DockerRootDir' in args[-1] else 'overlay2')
+  def reader(p,cap):
+   self.assertEqual(p,pathlib.Path('/var/lib/docker/image/overlay2/imagedb/content/sha256')/row['Id'][7:]);self.assertEqual(cap,B.CLASSIC_CONFIG_CAP);calls.append(p);return raw
+  self.assertEqual(B.classic_config_bytes(row,self.digest,inspect,runner,reader),raw);self.assertEqual(len(calls),2)
+  for driver,root in (('overlayfs','/var/lib/docker'),('overlay2','/foreign'),('overlay2','/var/lib/docker/../docker'),('overlay2','/var/lib/docker/')):
+   def wrong(args,timeout):return B.canon(root if '.DockerRootDir' in args[-1] else driver)
+   with self.assertRaises(B.Hold):B.classic_config_bytes(row,self.digest,inspect,wrong,lambda *a:self.fail('unknown store accessed'))
+  with self.assertRaises(B.Hold):B.classic_config_bytes(row,self.digest,lambda _:[],runner,lambda *a:self.fail('unbound image accessed'))
  def test_signed_scalar_and_exact_version_serial_reject(self):
   def mutated(change):
    r=copy.deepcopy(self.r);v=copy.deepcopy(self.v);change(r,v);obj,verify=self.object(r,v)
