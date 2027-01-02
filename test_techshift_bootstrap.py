@@ -167,7 +167,7 @@ docker() {
     def test_explicit_migration_embedded_identity_and_scope(self):
         first,helper=split_installer()
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),FIRST_SHA)
-        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'f02bd6591dc041856345f83a6ba92b519cc8f828fd2309b093a148b75a69ede7')
+        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'2fe5b8bca94a2a394281afa867822516646dde59fff2ade3eb71b8d4152fc1db')
         self.assertNotRegex(helper,r'(?im)\b(?:gh|git|scp|ssh|curl|wget)\b|actions/|GITHUB_TOKEN|docker build')
         self.assertIn("['/usr/bin/docker','pull',CHANNEL]",helper)
         self.assertNotIn("['/usr/bin/docker','run'",helper)
@@ -363,6 +363,173 @@ def wait(slot,v,front):
             msg=ns['failure_summary'](FileNotFoundError('PRIVATE_SECRET'));self.assertIn('stage=SIGNED_TARGET class=FileNotFoundError',msg);self.assertNotIn('PRIVATE_SECRET',msg)
         with patch.dict(ns,DIAGNOSTIC_LEVEL='normal',CURRENT_STAGE='RECOVERY'):
             self.assertNotIn('class=',ns['failure_summary'](ValueError('PRIVATE_SECRET')))
+    def test_incumbent_fixed_reason_and_exact_current_profile(self):
+        import stat
+        from types import SimpleNamespace
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        expected={Path(n).name:v for n,v in ns['TARGET_PINS'].items() if Path(n).name!='install-updater.sh'}
+        expected['site.py']=ns['TARGET_SITE']
+        local={name:pin.encode() for name,pin in expected.items()}
+        local.update({'state.json':b'private-state','route.conf':b'private-route','public.pem':b'public-key'})
+        reads=[]
+        def read(path,cap,mode=None):
+            reads.append(path.name)
+            return local[path.name]
+        st=SimpleNamespace(st_mode=stat.S_IFREG|0o600,st_uid=0,st_nlink=1,st_size=10)
+        def expect(reason,action):
+            with self.assertRaises(ns['IncumbentHold']) as err:action()
+            msg=ns['failure_summary'](err.exception)
+            self.assertIn('reason='+reason+';',msg);self.assertNotIn('private',msg)
+        with patch.dict(ns,read=read,sha=lambda raw:raw.decode(),ancestor=lambda _:None,credential_identity=lambda _:('metadata',),CURRENT_STAGE='INCUMBENT'),patch.object(Path,'lstat',return_value=st):
+            values,credential=ns['installed']()
+            self.assertEqual(credential,('metadata',));self.assertNotIn('config.json',reads)
+            self.assertEqual(values[ns['BASE']/'site.py'],ns['TARGET_SITE'].encode())
+            local['site.py']=ns['OLD'].encode();expect('CONTROLLER_PROFILE_UNSUPPORTED_OR_MIXED',ns['installed'])
+            local['site.py']=ns['TARGET_SITE'].encode()
+            local['data.yaml']=ns['PINS']['deploy/data.yaml'].encode();expect('CONTROLLER_PROFILE_UNSUPPORTED_OR_MIXED',ns['installed'])
+            local['data.yaml']=expected['data.yaml'].encode()
+            local['slot.yaml']=b'private-invalid';expect('slot.yaml:HASH_MISMATCH',ns['installed'])
+            local['slot.yaml']=expected['slot.yaml'].encode()
+            for error,kind in ((ValueError('private'),'CUSTODY_OR_MODE'),(FileNotFoundError('private'),'MISSING'),(PermissionError('private'),'ACCESS'),(OSError('private'),'IO')):
+                with patch.dict(ns,read=lambda *_:(_ for _ in ()).throw(error)):
+                    expect('data.yaml:'+kind,ns['installed'])
+            st.st_mode=stat.S_IFREG|0o644;expect('config.json:CUSTODY_OR_MODE',ns['installed'])
+    def test_incumbent_state_fixed_reason(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        import copy
+        row={'sha':'a'*40,'run':1,'attempt':1,'repo':ns['REPO'],'site':'techshift.eu','branch':'staging','environment':'production','names':['techshift-web','techshift-web-publisher'],'images':['sha256:'+'1'*64,'sha256:'+'2'*64],'cache':'sha256:'+'3'*64}
+        state={'hold':False,'active':'blue','previous':None,'slots':{'blue':row},'order':[1,1]}
+        with patch.dict(ns,CURRENT_STAGE='INCUMBENT'):
+            self.assertEqual(ns['state_from'](json.dumps(state).encode()),state)
+            cases=[(b'{private','STATE_ENCODING'),(b'[]','STATE_SCHEMA')]
+            for changes,reason in (({'pending':None},'STATE_PENDING'),({'route_handoff':None},'STATE_ROUTE_HANDOFF'),({'hold':True},'STATE_HOLD_ACTIVE_OR_UNKNOWN'),({'hold':0},'STATE_HOLD_ACTIVE_OR_UNKNOWN'),({'previous':'blue'},'STATE_ACTIVE_PREVIOUS'),({'slots':{}},'STATE_SLOT_SET'),({'order':[0,1]},'STATE_ORDER')):
+                cases.append((json.dumps(dict(state,**changes)).encode(),reason))
+            for changes,reason in (({'sha':'private'},'STATE_SLOT_REVISION'),({'run':2},'STATE_SLOT_ORDER'),({'attempt':False},'STATE_SLOT_ORDER'),({'repo':'private'},'STATE_SLOT_SCOPE'),({'cache':'sha256:'+'1'*64},'STATE_SLOT_IMAGES')):
+                bad=copy.deepcopy(state);bad['slots']['blue'].update(changes);cases.append((json.dumps(bad).encode(),reason))
+            for raw,reason in cases:
+                with self.subTest(reason=reason),self.assertRaises(ns['IncumbentHold']) as err:ns['state_from'](raw)
+                msg=ns['failure_summary'](err.exception);self.assertIn('reason='+reason+';',msg);self.assertNotIn('private',msg)
+    def test_explicit_held_source_admission(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        self.assertEqual(ns['upgrade_options'](['--preserve-hold','--debug']),('debug',True))
+        self.assertEqual(ns['upgrade_options'](['--debug']),('debug',False))
+        for args in (['--debug','--preserve-hold'],['--preserve-hold','--preserve-hold'],['--preserve-hold','--debug','--verbose']):
+            with self.assertRaises(ValueError):ns['upgrade_options'](args)
+        row={'sha':'a'*40,'run':1,'attempt':1,'repo':ns['REPO'],'site':'techshift.eu','branch':'staging','environment':'production','names':['techshift-web','techshift-web-publisher'],'images':['sha256:'+'1'*64,'sha256:'+'2'*64],'cache':'sha256:'+'3'*64}
+        state={'hold':True,'active':'blue','previous':None,'slots':{'blue':row},'order':[1,1]}
+        raw=json.dumps(state).encode()
+        with self.assertRaises(ns['IncumbentHold']):ns['state_from'](raw)
+        self.assertEqual(ns['state_from'](raw,preserve_hold=True),state)
+        for changes in ({'hold':False},{'hold':None},{'hold':1},{'pending':None},{'route_handoff':None},{'order':[0,1]}):
+            with self.assertRaises(ns['IncumbentHold']):ns['state_from'](json.dumps(dict(state,**changes)).encode(),preserve_hold=True)
+        missing=dict(state);missing.pop('hold')
+        with self.assertRaises(ns['IncumbentHold']):ns['state_from'](json.dumps(missing).encode(),preserve_hold=True)
+    def test_held_source_real_filesystem_transaction(self):
+        import contextlib,io,stat
+        from types import SimpleNamespace
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        sha=ns['sha'];names=ns['PROFILE_NAMES']
+        row={'sha':'a'*40,'run':1,'attempt':1,'repo':ns['REPO'],'site':'techshift.eu','branch':'staging','environment':'production','names':['techshift-web','techshift-web-publisher'],'images':['sha256:'+'1'*64,'sha256:'+'2'*64],'cache':'sha256:'+'3'*64}
+        retained=dict(row,sha='b'*40,run=2,images=['sha256:'+'4'*64,'sha256:'+'5'*64],cache='sha256:'+'6'*64)
+        for scenario in ('success','success_unheld','retained_mismatch','late_proof_failure'):
+            held=scenario!='success_unheld'
+            state={'hold':held,'active':'blue','previous':None,'slots':{'blue':row,'green':retained},'order':[2,1]}
+            raw=(json.dumps(state,indent=2)+'\n').encode()
+            with self.subTest(scenario=scenario),tempfile.TemporaryDirectory() as td:
+                root=Path(td);base=root/'source';d=root/'state';etc=root/'etc';unit=root/'unit'
+                for p in (base,d,etc,unit):p.mkdir(mode=0o700)
+                def put(path,data,mode):
+                    path.write_bytes(data);path.chmod(mode)
+                old={n:('old:'+n).encode() for n in names};new={n:('new:'+n).encode() for n in names}
+                pins={}
+                for n in ns['PINS']:
+                    name=Path(n).name
+                    if name=='install-updater.sh':pins[n]=ns['PINS'][n];continue
+                    path=(unit if name.endswith(('.service','.timer')) else base)/name
+                    data=old.get(name,('immutable:'+name).encode());put(path,data,0o755 if name=='init.sh' else 0o644);pins[n]=sha(data)
+                put(base/'site.py',old['site.py'],0o644);put(d/'state.json',raw,0o600);put(d/'update.lock',b'',0o600)
+                put(etc/'route.conf',b'route',0o644);put(etc/'public.pem',b'key',0o644);put(etc/'config.json',b'private-fixture',0o600)
+                target=dict(pins,**{'deploy/'+n:sha(new[n]) for n in names if n!='site.py'})
+                # The fixture maps only ownership to root; all actual path, fd,
+                # inode, modes, rename, fsync, flock and state bytes remain real.
+                original_lstat=Path.lstat;original_fstat=os.fstat
+                def mapped(st):
+                    return SimpleNamespace(**{n:(0 if n in ('st_uid','st_gid') else getattr(st,n)) for n in ('st_dev','st_ino','st_uid','st_gid','st_mode','st_nlink','st_size','st_mtime_ns','st_ctime_ns')})
+                def lstat(path):return mapped(original_lstat(path))
+                def ancestor(path):self.assertTrue(path.is_relative_to(root))
+                proofs={'blue':{'signed':'active'},'green':{'signed':'retained'}};calls=[];pulls=[]
+                def runtime(s,code,fd,fence):
+                    fence();self.assertEqual(s,state);self.assertEqual((d/'state.json').read_bytes(),raw);calls.append(code)
+                    if scenario=='retained_mismatch' and len(calls)==2:return dict(proofs,green={'signed':'foreign'})
+                    if scenario=='late_proof_failure' and len(calls)==4:raise ValueError('final role drift')
+                    return proofs
+                def run(args,timeout):
+                    self.assertEqual(args,['/usr/bin/docker','pull',ns['CHANNEL']]);pulls.append(args)
+                def signed(labels,key,order,now,target=False):
+                    self.assertTrue(target);self.assertEqual(order,[2,1]);return {'signed':True},new
+                with patch.dict(ns,BASE=base,D=d,ETC=etc,UNIT=unit,PINS=pins,TARGET_PINS=target,NEW=sha(old['site.py']),TARGET_SITE=sha(new['site.py']),ancestor=ancestor,paused=lambda:None,run=run,carrier_read=lambda:('immutable','config',{}),signed_bundle=signed,validate_runtime=runtime),patch.object(Path,'lstat',lstat),patch.object(os,'fstat',side_effect=lambda fd:mapped(original_fstat(fd))),patch.object(os,'geteuid',return_value=0),patch.object(os,'umask'),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+                    if scenario in ('success','success_unheld'):
+                        ns['upgrade'](held)
+                        self.assertEqual({n:(base/n).read_bytes() for n in names},new)
+                        ns['upgrade'](held)
+                        self.assertEqual({n:(base/n).read_bytes() for n in names},new)
+                        self.assertEqual(len(pulls),2)
+                    else:
+                        with self.assertRaises(ValueError):ns['upgrade'](held)
+                        self.assertEqual({n:(base/n).read_bytes() for n in names},old)
+                    self.assertEqual((d/'state.json').read_bytes(),raw)
+                    self.assertIs(json.loads(raw)['hold'],held);self.assertIsNone(json.loads(raw)['previous']);self.assertFalse((d/ns['PROFILE_INTENT']).exists())
+    def test_legacy_extra_signed_inactive_state_admission(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        import copy
+        row={'sha':'a'*40,'run':1,'attempt':1,'repo':ns['REPO'],'site':'techshift.eu','branch':'staging','environment':'production','names':['techshift-web','techshift-web-publisher'],'images':['sha256:'+'1'*64,'sha256:'+'2'*64],'cache':'sha256:'+'3'*64}
+        candidate=dict(row,sha='b'*40,run=2,images=['sha256:'+'4'*64,'sha256:'+'5'*64],cache='sha256:'+'6'*64)
+        state={'hold':False,'active':'blue','previous':None,'slots':{'blue':row,'green':candidate},'order':[2,1]}
+        raw=json.dumps(state,indent=2).encode()
+        with self.assertRaises(ns['IncumbentHold']) as err:ns['state_from'](raw)
+        self.assertEqual(err.exception.reason,'STATE_SLOT_SET')
+        observed=ns['state_from'](raw,allow_inactive=True);self.assertEqual(observed,state);self.assertIsNone(observed['previous'])
+        for changes,reason in (({'slots':{'blue':row,'green':row}},'STATE_INACTIVE_ORDER'),({'order':[3,1]},'STATE_INACTIVE_ORDER'),({'pending':None},'STATE_PENDING'),({'route_handoff':None},'STATE_ROUTE_HANDOFF'),({'previous':'blue'},'STATE_ACTIVE_PREVIOUS')):
+            with self.assertRaises(ns['IncumbentHold']) as err:ns['state_from'](json.dumps(dict(state,**changes)).encode(),allow_inactive=True)
+            self.assertEqual(err.exception.reason,reason)
+        missing=dict(state);missing.pop('previous')
+        with self.assertRaises(ns['IncumbentHold']):ns['state_from'](json.dumps(missing).encode(),allow_inactive=True)
+        for active in ('blue','green'):
+            held=copy.deepcopy(state);held['hold']=True
+            if active=='green':held['active']='green';held['slots']={'green':row,'blue':candidate}
+            parsed=ns['state_from'](json.dumps(held).encode(),preserve_hold=True,allow_inactive=True)
+            self.assertEqual(parsed,held);self.assertIsNone(parsed['previous'])
+    def test_legacy_extra_inactive_own_project_and_front_proof(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        code=b'''import contextlib
+@contextlib.contextmanager
+def edge_app_lock(fd,fence):
+    fence();yield;fence()
+def route_slot_proof(slot,v,target):
+    assert target==(slot=='blue')
+    v['calls'].append(('signed',slot,target))
+    return {'roles':{r:{'container_id':r} for r in ('website','publisher','cache')}}
+def command(slot,v,*args):
+    assert slot=='green' and args==('ps','--all','--quiet')
+    v['calls'].append(('project',slot))
+    return v['ids'].pop(0)
+def wait(slot,v,front):
+    assert slot=='blue'
+    v['calls'].append(('health',slot,front))
+    if front and v.get('bad'):raise ValueError('front failure')
+'''
+        exact='website\npublisher\ncache'
+        for ids,bad in (([exact,exact],False),([exact+'\nforeign'],False),([exact,'website\nwebsite\ncache'],False),([exact],True)):
+            calls=[];state={'active':'blue','previous':None,'slots':{'blue':{'calls':calls,'bad':bad},'green':{'calls':calls,'ids':list(ids)}}}
+            with patch.dict(ns,NEW=ns['sha'](code)):
+                if ids==[exact,exact] and not bad:
+                    ns['validate_runtime'](state,code,7,lambda:None)
+                    self.assertEqual(calls.count(('project','green')),2)
+                    self.assertIn(('health','blue',False),calls);self.assertIn(('health','blue',True),calls)
+                    self.assertEqual(calls.count(('signed','green',False)),2)
+                else:
+                    with self.assertRaises((ValueError,AssertionError)):ns['validate_runtime'](state,code,7,lambda:None)
+            self.assertIsNone(state['previous'])
     def test_exact_lock_busy_wait_bound_and_integrity(self):
         import errno
         _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
