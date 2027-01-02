@@ -532,11 +532,18 @@ class PublicReadiness(unittest.TestCase):
         import verify_release as v
         overview=''.join(f'<amp-list src="{v.API}{k}/dawnbringer.net{suffix}"></amp-list>'
                          for k in v.CHECKS for suffix in ('','?follow=1','?follow=1&amp;round=2'))
-        overview+='<amp-list src="'+v.API+'reports/dawnbringer.net"></amp-list>'
+        overview+='<section>Opening this summary starts no new checks</section>'
+        overview+='<amp-list id="web-dns-profile" src="'+v.API+v.MAP.replace('&','&amp;')+'"></amp-list>'
         page='<amp-list src="'+v.API+v.MAP.replace('&','&amp;')+'"></amp-list><span class="comparison-ready"></span>'
         for first,second,valid in [(overview,page,True),
                 (overview.replace('&amp;round=2','',1),page,False),
                 (overview.replace('?follow=1&amp;round=2','?round=2',1),page,False),
+                (overview.replace('id="web-dns-profile"',''),page,False),
+                (overview.replace('starts no new checks','may start checks'),page,False),
+                (overview.replace('id="web-dns-profile"','')+'<span id="web-dns-profile"></span>',page,False),
+                (overview.replace('routes=mx&amp;policies=1&amp;transport=1',''),page,False),
+                (overview.replace('<section>Opening this summary starts no new checks</section>',
+                    '<!--Opening this summary starts no new checks-->'),page,False),
                 (overview+'<amp-list src="unexpected"></amp-list>',page,False),(overview,page+overview,False),
                 (overview.replace('spf/','mx/'),page,False),(overview,page.replace('transport=1','transport=0'),False),
                 (overview+'<amp-list src="'+v.API+'status"></amp-list>',page,False)]:
@@ -716,6 +723,9 @@ class FeedParity(unittest.TestCase):
             v.get(path)
         self.assertEqual(str(error.exception),'HTTP 503 [other response] reading '+v.SITE+path)
         http.open.assert_called_once()
+        req=http.open.call_args.args[0]
+        self.assertEqual(req.full_url,v.SITE+path)
+        self.assertEqual(req.get_header('User-agent'),'Dawnbringer-release-verifier/1')
 
     def test_application_error_format(self):
         import verify_release as v,io
@@ -732,17 +742,24 @@ class ResultGuidance(unittest.TestCase):
         import verify_release as v
         docs={}
         for name,path,sample in v.report_paths():
+            details='' if name!='tlsa' else ('{{#assessments}}{{#tlsa}}<div data-result="{{result}}">'
+                'Certificate association and chain validation have not been performed.</div>'
+                '{{/tlsa}}{{^tlsa}}No published TLSA observation is available.{{/tlsa}}{{/assessments}}'
+                '{{^assessments}}No published TLSA observation is available.{{/assessments}}')
             docs[path]=('<h1>dawnbringer.net</h1><h3>'+v.REPORTS[name]+'</h3>'
                 '<amp-list id="scope-report" src="'+v.API+'reports/dawnbringer.net">'
-                '<div fallback></div>{{#empty}}</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
-                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>')
-            docs[sample]='Saved example · Fictional data<h1>northlight.example</h1><a href="'+path+'">Return</a>'
+                '<div fallback></div>{{#empty}}'+details+'</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
+                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>'
+                '<a href="/tools/?domain=northlight.example">Explore Northlight · Fictional domain →</a>')
+            docs[sample]='Fictional domain<h1>northlight.example</h1>Saved reports · No live lookups · UTC · Fictional observations only<a href="'+path+'">Return</a>'
         self.assertEqual(len(docs),6)
         v.verify_reports(docs.__getitem__)
         for name,path,sample in v.report_paths():
             for route,old,new in [(path,'reports/','mx/'),(path,'fallback','placeholder'),
-                    (path,'{{#empty}}',''),(path,'&amp;example=1',''),(path,'<h3>','<!--<h3>'),
-                    (sample,path,'/tools/'),(sample,'Fictional data',''),(sample,'</a>','</a><amp-list src="/job"></amp-list>')]:
+                    (path,'{{#empty}}',''),(path,'&amp;example=1',''),(path,'<h3>','<!--<h3>'),(path,'Explore Northlight · Fictional domain','Explore actual report'),
+                    (path,'Report</a>','Report</a><p>northlight.example fake result</p>'),
+                    (sample,path,'/tools/'),(sample,'Fictional domain',''),(sample,'No live lookups','Live lookup'),
+                    (sample,'Fictional observations only',''),(sample,'</a>','</a><amp-list src="/job"></amp-list>')]:
                 with self.subTest(route=route,old=old),self.assertRaises(ValueError):
                     v.verify_reports({**docs,route:docs[route].replace(old,new)}.__getitem__)
 
@@ -750,15 +767,28 @@ class ResultGuidance(unittest.TestCase):
         import verify_release as v
         docs={}
         for name,path,sample in v.report_paths():
-            details='' if name!='reputation' else ('{{#mailPolicy}}{{#snapshotUnavailable}}{{#stale}}'+
-                ''.join('<a href="/tools/services/?domain=dawnbringer.net&amp;saved='+key+'">Details</a>' for key in ('spf','dmarc')))
+            details=(('{{#assessments}}{{#tlsa}}<div data-result="{{result}}">'
+                'Certificate association and chain validation have not been performed.</div>'
+                '{{/tlsa}}{{^tlsa}}No published TLSA observation is available.{{/tlsa}}{{/assessments}}'
+                '{{^assessments}}No published TLSA observation is available.{{/assessments}}') if name=='tlsa' else
+                (('{{#mailPolicy}}{{#snapshotUnavailable}}{{#stale}}'+
+                ''.join('<a href="/tools/services/?domain=dawnbringer.net&amp;saved='+key+'">Details</a>' for key in ('spf','dmarc'))) if name=='reputation' else ''))
             source=v.MAP if name=='reputation' else 'reports/dawnbringer.net'
             docs[path]=('<h1>dawnbringer.net</h1><h3>'+v.REPORTS[name]+'</h3>'
                 '<amp-list id="scope-report" src="'+v.API+source.replace('&','&amp;')+'">'
                 '<div fallback></div>{{#empty}}'+details+'</amp-list><a href="'+sample.replace('&','&amp;')+'">Demo</a>'
-                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>')
-            docs[sample]='Saved example · Fictional data<h1>northlight.example</h1><a href="'+path+'">Return</a>'
+                '<a href="/tools/services/?domain=dawnbringer.net&amp;report=published">Report</a>'
+                '<a href="/tools/?domain=northlight.example">Explore Northlight · Fictional domain →</a>')
+            docs[sample]='Fictional domain<h1>northlight.example</h1>Saved reports · No live lookups · UTC · Fictional observations only<a href="'+path+'">Return</a>'
         v.verify_reports(docs.__getitem__)
+        route='/tools/tlsa/?domain=dawnbringer.net'
+        for token in ('{{#assessments}}','{{#tlsa}}','data-result="{{result}}"',
+                      'Certificate association and chain validation have not been performed.','{{^tlsa}}','{{^assessments}}',
+                      'No published TLSA observation is available.'):
+            with self.subTest(token=token),self.assertRaises(ValueError):
+                v.verify_reports({**docs,route:docs[route].replace(token,'')}.__getitem__)
+        with self.assertRaisesRegex(ValueError,'conflicts'):
+            v.verify_reports({**docs,route:docs[route]+'<p>The report does not include DNSSEC or TLSA.</p>'}.__getitem__)
         route='/tools/reputation/?domain=dawnbringer.net'
         for token in ('policies=1','saved=spf','saved=dmarc','{{#snapshotUnavailable}}','{{#stale}}','{{#mailPolicy}}'):
             with self.subTest(token=token),self.assertRaises(ValueError):

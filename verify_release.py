@@ -1,6 +1,6 @@
 """Public read-only deployment check, independent of GitHub release state."""
 from concurrent.futures import ThreadPoolExecutor
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from html.parser import HTMLParser
 import argparse
 from functools import lru_cache
@@ -19,7 +19,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def get(path,origin=SITE):
     try:
-        response=build_opener(NoRedirect).open(origin+path,timeout=15)
+        response=build_opener(NoRedirect).open(Request(origin+path,headers={'User-Agent':'Dawnbringer-release-verifier/1'}),timeout=15)
     except HTTPError as exc:
         kind=(exc.headers or {}).get('Content-Type','').partition(';')[0].lower()
         try:
@@ -42,6 +42,7 @@ class Lists(HTMLParser):
     def __init__(self,body):
         super().__init__()
         self.sources=[]
+        self.amp_lists=[]
         self.links=[]
         self.canonical=[]
         self.switches=[]
@@ -59,7 +60,10 @@ class Lists(HTMLParser):
             self.switch.append((dict(attrs).get('href'),dict(attrs).get('aria-current')))
         if tag=='link' and dict(attrs).get('rel')=='canonical':self.canonical.append(dict(attrs).get('href'))
         if tag=='a':self.links.append(dict(attrs).get('href',''))
-        if tag=='amp-list':self.sources.append(dict(attrs).get('src',''))
+        if tag=='amp-list':
+            a=dict(attrs)
+            self.sources.append(a.get('src',''))
+            self.amp_lists.append((a.get('id'),a.get('src','')))
 
     def handle_endtag(self,tag):
         if tag=='nav':self.switch=None
@@ -150,20 +154,23 @@ def verify_experience(fetch=get):
 
 def verify_tools(fetch):
     # Parse markup only. Never request a worker lookup URL from a document.
-    overview=Lists(fetch('/tools/')).sources
-    expected=[API+'reports/dawnbringer.net']
+    html=re.sub(r'<!--.*?-->','',fetch('/tools/'),flags=re.S)
+    overview=Lists(html)
+    expected=[API+MAP]
     for key in CHECKS:
         url=API+key+'/dawnbringer.net'
         expected.extend([url,url+'?follow=1',url+'?follow=1&round=2'])
-    if sorted(overview)!=sorted(expected):
-        raise ValueError('Expected five checks with two bounded reads each and one report')
+    if (sorted(overview.sources)!=sorted(expected) or
+            [item for item in overview.amp_lists if item[0]=='web-dns-profile']!=[('web-dns-profile',API+MAP)] or
+            'Opening this summary starts no new checks' not in html):
+        raise ValueError('Expected five checks, two bounded reads each and one scoped passive Web and DNS summary')
     page=fetch('/tools/services/?domain=dawnbringer.net')
     if Lists(page).sources!=[API+MAP] or 'comparison-ready' not in page:
         raise ValueError('Expected one saved Service Map read')
 
 # Only fixed HTML paths, never follow document links or load their AMP data sources.
 REPORTS={
-    'tlsa':'No published TLSA assessment',
+    'tlsa':'Saved TLSA observation',
     'traceroute':'No published route',
     'reputation':'No published provider results',
 }
@@ -187,16 +194,31 @@ def verify_reports(fetch=get):
                     raise ValueError('Missing saved sender detail link')
             if not all(token in page for token in ('{{#mailPolicy}}','{{#snapshotUnavailable}}','{{#stale}}')):
                 raise ValueError('Missing sender evidence states')
+        if name=='tlsa':
+            if not all(token in page for token in (
+                    '{{#assessments}}','{{#tlsa}}','data-result="{{result}}"',
+                    '{{^tlsa}}','{{^assessments}}','No published TLSA observation is available.',
+                    'Certificate association and chain validation have not been performed.')):
+                raise ValueError('Missing saved TLSA assessment states')
+            if 'The report does not include DNSSEC or TLSA.' in page:
+                raise ValueError('TLSA assessment conflicts with blanket report disclaimer')
+        # The real page may link to the separately and explicitly labelled
+        # Northlight demo. No fictional sample's data may appear on this view.
+        fictional_link='<a href="/tools/?domain=northlight.example">Explore Northlight · Fictional domain →</a>'
+        real_page=page.replace(fictional_link,'',1)
         if (report.sources!=[expected] or
                 '<h3>'+REPORTS[name]+'</h3>' not in page or
-                '<h1>dawnbringer.net</h1>' not in page or 'northlight.example' in page or
+                '<h1>dawnbringer.net</h1>' not in page or 'northlight.example' in real_page or
                 'id="scope-report"' not in page or '{{#empty}}' not in page or '<div fallback>' not in page or
                 sample not in report.links or
                 '/tools/services/?domain=dawnbringer.net&report=published' not in report.links):
             raise ValueError('Missing passive evidence or unexpected request in '+name)
         if (demo.sources or '<h1>northlight.example</h1>' not in example or
-                'Saved example · Fictional data' not in example or path not in demo.links):
-            raise ValueError('Missing fictional label or return path in '+name)
+                not all(token in example for token in ('Fictional domain','Saved reports · No live lookups · UTC',
+                    'Fictional observations only'))):
+            raise ValueError('Missing fictional scope or unexpected lookup in '+name)
+        if path not in demo.links:
+            raise ValueError('Missing return to original domain in '+name)
     print('Verified three report-only tabs and their fictional examples with domain return links.')
 
 def verify_result_states(fetch=get):
