@@ -321,7 +321,9 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
         from test_api_normal_held import native_entrypoint
         native_entrypoint()
         from test_api_normal_controller import native
-        return native()
+        native()
+        from test_api_normal_commission_held import native as commission_native
+        return commission_native()
     if k!='mail':return
     p.ROOT=root
     cfg.write_text('services:\n  mail:\n    network_mode: none\n    image: dawn-mail-worker-mail\n    read_only: true\n    tmpfs: ["/tmp"]\n')
