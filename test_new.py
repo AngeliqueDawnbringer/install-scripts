@@ -752,4 +752,5 @@ from test_api_normal_held import NormalReceiveHeld
 from test_api_normal_controller import NormalControllerHeld
 from test_api_normal_commission_held import NormalCommissionHeld
 from test_api_normal_successor import NormalSuccessor
+from test_api_normal_settled_successor import NormalSettledSuccessor
 if __name__=='__main__': unittest.main()
