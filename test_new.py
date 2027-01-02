@@ -765,4 +765,5 @@ from test_api_normal_dynamic_successor import NormalDynamicSuccessor
 from test_api_normal_v6_successor import NormalV6Successor
 from test_app_lock_defer_source import AppLockDeferSource
 from test_app_source_independent import AppSourceIndependent
+from test_app_source_fixed_retry import FixedRetry
 if __name__=='__main__': unittest.main()

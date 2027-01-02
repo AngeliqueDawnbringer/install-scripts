@@ -200,15 +200,26 @@ def bounded_custody(paths,roles):
  # Total elapsed monotonic budget, release complete attempted set before
  # sleeping, same exact observed inode on every attempt. No mutation retry.
  need(type(paths) is tuple and type(roles) is tuple and len(paths)==len(roles) and len(paths)>0)
- started=time.monotonic();waited=0;delay=10;identities={}
+ started=time.monotonic();last=started;waited=0;identities={};busy=None
+ def clock():
+  nonlocal last
+  now=time.monotonic();need(now>=last);last=now;return now
+ def reprove_known():
+  for p,role in zip(paths,roles):
+   if role in identities and lock_identity(safe_lock(p,role,after_open=True))!=identities[role]:raise LockHold(role,'RACE')
+ def budget(role):
+  if waited>=LOCK_BUSY_BUDGET or clock()-started>=LOCK_BUSY_BUDGET:
+   if busy is not None:reprove_known();raise busy from None
+   raise LockHold(role,'IO')
  while True:
   held=contextlib.ExitStack();fds=[];checks=[]
   try:
    for p,role in zip(paths,roles):
+    budget(role)
     if role in identities and lock_identity(safe_lock(p,role))!=identities[role]:raise LockHold(role,'RACE')
     fd,check=acquire_one(p,role,held);check();identity=lock_identity(os.fstat(fd))
     if role in identities and identities[role]!=identity:raise LockHold(role,'RACE')
-    identities[role]=identity;fds.append(fd);checks.append(check)
+    identities[role]=identity;fds.append(fd);checks.append(check);budget(role)
   except LockHold as error:
    held.close()
    if error.category!='BUSY':raise
@@ -216,10 +227,11 @@ def bounded_custody(paths,roles):
    if identity is not None:
     if error.role in identities and identities[error.role]!=identity:raise LockHold(error.role,'RACE') from None
     identities[error.role]=identity
-   remaining=min(LOCK_BUSY_BUDGET-waited,LOCK_BUSY_BUDGET-(time.monotonic()-started))
-   if remaining<=0:raise
-   pause=min(delay,remaining);print(str(error)+'; bounded retry in '+str(round(pause,3))+'s',flush=True);time.sleep(pause);waited+=pause;delay+=10
-   if waited>=LOCK_BUSY_BUDGET or time.monotonic()-started>=LOCK_BUSY_BUDGET:raise error from None
+   busy=error
+   remaining=min(LOCK_BUSY_BUDGET-waited,LOCK_BUSY_BUDGET-(clock()-started))
+   if remaining<=0:reprove_known();raise
+   pause=min(10,remaining);print(str(error)+'; bounded retry in '+str(round(pause,3))+'s',flush=True);time.sleep(pause);waited+=pause
+   reprove_known();budget(error.role)
    continue
   except BaseException:
    held.close();raise
@@ -227,7 +239,7 @@ def bounded_custody(paths,roles):
    need(len(fds)==len(paths) and len(set(fds))==len(fds))
    for check in checks:check()
   with held:
-   fence();yield tuple(fds),fence;fence()
+   fence();budget(roles[-1]);yield tuple(fds),fence;fence()
   return
 @contextlib.contextmanager
 def app_custody():

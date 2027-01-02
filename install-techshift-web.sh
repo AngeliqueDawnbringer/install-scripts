@@ -61,31 +61,37 @@ def lock_wait(held,fence):
     started=time.monotonic()
     deadline=started+300
     last=started
+    busy=False
     def clock():
         nonlocal last
         now=time.monotonic()
         need(now>=last)
         last=now
         return now
-    delay=10
+    def budget():
+        if clock()>=deadline:
+            if busy:raise LockBusyTimeout()
+            raise ValueError('lock acquisition deadline without proved contention')
     while True:
         fence()
-        if clock()>deadline:raise LockBusyTimeout()
+        budget()
         try:
             fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except OSError as exc:
             if exc.errno not in (errno.EAGAIN,errno.EWOULDBLOCK):raise
             fence()
+            busy=True
             remaining=deadline-clock()
             if remaining<=0:raise LockBusyTimeout() from None
-            wait=min(delay,remaining)
+            wait=min(10,remaining)
             try:print('TECHSHIFT_SOURCE_WAIT LOCK_BUSY; retry_seconds='+str(int(wait))+'; no role or timer action',file=sys.stderr,flush=True)
             except OSError:pass
             time.sleep(wait)
-            delay+=10
+            fence()
+            budget()
         else:
             fence()
-            if clock()>deadline:raise LockBusyTimeout()
+            budget()
             return
 def failure_summary(exc):
     if type(exc) is LockBusyTimeout:
