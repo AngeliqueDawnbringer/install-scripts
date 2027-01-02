@@ -46,5 +46,5 @@ class Tests(unittest.TestCase):
   with self.assertRaisesRegex(RuntimeError,'fixture custody drift'):M.settled_probe(self.ops,self.binding,guard,N,T)
   self.assertEqual(self.commits,0)
  def test_held_no_source_io(self):
-  with self.assertRaisesRegex(RuntimeError,'NOT_COMMISSIONED'):M.commission(*[None]*10)
+  with patch.object(M,'READY',False),self.assertRaisesRegex(RuntimeError,'NOT_COMMISSIONED'):M.commission(*[None]*10)
 if __name__=='__main__':unittest.main()

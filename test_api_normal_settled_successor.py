@@ -3,9 +3,9 @@ import hashlib,os,subprocess,tempfile,unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 OLD='c36404c39486651313bbbbba15b9fe845d6626c7bf6fa88e037c723182121c69'
-WRAPPER='c4bbbed3cfa6ff6a049c00f21c46851d9d0646e944a29ac3602a2d17eee5c317'
-PINS={'normal-roll.py':'438593b485adf8a989cb6b455031a1a65e3bbbe78df38e2ae0062777bba42442','normal-controller-v3/SHA256SUMS':'67ccad2128492c7d9e1a9627bdba2c8d03ffe29a1ffc238bf152583e95a6d5fc','normal-controller-v3/normal_stage_recovery.py':'a52abecff5da78fad75eb0277e61f2492c1a9c9b6ef3ce5e5210d8e44f7e3ede','normal-successor.py':'655de29b029d3adddb2ac1a63544d94e1d0b05a42d1029849f82cc0272257401','normal-successor-entry.py':'3ec15f8576423485eb3b54ad6cf357ce31f07376fa856fd86f6dcc235aadd99a'}
-TEST={'test_settled_phase.py':'e5fad181c7da706c00e33d6c1e8043a216cd6d56fb85a6824cd4b6373f1d094c','test_settled_physical.py':'0f359064b28342af73c1bbdfb9cdad74ac9857f5ef605dd3e5788736596361ca','test_api_lock_defer.py':'8b22731d7f4b937d3e8743e1946fdd8cdffc11d8589fb9d10bf86b4795e52a96'}
+WRAPPER='9602b263492132d6181d4bf33ff4566a97bde4ef72ca007bbd2f8543f53a97e6'
+PINS={'normal-roll.py':'438593b485adf8a989cb6b455031a1a65e3bbbe78df38e2ae0062777bba42442','normal-controller-v3/SHA256SUMS':'67ccad2128492c7d9e1a9627bdba2c8d03ffe29a1ffc238bf152583e95a6d5fc','normal-controller-v3/normal_stage_recovery.py':'a52abecff5da78fad75eb0277e61f2492c1a9c9b6ef3ce5e5210d8e44f7e3ede','normal-successor.py':'28fe3595452cfb082e21d58640e9c42f462195ce4a9745c8bda867a147f40953','normal-successor-entry.py':'e533fe49148a9093cff49c095f74e3235a3bbe0d3267c8bdfe963cc0fad2c27d'}
+TEST={'actual_settled_loader_replay.py':'c0ab6de54eea70c842c5cbb1645650d817900e7ba9c5f0fb3636d48e05c4d442','test_settled_phase.py':'869c6f7ea6659e97f41f9ada16c2bc686ccfc3b6dd477d52c64543007c4e5daf','test_settled_physical.py':'0f359064b28342af73c1bbdfb9cdad74ac9857f5ef605dd3e5788736596361ca','test_api_lock_defer.py':'8b22731d7f4b937d3e8743e1946fdd8cdffc11d8589fb9d10bf86b4795e52a96'}
 ENV={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONDONTWRITEBYTECODE':'1'}
 def sha(b):return hashlib.sha256(b).hexdigest()
 def need(x):
@@ -31,17 +31,32 @@ def test_sources():
  p=ROOT/'api-normal-settled-successor-tests';need(set(TEST)=={q.name for q in p.iterdir()})
  result={n:(p/n).read_bytes() for n in TEST};need(all(sha(b)==TEST[n] for n,b in result.items()));return result
 class NormalSettledSuccessor(unittest.TestCase):
- def test_exact_held_wrapper_and_runtime_delta(self):
+ def test_exact_enabled_wrapper_and_runtime_delta(self):
   with tempfile.TemporaryDirectory() as td:
    base=Path(td);raw,p=unpack(base)
    for n in ('normal-successor.py','normal-successor-entry.py'):
-    b=(p/n).read_bytes();compile(b,n,'exec');self.assertIn(b'READY=False\n',b)
+    b=(p/n).read_bytes();compile(b,n,'exec');self.assertIn(b'READY=True\n',b)
    prior=base/'normal-successor';self.assertEqual((prior/'normal-controller-v2/normal_stage_recovery.py').read_bytes(),(p/'normal-controller-v3/normal_stage_recovery.py').read_bytes())
    for n in (p/'normal-controller-v3').iterdir():
     if n.name not in ('SHA256SUMS','normal_runtime.py','normal_receive.py'):self.assertEqual(n.read_bytes(),(prior/'normal-controller-v2'/n.name).read_bytes())
    self.assertEqual((p/'normal-controller-v3/normal_runtime.py').read_bytes(),(prior/'normal-controller-v2/normal_runtime.py').read_bytes().replace(b'normal-controller-v2',b'normal-controller-v3',1))
-   result=subprocess.run(['/bin/bash',str(ROOT/'install-app-route.sh'),'api','--commission-normal-settled-successor'],env=ENV,capture_output=True,timeout=30)
-   self.assertEqual((result.returncode,result.stdout,result.stderr),(1,b'',b'HOLD_API_NORMAL_SETTLED_SUCCESSOR_NOT_COMMISSIONED; no source, role or timer action\n'))
+   for flags in (['--invalid'],['--verbose','--debug']):
+    result=subprocess.run(['/bin/bash',str(ROOT/'install-app-route.sh'),'api','--commission-normal-settled-successor',*flags],env=ENV,capture_output=True,timeout=30)
+    self.assertEqual((result.returncode,result.stdout,result.stderr),(2,b'',b''))
+   # Explicit dispatch only. Valid arguments never invoke the host.
+   dispatch=base/'dispatch.sh';dispatch.write_bytes(raw.rsplit(b'main "$@"\n',1)[0]+b'api_normal_settled_successor() { printf "%s\\n" "$@"; }\nmain "$@"\n')
+   for flags,expected in (([],b'\n'),(['--debug'],b'--debug\n'),(['--verbose'],b'--verbose\n')):
+    result=subprocess.run(['/bin/bash',str(dispatch),'api','--commission-normal-settled-successor',*flags],env=ENV,capture_output=True,timeout=30)
+    self.assertEqual((result.returncode,result.stdout,result.stderr),(0,expected,b''))
+ def test_actual_settled_installed_loader(self):
+  with tempfile.TemporaryDirectory() as td:
+   base=Path(td);raw,p=unpack(base);data=test_sources()
+   old=base/'old-wrapper.sh';old.write_bytes(prior_settled_wrapper(raw))
+   replay=base/'actual_settled_loader_replay.py';replay.write_bytes(data[replay.name])
+   for opt in ([],['-O']):
+    for flag in ('none','--debug','--verbose','--unfixed','--error'):
+     result=subprocess.run(['/usr/bin/python3','-BI',*opt,str(replay),str(old),str(p/'normal-successor-entry.py'),flag],env=ENV,capture_output=True,timeout=30)
+     self.assertEqual((result.returncode,result.stdout,result.stderr),(0,b'ACTUAL_SIGNED_OLD_LOADER_PASS\n',b''))
  def test_actual_settled_source_and_busy(self):
   from test_api_normal_commission_held import prepare
   data=test_sources()
