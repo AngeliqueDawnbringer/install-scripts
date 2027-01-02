@@ -6,22 +6,25 @@ umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 die() { echo "$*" >&2; exit 1; }
 if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
-if [[ $# == 1 && $1 == --upgrade ]]; then
-    exec /usr/bin/python3 -I - <<'PYUPGRADE'
+if [[ ${1-} == --upgrade ]]; then
+    shift
+    [[ $# -le 1 ]] || die 'Invalid upgrade diagnostic flags.'
+    if [[ $# = 1 ]]; then case "$1" in --verbose|--debug) ;; *) die 'Invalid upgrade diagnostic flag.' ;; esac; fi
+    exec /usr/bin/python3 -I - "$@" <<'PYUPGRADE'
 
 """Owner-invoked exact signed TechShift controller-only migration.
 No container create/start/stop/tag; no NGINX/systemd mutation or new credentials.
 """
-import base64,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,tempfile,time,types
+import base64,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,tempfile,time,types,sys
 P=pathlib.Path
 BASE=P('/opt/techshift-web-production'); D=P('/var/lib/techshift-web-production'); ETC=P('/etc/techshift-web-production')
 UNIT=P('/etc/systemd/system')
 EDGE_SOURCE_BASE=P('/opt/dawn-edge-production')
-EDGE_CARRIER='sha256:4ae4ebd633b6eba146673062d48fd8cb763d891684f1d7884c90c47a2c33a58c'
-EDGE_ARCHIVE='519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854'
-EDGE_MANIFEST='a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632'
-EDGE_UPDATER='2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505'
-EDGE_SOURCE_FILES=frozenset(['dawn-edge-production.service', 'dawn-edge-production.timer', 'edge/controller.py', 'edge/decisions.json', 'edge/ownership.json', 'edge/release.py', 'edge/retired.json', 'edge/runtime.py', 'edge/sites.py', 'edge/transaction.py', 'install-edge.py', 'install_integration.py', 'route-nginx.conf', 'route_authority.py', 'route_handoff.py', 'route_local.py', 'route_runtime.py', 'route_store.py', 'update.py', 'update_contract.py'])
+EDGE_CARRIER='sha256:8a5ef8e0b3d25b9455c598596195a390d2b66c54247109f58107fcecb1ca7ecd'
+EDGE_ARCHIVE='329ac1dba15df9b516c587b086732433a4ab080c4bdb678b10fc5b57842307b6'
+EDGE_MANIFEST='dd1091f5aa37da2d75746cba9d79e5fe659d8793dea293e5932f9bf2fdc164b3'
+EDGE_UPDATER='fe5db013eb5f3cf4e899449a38ad44b0ae67ebc18f2b9804e8517be59b2b4ee5'
+EDGE_SOURCE_FILES=frozenset(['api_adoption_gate.py', 'api_route_authority_v3.py', 'api_route_contract.py', 'dawn-edge-production.service', 'dawn-edge-production.timer', 'edge/controller.py', 'edge/decisions.json', 'edge/ownership.json', 'edge/release.py', 'edge/retired.json', 'edge/runtime.py', 'edge/sites.py', 'edge/transaction.py', 'fifth_scope.py', 'install-edge.py', 'install_integration.py', 'route-nginx.conf', 'route-scope.json', 'route_authority.py', 'route_core_v3.py', 'route_generation_v3.py', 'route_handoff.py', 'route_local.py', 'route_local_v3.py', 'route_mount_contract_v3.py', 'route_runtime.py', 'route_scope_migration.py', 'route_store.py', 'update.py', 'update_contract.py'])
 REPO='AngeliqueDawnbringer/techshiftab'; CHANNEL='ghcr.io/angeliquedawnbringer/techshift-web-release:production'
 CARRIER=CHANNEL.rsplit(':',1)[0]
 OLD='bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c'
@@ -38,7 +41,30 @@ PINS={
 'stack/init.sh':'780378494aa4e493e0d8c289f70847555f7900ffa252453e22da5ad16ea994b0',
 'stack/media.sql':'ecf715d9e3676718b55cb0c2192f265e5036d660d64331e512fa3854a856de0d',
 'stack/schema.sql':'22e432c5d929c442f9f033c7567149fbd076af81213af950f20443ef76d928c9'}
+# Independently verified protected signed sources 141.1 and 142.1.
+# 142.1 is the target exact source; no runtime image pull.
+PRIOR_SITE='686170b0faf7ac7eb70da82b67673eeb42b2f03a4282b6c4aae89f52632679f5'
+TARGET_SITE='fa61fb09e7910bb2e8a60dfe475071ca23675a1793a04de96abdf5db035464f1'
+TARGET_PINS=dict(PINS,**{'deploy/data.yaml':'81043595bc63f96a0042d0a43a98601f6b419d1d2ded5e87c34d2e55b3891a60','deploy/slot.yaml':'ce375feb7d0654d3e1910fac5e21e79a16830f77f267f78d70e4b66ef3222cb5'})
+PROFILE_NAMES=('data.yaml','slot.yaml','site.py')
+PROFILE_INTENT='controller-source-upgrade-intent.json'
 ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8','DOCKER_CONFIG':str(ETC),'DOCKER_HOST':'unix:///var/run/docker.sock'}
+DIAGNOSTIC_LEVEL='normal'
+CURRENT_STAGE='ENTRY'
+STAGE_WHY={'ENTRY':'Validate the explicit source-only upgrade invocation.','LOCKS':'Verify existing local source custody and exclusive application lock.','PAUSED':'Verify the owner-controlled timer and service are paused.','RECOVERY':'Restore only an exact interrupted source-profile transaction.','INCUMBENT':'Authenticate the current installed files, state and Edge source.','SIGNED_TARGET':'Pull only the signed release carrier and authenticate its exact source profile.','COMPATIBILITY':'Verify current and new controllers against the same active and retained runtime.','FINAL_PRECHECK':'Repeat current source, exact carrier, local state and runtime authority proofs.','SOURCE_PROFILE':'Install only the authenticated source and templates with a durable rollback intent.','FINAL_READBACK':'Reverify exact installed profile, runtime and source before committing.','COMPLETE':'Verify source migration completed without role, database or timer action.'}
+def stage(name):
+    global CURRENT_STAGE
+    need(name in STAGE_WHY);CURRENT_STAGE=name
+    try:
+        print('TECHSHIFT_SOURCE_STAGE '+name+': '+STAGE_WHY[name],file=sys.stderr,flush=True)
+        if DIAGNOSTIC_LEVEL!='normal':print('TECHSHIFT_SOURCE_DETAIL mode='+DIAGNOSTIC_LEVEL+' stage='+name,file=sys.stderr,flush=True)
+    except OSError:pass # diagnostics must not change operation result
+def diagnostic_flags(argv):
+    need(argv in ([],['--verbose'],['--debug']))
+    return argv[0][2:] if argv else 'normal'
+def failure_summary(exc):
+    kind=type(exc).__name__ if type(exc) in (ValueError,RuntimeError,FileNotFoundError,PermissionError,BlockingIOError,OSError,subprocess.TimeoutExpired) else 'Exception'
+    return 'HOLD_TECHSHIFT_SOURCE; stage='+CURRENT_STAGE+(' class='+kind if DIAGNOSTIC_LEVEL=='debug' else '')+'; no role or timer action'
 def need(ok):
     if not ok:raise ValueError('exact existing TechShift updater migration proof unavailable')
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -80,7 +106,8 @@ def verify_signature(payload,sig,key):
         run(['/usr/bin/openssl','pkeyutl','-verify','-rawin','-pubin','-inkey',str(root/'key'),'-in',str(root/'payload'),'-sigfile',str(root/'signature')])
 def order(v):
     need(type(v) is list and len(v)==2 and all(type(x) is int and x>0 for x in v));return v
-def signed_bundle(labels,key,previous,now,verify=verify_signature):
+def signed_bundle(labels,key,previous,now,verify=verify_signature,*,target=False):
+    pins=TARGET_PINS if target else PINS;site=TARGET_SITE if target else NEW
     need(type(labels) is dict and labels.get('org.opencontainers.image.source')=='https://github.com/'+REPO)
     def decode(name,cap):
         v=labels.get(name);need(type(v) is str and 0<len(v)<=4*((cap+2)//3));b=base64.b64decode(v,validate=True);need(0<len(b)<=cap);return b
@@ -92,10 +119,10 @@ def signed_bundle(labels,key,previous,now,verify=verify_signature):
     images=v.get('images');need(type(images) is list and len(images)==2 and all(image(x) for x in images+[v.get('cache')]) and len(set(images+[v['cache']]))==3)
     bundle=decode('eu.techshift.updater',32768);need(digest(v.get('updater')) and sha(bundle)==v['updater'])
     with gzip.GzipFile(fileobj=io.BytesIO(bundle)) as f:raw=f.read(262145)
-    need(0<len(raw)<=262144);files=parse(raw);need(type(files) is dict and set(files)==set(PINS)|{'deploy/site.py'})
+    need(0<len(raw)<=262144);files=parse(raw);need(type(files) is dict and set(files)==set(pins)|{'deploy/site.py'})
     need(all(type(b) is str for b in files.values()))
-    files={k:b.encode() for k,b in files.items()};need(all(sha(files[k])==h for k,h in PINS.items()) and sha(files['deploy/site.py'])==NEW)
-    return v,files['deploy/site.py']
+    files={k:b.encode() for k,b in files.items()};need(all(sha(files[k])==h for k,h in pins.items()) and sha(files['deploy/site.py'])==site)
+    return (v,{P(k).name:files[k] for k in ('deploy/data.yaml','deploy/slot.yaml','deploy/site.py')}) if target else (v,files['deploy/site.py'])
 def installed():
     values={}
     for name,pin in PINS.items():
@@ -103,8 +130,9 @@ def installed():
         if name=='install-updater.sh':continue
         path=(UNIT if name.endswith(('.service','.timer')) else BASE)/name
         data=read(path,262144,0o755 if name=='init.sh' else 0o644)
-        need(sha(data)==pin);values[path]=data
-    site=BASE/'site.py';values[site]=read(site,262144,0o644);need(sha(values[site]) in (OLD,NAMING,NEW))
+        need(sha(data) in (pin,TARGET_PINS.get('deploy/'+name,pin)));values[path]=data
+    site=BASE/'site.py';values[site]=read(site,262144,0o644);need(sha(values[site]) in (OLD,NAMING,NEW,PRIOR_SITE,TARGET_SITE))
+    profile_class({name:sha(values[BASE/name]) for name in PROFILE_NAMES})
     for path,cap,mode in ((D/'state.json',262144,0o600),(ETC/'route.conf',32768,0o644),(ETC/'public.pem',1024,None)):
         values[path]=read(path,cap,mode)
     # Check existing credential metadata only; never read or export its value.
@@ -113,7 +141,7 @@ def installed():
     return values,credential_identity(st)
 def edge_source():
     # This one-time owner migration is pinned to the exact independently
-    # verified source-only Edge #22 installation, not merely an old gateway.
+    # verified current source-only Edge #62 installation, not merely an old gateway.
     # The permanent app controller remains compatible with later signed Edge
     # source releases; the actual stable typed route proof remains mandatory.
     raw=read(EDGE_SOURCE_BASE/'source-manifest.json',262144,0o600)
@@ -141,7 +169,7 @@ def carrier_read():
     exact=parse(run(['/usr/bin/docker','image','inspect',refs[0]]));need(type(exact) is list and len(exact)==1 and exact[0]['Id']==row['Id'] and exact[0]['Config']['Labels']==row['Config']['Labels'])
     return refs[0],row['Id'],row['Config']['Labels']
 def validate_runtime(s,code,lock_fd,fence):
-    need(sha(code)==NEW)
+    need(sha(code) in (NEW,PRIOR_SITE,TARGET_SITE))
     # Use only already authenticated exact source, never reread another executable.
     mod=types.ModuleType('reviewed_techshift_controller');mod.__file__=str(BASE/'site.py')
     exec(compile(code,mod.__file__,'exec'),mod.__dict__)
@@ -156,24 +184,85 @@ def sync_dir(path):
     fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:os.fsync(fd)
     finally:os.close(fd)
-def replace_code(old,code):
-    need(sha(old) in (OLD,NAMING) and sha(code)==NEW)
-    site=BASE/'site.py';backup=D/('site.py.pre-edge-route-'+sha(old)[:16])
-    if backup.exists():need(read(backup,262144,0o600)==old)
-    else:
-        with os.fdopen(os.open(backup,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as f:
-            f.write(old);f.flush();os.fsync(f.fileno())
-        sync_dir(D)
+def profile_class(pins):
+    need(type(pins) is dict and set(pins)==set(PROFILE_NAMES))
+    old={name:PINS['deploy/'+name] for name in PROFILE_NAMES if name!='site.py'}
+    new={name:TARGET_PINS['deploy/'+name] for name in PROFILE_NAMES if name!='site.py'}
+    if pins['site.py']==NEW and all(pins[k]==v for k,v in old.items()):return 'legacy'
+    if pins['site.py']==PRIOR_SITE and all(pins[k]==v for k,v in new.items()):return 'prior'
+    if pins['site.py']==TARGET_SITE and all(pins[k]==v for k,v in new.items()):return 'current'
+    need(False) # mixed/non-reviewed installed profile is never inferred safe
+def write_exact(path,old,code,mode=0o644):
     temp=None
     try:
-        with tempfile.NamedTemporaryFile(dir=BASE,prefix='.site-upgrade-',delete=False) as f:
-            temp=P(f.name);os.fchmod(f.fileno(),0o644);f.write(code);f.flush();os.fsync(f.fileno())
-        need(read(site,262144,0o644)==old and read(temp,262144,0o644)==code)
-        os.replace(temp,site);temp=None
-        sync_dir(BASE)
-        need(read(site,262144,0o644)==code)
+        with tempfile.NamedTemporaryFile(dir=path.parent,prefix='.site-upgrade-',delete=False) as f:
+            temp=P(f.name);os.fchmod(f.fileno(),mode);f.write(code);f.flush();os.fsync(f.fileno())
+        need(read(path,262144,mode)==old and read(temp,262144,mode)==code)
+        os.replace(temp,path);temp=None;sync_dir(path.parent)
+        need(read(path,262144,mode)==code)
     finally:
         if temp is not None:temp.unlink(missing_ok=True)
+def write_new(path,raw):
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as f:
+        f.write(raw);f.flush();os.fsync(f.fileno())
+    sync_dir(path.parent);need(read(path,262144,0o600)==raw)
+def profile_bytes():
+    return {name:read(BASE/name,262144,0o644) for name in PROFILE_NAMES}
+def profile_hashes(values):
+    return {name:sha(values[name]) for name in PROFILE_NAMES}
+def profile_backup(name,digest):
+    need(name in PROFILE_NAMES and isinstance(digest,str) and re.fullmatch('[a-f0-9]{64}',digest))
+    return D/('source-profile-'+name+'-'+digest)
+def finish_profile_intent(raw,expected,fence):
+    # The unlink is not proof of durable completion. Any failure after it
+    # restores the exact original sticky intent without overwriting foreign
+    # state, so a later invocation cannot infer completion from absence.
+    intent=D/PROFILE_INTENT
+    fence();paused();need(profile_bytes()==expected and read(intent,4096,0o600)==raw)
+    try:
+        intent.unlink();sync_dir(D);fence();paused();need(profile_bytes()==expected and not intent.exists() and not intent.is_symlink())
+    except BaseException:
+        if not intent.exists() and not intent.is_symlink():write_new(intent,raw)
+        else:need(read(intent,4096,0o600)==raw)
+        raise
+
+
+def recover_profile(fence):
+    # A previous interrupted source-only migration is resolved back to the
+    # exact old source profile under the same app lock and paused timer.
+    intent=D/PROFILE_INTENT
+    if not intent.exists() and not intent.is_symlink():return
+    raw=read(intent,4096,0o600);v=parse(raw)
+    need(type(v) is dict and set(v)=={'schema','old','new'} and v['schema']=='techshift-source-profile-v1')
+    need(profile_class(v['old']) in ('legacy','prior') and profile_class(v['new'])=='current')
+    before=profile_bytes();now=profile_hashes(before)
+    need(all(now[n] in (v['old'][n],v['new'][n]) for n in PROFILE_NAMES))
+    old={n:read(profile_backup(n,v['old'][n]),262144,0o600) for n in PROFILE_NAMES}
+    need(profile_hashes(old)==v['old'])
+    for n in reversed(PROFILE_NAMES):
+        fence();paused()
+        if before[n]!=old[n]:write_exact(BASE/n,before[n],old[n])
+    fence();paused();need(profile_bytes()==old and read(intent,4096,0o600)==raw)
+    finish_profile_intent(raw,old,fence)
+def replace_profile(old,new,fence,verify_final=lambda:None):
+    need(profile_class(profile_hashes(old)) in ('legacy','prior') and profile_class(profile_hashes(new))=='current')
+    intent=D/PROFILE_INTENT
+    need(not intent.exists() and not intent.is_symlink() and profile_bytes()==old)
+    for n in PROFILE_NAMES:
+        path=profile_backup(n,sha(old[n]))
+        if path.exists() or path.is_symlink():need(read(path,262144,0o600)==old[n])
+        else:write_new(path,old[n])
+    raw=json.dumps({'schema':'techshift-source-profile-v1','old':profile_hashes(old),'new':profile_hashes(new)},sort_keys=True,separators=(',',':')).encode()
+    write_new(intent,raw)
+    try:
+        for n in PROFILE_NAMES:
+            fence();paused();need(read(intent,4096,0o600)==raw)
+            if old[n]!=new[n]:write_exact(BASE/n,old[n],new[n])
+        fence();paused();need(profile_bytes()==new and read(intent,4096,0o600)==raw)
+        verify_final();fence();paused();need(profile_bytes()==new and read(intent,4096,0o600)==raw)
+    except Exception:
+        recover_profile(fence);raise
+    finish_profile_intent(raw,new,fence)
 def paused():
     # The owner controls activation timers. No enable/disable/start/stop is
     # performed here; require the separately authorized pause to be in place.
@@ -182,41 +271,59 @@ def paused():
         need(value.strip()==b'inactive')
 
 def upgrade():
-    need(os.geteuid()==0);os.umask(0o077)
+    stage('LOCKS');need(os.geteuid()==0);os.umask(0o077)
     for p in (BASE,D,ETC,UNIT):ancestor(p)
     lock=D/'update.lock';st=lock.lstat()
     need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600)
     with os.fdopen(os.open(lock,os.O_RDWR|os.O_NOFOLLOW),'rb') as held:
         fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
         def fence():need(oid(st)==oid(os.fstat(held.fileno()))==oid(lock.lstat()))
-        fence();paused();before,credential=installed();s=state_from(before[D/'state.json']);edge_before=edge_source()
+        fence();stage('PAUSED');paused();stage('RECOVERY');recover_profile(fence);stage('INCUMBENT');before,credential=installed();s=state_from(before[D/'state.json']);edge_before=edge_source()
         # Only the existing normal channel carrier is pulled, never role images.
-        run(['/usr/bin/docker','pull',CHANNEL],timeout=300)
+        stage('SIGNED_TARGET');run(['/usr/bin/docker','pull',CHANNEL],timeout=300)
         carrier,config,labels=carrier_read()
-        v,code=signed_bundle(labels,before[ETC/'public.pem'],s['order'],int(time.time()))
-        proofs=validate_runtime(s,code,held.fileno(),fence)
-        fence();paused();need(installed()==(before,credential) and carrier_read()==(carrier,config,labels) and edge_source()==edge_before)
-        signed_bundle(labels,before[ETC/'public.pem'],s['order'],int(time.time()))
+        v,profile=signed_bundle(labels,before[ETC/'public.pem'],s['order'],int(time.time()),target=True)
+        code=profile['site.py'];old={n:before[BASE/n] for n in PROFILE_NAMES}
+        # Prove actual incumbent and target code compatibility against the
+        # unchanged runtime before replacing any local source/profile file.
+        stage('COMPATIBILITY');proofs=validate_runtime(s,old['site.py'],held.fileno(),fence)
+        need(validate_runtime(s,code,held.fileno(),fence)==proofs)
+        stage('FINAL_PRECHECK');fence();paused();need(installed()==(before,credential) and carrier_read()==(carrier,config,labels) and edge_source()==edge_before)
+        need(signed_bundle(labels,before[ETC/'public.pem'],s['order'],int(time.time()),target=True)==(v,profile))
         need(validate_runtime(s,code,held.fileno(),fence)==proofs)
         fence();paused();need(installed()==(before,credential) and carrier_read()==(carrier,config,labels) and edge_source()==edge_before)
-        old=before[BASE/'site.py']
-        if sha(old) in (OLD,NAMING):replace_code(old,code)
-        else:need(old==code)
-        expected=dict(before);expected[BASE/'site.py']=code
-        fence();paused();need(installed()==(expected,credential) and edge_source()==edge_before)
+        expected=dict(before);expected.update({BASE/n:b for n,b in profile.items()})
+        def final():
+            stage('FINAL_READBACK');fence();paused();need(installed()==(expected,credential) and edge_source()==edge_before and carrier_read()==(carrier,config,labels))
+            need(validate_runtime(s,code,held.fileno(),fence)==proofs)
+            fence();paused();need(installed()==(expected,credential) and edge_source()==edge_before)
+        stage('SOURCE_PROFILE')
+        if profile_class(profile_hashes(old)) in ('legacy','prior'):replace_profile(old,profile,fence,final)
+        else:need(old==profile);final()
         sync_dir(BASE);need(read(BASE/'site.py',262144,0o644)==code)
-    print('TechShift signed controller verified and installed; running slots unchanged. Timer remains paused. Resume only after the owner-approved shared Edge routing handoff is verified.')
+    stage('COMPLETE');print('TechShift signed controller verified and installed; running slots unchanged. Timer remains paused. Resume only after the owner-approved shared Edge routing handoff is verified.')
 if __name__=='__main__':
-    try:upgrade()
-    except Exception:raise SystemExit('TechShift controller upgrade held. No slot action requested; recheck current controller digest before retry.') from None
+    try:
+        DIAGNOSTIC_LEVEL=diagnostic_flags(sys.argv[1:]);stage('ENTRY');upgrade()
+    except Exception as exc:raise SystemExit(failure_summary(exc)) from None
 PYUPGRADE
 fi
-[[ $# == 2 && $1 == --der ]] || die 'Use bash ts.sh --der "$K" with the WSL public key.'
+[[ $# -ge 2 && $# -le 3 && $1 == --der ]] || die 'Use bash ts.sh --der "$K" [--verbose|--debug] with the WSL public key.'
+level=normal
+if [[ $# = 3 ]]; then
+    case "$3" in --verbose) level=verbose ;; --debug) level=debug ;; *) die 'Invalid diagnostic flag.' ;; esac
+fi
+stage() {
+    printf 'TECHSHIFT_INSTALL_STAGE %s: %s\n' "$1" "$2" >&2 || :
+    if [[ $level != normal ]]; then printf 'TECHSHIFT_INSTALL_DETAIL mode=%s stage=%s\n' "$level" "$1" >&2 || :; fi
+}
+stage CLEAN_PREFLIGHT 'Verify a new installation has no existing local deployment state.'
 [[ $2 =~ ^MCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=$ ]] || die 'Expected a Base64 Ed25519 public key from WSL.'
 etc=/etc/techshift-web-production
 for path in "$etc" /opt/techshift-web-production /var/lib/techshift-web-production /etc/systemd/system/techshift-web-production.{service,timer}; do
     [[ ! -e $path && ! -L $path ]] || die "Existing installation at $path. Stop for review."
 done
+stage TOOLS 'Verify required local tools and supported Docker/Compose.'
 for tool in docker curl nginx openssl python3 systemctl; do command -v "$tool" >/dev/null || die "Missing $tool"; done
 [[ $(uname -m) == x86_64 ]] || die 'Requires amd64'
 python3 -I -c 'import sys; sys.exit(sys.version_info < (3,10))' || die 'Requires Python 3.10+'
@@ -245,9 +352,11 @@ echo
 [[ -n $pat && $pat != github_pat_* ]] || die 'Use a classic package pull token.'
 printf '%s\n' "$pat" | docker login ghcr.io -u "$username" --password-stdin
 unset pat
+stage SIGNED_CHANNEL 'Fetch only the signed TechShift release carrier.'
 channel=ghcr.io/angeliquedawnbringer/techshift-web-release:production
 docker pull "$channel" || die 'Check package access and the signed Drone1 release. No updater installed.'
 docker image inspect --format '{{json .Config.Labels}}' "$channel" >labels.json
+stage SIGNED_PACKAGE 'Authenticate the release and exact bootstrap file set before installation.'
 python3 -I - <<'PY'
 import base64,gzip,hashlib,io,json,re,subprocess,time
 from pathlib import Path
@@ -298,19 +407,23 @@ for name in paths:
     path.write_bytes(files[name].encode())
 print('Verified TechShift updater from',v['sha'])
 PY
-# Select one of two separately reviewed exact updater byte identities.
-# The other ten payload pins are unchanged. This is first-install only.
+# Select only a complete separately reviewed exact profile. Legacy and
+# current file sets never mix; no historical installed state is consulted.
 site_pin=$(sha256sum -- deploy/site.py)
 case "$site_pin" in
-    'bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c  deploy/site.py'|'a2a36a34d1a811c9d7e62def536ee244b4b048d64d791b9ba35ac934c8b6844d  deploy/site.py') ;;
+    'bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c  deploy/site.py'|'a2a36a34d1a811c9d7e62def536ee244b4b048d64d791b9ba35ac934c8b6844d  deploy/site.py')
+        data_pin='84d4e0a6a731acfbd38217a9723a98b81e1dd4248f0e1d1edeac8b43d1e60407'
+        slot_pin='c74f8c82429e61afdf74854be56e61291ab095adc704e180b77bcb75d0e947a1' ;;
+    '686170b0faf7ac7eb70da82b67673eeb42b2f03a4282b6c4aae89f52632679f5  deploy/site.py'|'fa61fb09e7910bb2e8a60dfe475071ca23675a1793a04de96abdf5db035464f1  deploy/site.py')
+        data_pin='81043595bc63f96a0042d0a43a98601f6b419d1d2ded5e87c34d2e55b3891a60'
+        slot_pin='ce375feb7d0654d3e1910fac5e21e79a16830f77f267f78d70e4b66ef3222cb5' ;;
     *) die 'Unreviewed TechShift updater identity.' ;;
 esac
+stage PROFILE 'Verify the exact corresponding signed controller and template profile.'
 {
 cat <<'PINS'
-84d4e0a6a731acfbd38217a9723a98b81e1dd4248f0e1d1edeac8b43d1e60407  deploy/data.yaml
 c7d6ef75f94f55930bb68a436e5b425e792d9a045a6ca88d11be05dc2b09a2f3  deploy/install-updater.sh
 9da74e1d0c93c85184858dcaff1b3a68ac534d17e409c6472bcb7a93bf33ccaa  deploy/settings.json
-c74f8c82429e61afdf74854be56e61291ab095adc704e180b77bcb75d0e947a1  deploy/slot.yaml
 3be66f18cfcc45d4bf8ad964580e026377e117bec555de716e40514f956d1417  deploy/techshift-web-production.service
 b4029348b9bfa84624c03d0fc316980fce4e65a4f7f68959c077243da27d3f0a  deploy/techshift-web-production.timer
 ff8c5945d3bf1df4e1ba2a90496976629a12d99d0f62cf6c2eb0bed2d75d7531  stack/feed.sql
@@ -318,6 +431,8 @@ ff8c5945d3bf1df4e1ba2a90496976629a12d99d0f62cf6c2eb0bed2d75d7531  stack/feed.sql
 ecf715d9e3676718b55cb0c2192f265e5036d660d64331e512fa3854a856de0d  stack/media.sql
 22e432c5d929c442f9f033c7567149fbd076af81213af950f20443ef76d928c9  stack/schema.sql
 PINS
+printf '%s  deploy/data.yaml\n' "$data_pin"
+printf '%s  deploy/slot.yaml\n' "$slot_pin"
 printf '%s\n' "$site_pin"
 } | sha256sum --strict -c -
 python3 -I - <<'PYCONFIG'
@@ -326,6 +441,7 @@ from pathlib import Path
 if not json.loads(Path('config.json').read_bytes()).get('auths',{}).get('ghcr.io',{}).get('auth'):
     raise SystemExit('Missing dedicated GHCR credential. Check Docker credential helper configuration.')
 PYCONFIG
+stage INSTALL_SOURCE 'Install only the verified new controller files and dedicated local configuration.'
 /bin/bash deploy/install-updater.sh "$work/public.pem"
 install -m 600 config.json "$etc/config.json"
 echo 'GHCR pull credentials installed for TechShift only. Next step is updater check.'
