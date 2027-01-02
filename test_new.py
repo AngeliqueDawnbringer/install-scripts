@@ -761,4 +761,5 @@ from test_api_normal_successor import NormalSuccessor
 from test_api_normal_settled_successor import NormalSettledSuccessor
 from test_api_normal_independent_successor import NormalIndependentSuccessor
 from test_app_lock_defer_source import AppLockDeferSource
+from test_app_source_independent import AppSourceIndependent
 if __name__=='__main__': unittest.main()
