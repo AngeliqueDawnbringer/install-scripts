@@ -56,7 +56,7 @@ class AppLockDeferSource(unittest.TestCase):
                     def guard():fence();assert not l.exists(root/'app-lock-defer-source-intent.json');assert l.read(dst)==new
                     mod={'AppWriterBusy':BlockingIOError,'route_acquire':acquire,'route_release_locks':release,'route_fence':fence,'source_adoption_read':lambda p,mode:l.read(p),'route_id':lambda x:isinstance(x,str) and len(x)==64,'route_signed':lambda s,x:({'slot':x},None),'tick':lambda action:calls.append(action),'lock_defer_source_guard':guard}
                     scope=dict(self.m['SOURCES']);scope[app]=(actual,newsha,name)
-                    with patch.dict(self.m['SOURCES'],scope),patch.dict(self.m,edge_source=lambda *_:None):
+                    with patch.dict(self.m['SOURCES'],scope),patch.dict(self.m,edge_source=lambda *_:None,acquire_source_locks=lambda m,*_:m['route_acquire']()):
                         if mode=='foreign':
                             with self.assertRaises(RuntimeError):self.m['commission'](app,new,l,legacy,mod,b'')
                             self.assertEqual(l.changed,[]);continue
@@ -142,4 +142,49 @@ class AppLockDeferSource(unittest.TestCase):
                     with a.open('rb') as first:fcntl.flock(first,fcntl.LOCK_EX|fcntl.LOCK_NB)
                     self.assertEqual(n['EDGE_LOCKS'],())
                 n['route_acquire']();n['route_fence']();n['route_release_locks']()
+    def test_source_retry_actual_flock_and_custody(self):
+        # Same actual package lock functions, disposable root projection.
+        class RootStat:
+            def __init__(self,x):self.x=x
+            def __getattr__(self,k):return 0 if k in ('st_uid','st_gid') else getattr(self.x,k)
+        class P:
+            def __init__(self,p):self.p=p
+            def __fspath__(self):return str(self.p)
+            def lstat(self):return RootStat(self.p.lstat())
+        class O:
+            def __getattr__(self,k):return (lambda fd:RootStat(os.fstat(fd))) if k=='fstat' else getattr(os,k)
+        names={'require','route_lock_ident','route_fence','AppWriterBusy','route_acquire','route_release_locks'}
+        for name in ('web-update.py','roll.py'):
+            for outcome in ('clear','deadline','source-drift','inode-drift','unexpected'):
+                with self.subTest(name=name,outcome=outcome),tempfile.TemporaryDirectory() as d,contextlib.redirect_stdout(io.StringIO()) as output:
+                    a,b=[Path(d)/x for x in ('a','b')]
+                    for p in (a,b):p.touch(mode=0o600)
+                    tree=ast.parse(self.rows[name]);n=dict(os=O(),fcntl=fcntl,stat=stat,errno=errno,EDGE_LOCKS=(),APP_LOCK_PATHS=(P(a),P(b)))
+                    exec(compile(ast.Module(body=[x for x in tree.body if getattr(x,'name','') in names],type_ignores=[]),name,'exec'),n)
+                    src=[b'exact predecessor'];clock=[0.0];delays=[]
+                    with b.open('rb') as held:
+                        fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        def sleep(delay):
+                            self.assertEqual(n['EDGE_LOCKS'],())
+                            with a.open('rb') as subset:fcntl.flock(subset,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                            delays.append(delay);clock[0]+=delay
+                            if outcome=='clear' and len(delays)==2:fcntl.flock(held,fcntl.LOCK_UN)
+                            if outcome=='source-drift':src[0]=b'foreign source'
+                            if outcome=='inode-drift':b.rename(b.with_suffix('.old'));b.touch(mode=0o600)
+                        if outcome=='unexpected':
+                            def unexpected():raise PermissionError(errno.EACCES,'unexpected')
+                            n['route_acquire']=unexpected
+                        with patch.object(self.m['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(self.m['time'],'sleep',side_effect=sleep):
+                            fn=lambda:self.m['acquire_source_locks'](n,lambda:src[0],(hashlib.sha256(b'exact predecessor').hexdigest(),))
+                            if outcome=='clear':fn();n['route_fence']();n['route_release_locks']();self.assertEqual(delays,[10,20]);self.assertIn('retry_seconds=20',output.getvalue())
+                            elif outcome=='deadline':
+                                with self.assertRaises(self.m['SourceBusy']):fn()
+                                self.assertEqual(sum(delays),300);self.assertEqual(delays[:3],[10,20,30])
+                            elif outcome=='unexpected':
+                                with self.assertRaises(PermissionError):fn()
+                                self.assertEqual(delays,[])
+                            else:
+                                with self.assertRaises(RuntimeError) as caught:fn()
+                                self.assertNotIsInstance(caught.exception,self.m['SourceBusy']);self.assertEqual(delays,[10])
+                    self.assertEqual(n['EDGE_LOCKS'],())
 if __name__=='__main__':unittest.main()
