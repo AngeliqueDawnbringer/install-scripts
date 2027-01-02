@@ -56,11 +56,48 @@ class ArchiveHealth(unittest.TestCase):
         run.side_effect=[cid+'\n'+'b'*64]
         self.assertIn('UNKNOWN',h.container_evidence('cache')['state'])
 
+    def test_incomplete_success_responses(self):
+        import json
+        archive,latest,page,all_posts=[path for label,path in h.ROUTES]
+        html=b'Article archive /api/articles/page/1?size=all</html>'
+        self.assertIsNone(h.response_failure(archive,html))
+        self.assertTrue(h.response_failure(archive,html[:-2]))
+        cards=[dict(url=f'/blog/{i}/sample/') for i in range(1,52)]
+        def body(rows,total=51):
+            return json.dumps(dict(items=[dict(cards=rows,total=total)])).encode()
+        def home(rows, later=(), more=None):
+            return json.dumps(dict(items=[dict(cards=rows, additional=list(later),
+              more=(len(rows)+len(later)>3) if more is None else more)])).encode()
+        self.assertIsNone(h.response_failure(page,body(cards[:50])))
+        self.assertIsNone(h.response_failure(all_posts,body(cards)))
+        for count in range(1,10):
+            self.assertIsNone(h.response_failure(latest,home(cards[:min(5,count)],cards[5:count])))
+        for path,raw in [(page,body(cards)),(page,body(cards[:49])),(all_posts,body(cards[:50])),
+                         (all_posts,body(cards[:1],True)),(latest,home(cards[:1]*2)),
+                         (latest,home([None])),(latest,home([])),(latest,b'{}'),(latest,b'[]'),
+                         (latest,b'private'),(latest,b'\xff'),(latest,b'{"items":[null]}'),
+                         (latest,home(cards[:6])),(latest,home(cards[:5],cards[5:10])),
+                         (latest,home(cards[:4],cards[4:5])),(latest,home(cards[:5],cards[:1])),
+                         (latest,home(cards[:5],more=False)),(latest,home(cards[:1],more=True)),
+                         (latest,home(cards[:5],more=1)),(latest,body(cards[:5])),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/"}],"total":1,"total":1}]}'),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/","url":"/blog/15/linux/"}],"total":1}]}'),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/","x":NaN}],"total":1}]}'),
+                         (page,b'{"items":[{"cards":[{"url":"/blog/14/linux/","x":1e309}],"total":1}]}')]:
+            with self.subTest(path=path,raw=raw[:80]):
+                reason=h.response_failure(path,raw)
+                self.assertTrue(reason)
+                self.assertNotIn('private',reason)
+        with self.assertRaises(ValueError):
+            h.response_failure('https://example.test',b'{}')
+
     @patch.object(h.http.client,'HTTPConnection')
     def test_probe_classification(self, factory):
         conn=factory.return_value
         response=conn.getresponse.return_value
-        for code,cache,body,expected in [(200,'HIT',b'',None),(503,'unknown private',b'Site temporarily unavailable.','application format'),
+        for code,cache,body,expected in [
+                (200,'MISS',b'{"items":[{"cards":[{"url":"/blog/14/linux/"}],"total":1}]}',None),
+                (200,'HIT',b'','invalid feed JSON'),(503,'unknown private',b'Site temporarily unavailable.','application format'),
                                          (503,'BYPASS',b'password=private','other response')]:
             response.status=code;response.getheader.return_value=cache;response.read.return_value=body
             result=h.probe('/api/articles/page/1?size=all')
@@ -86,5 +123,26 @@ class ArchiveHealth(unittest.TestCase):
         self.assertIn('show-all feed',out.getvalue())
         self.assertEqual(probe.call_count,4)
         self.assertEqual(container.call_count,2)
+
+
+class FixtureAllocatorTransport(unittest.TestCase):
+    def test_exact_offline_disposable_socket_transport(self):
+        import pathlib, subprocess, sys
+        script = pathlib.Path(__file__).resolve().parent / 'fixture-allocator' / 'test_transport_native.py'
+        result = subprocess.run([sys.executable, '-I', '-B', str(script)], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, 'disposable AF_UNIX transport failed')
+        self.assertIn(b'Ran 6 tests', result.stdout)
+        self.assertIn(b'OK', result.stdout)
+
+class FixtureCommissionSource(unittest.TestCase):
+    def test_exact_embedded_package_and_state_machine(self):
+        import pathlib, subprocess, sys
+        script = pathlib.Path(__file__).resolve().parent / 'fixture-allocator' / 'commission' / 'test_package.py'
+        result = subprocess.run([sys.executable, '-I', '-B', str(script)], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, 'commission source/package regression failed')
+        self.assertIn(b'Ran 2 tests', result.stdout)
+        self.assertIn(b'OK', result.stdout)
 
 if __name__=='__main__':unittest.main()

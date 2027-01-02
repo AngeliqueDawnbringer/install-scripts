@@ -1,0 +1,21 @@
+[Service]
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I -B /opt/dawn-edge-fixture-allocator/service_runtime.py
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+TemporaryFileSystem=/srv:ro /run:ro
+BindPaths=/srv/dawn-edge-fixture-leases
+BindReadOnlyPaths=/run/dawn-edge-fixture-allocator
+InaccessiblePaths=-/etc/shadow -/etc/gshadow
+ReadWritePaths=/srv/dawn-edge-fixture-leases /var/lib/dawn-edge-fixture-ledger
+ReadOnlyPaths=/etc/dawn-edge-fixture-allocator
+UMask=0077
