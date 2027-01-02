@@ -10,7 +10,7 @@ A successful `api --receive-check-normal` result is evidence of the exact observ
 
 ## Explicit operator action
 
-Only after this reviewed installer is published on protected main, verify the downloaded `install-app-route.sh` against the immutable published commit and its published SHA-256 registry. The exact proposed wrapper for this decision has SHA-256 `308c3e5579a31c602bd0f064e88258ff3c524c1f1924727cc47a5f509dfdcac3`. Do not execute a draft or an unverified download.
+Only after this reviewed installer is published on protected main, verify the downloaded `install-app-route.sh` against the immutable published commit and its published SHA-256 registry. The exact proposed wrapper for this decision has SHA-256 `be09d4018d4d24d6b7b2a15c231d1e8c4639a5410b15ae2d1662877b38ce7523`. Do not execute a draft or an unverified download.
 
 The explicit owner-local source commissioning command is:
 
@@ -18,7 +18,7 @@ The explicit owner-local source commissioning command is:
 sudo bash install-app-route.sh api --commission-normal --debug
 ```
 
-Normal invocation and `--verbose` are also supported. Debug reports bounded stages and categories, not raw credentials or inspection output. A missing canonical lock holds; it is not permission to create or replace locks or retry an unrelated failure. The mutation path takes four existing app lock open file descriptions once per fenced stage; the separate read-only retry policy does not confer mutation retry authority.
+Normal invocation and `--verbose` are also supported. Debug reports bounded stages and categories, not raw credentials or inspection output. A missing canonical lock holds; it is not permission to create or replace locks or retry an unrelated failure. Each of the three pre-mutation acquisitions (initial read-only preflight, post-prefetch read-only reproof, and final source transaction admission) waits only on genuine EAGAIN/EWOULDBLOCK from the actual nonblocking flock, with the established bounded 10-second linear backoff and 300-second budget per acquisition. Failed partial acquisitions release all acquired descriptors before waiting and re-attest canonical identity. Once final source transaction admission succeeds, keep the same four open file descriptions through the body and any necessary late recovery; never retry the body or replay recovery. An unsafe or replaced lock, permission failure, post-acquisition loss of custody or non-contention failure holds.
 
 The command authenticates the exact source package and signed release, uses strictly scoped immutable cache acquisition only if a successful exact digest inventory proves a target absent, and re-proves all local custody before staging. Under the retained locks it preserves the prior source, records durable intent, atomically replaces the controller source, records the committed source and completion witness, and validates the final source and lock identity before clearing intent. A late ambiguous failure remains held. Do not delete the intent, completion witness, or lock files, write placeholder markers, or initiate rollout after a hold. Preserve the prior source and exact local evidence for the supported recovery path.
 
