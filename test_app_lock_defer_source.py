@@ -87,7 +87,7 @@ class AppLockDeferSource(unittest.TestCase):
         def load(p,h,name):
             self_seen();calls.append(name)
             if name=='historical_adopter':
-                self.assertIs(sys.argv,argv);return b'',{'Local':L}
+                self.assertIs(sys.argv,argv);return b'',{'Local':L,'APP':self.legacy['APP']}
             self.assertEqual(sys.argv[1:],['jeanie']);return b'candidate',{}
         def commission(*a):
             self_seen();self.assertIs(sys.argv,argv);calls.append('commission');return 'SOURCE_ADOPTED'
@@ -216,8 +216,13 @@ class AppLockDeferSource(unittest.TestCase):
             root=Path(d);mark=root/'app-lock-defer-source-committed.json';body=dict(schema='app-lock-defer-source-direct-committed-v1',app='web',old_sha256=direct[0],new_sha256=direct[1],state_sha256='1'*64,edge_source_manifest_sha256=self.m['EDGE_SHA'],old_marker_sha256=None);mark.write_bytes(self.m['raw'](body))
             def require(ok,message):
                 if not ok:raise RuntimeError(message)
-            n=dict(Path=Path,D=root,route_fence=lambda:None,require=require,source_adoption_read=lambda p,mode:p.read_bytes() if p==mark else candidate,route_json=self.m['strict'],route_canonical=self.m['raw'],route_id=lambda x:isinstance(x,str) and len(x)==64,hashlib=hashlib)
-            exec(compile(ast.Module(body=fn,type_ignores=[]),'direct','exec'),n);n['lock_defer_source_guard']()
+            backup=[b'fixture direct prior']
+            class H:
+                def sha256(self,b):return type('Digest',(),{'hexdigest':lambda _:direct[0]})() if b==b'fixture direct prior' else hashlib.sha256(b)
+            n=dict(Path=Path,D=root,route_fence=lambda:None,require=require,source_adoption_read=lambda p,mode:p.read_bytes() if p==mark else backup[0] if '.before-lock-defer-' in p.name else candidate,route_json=self.m['strict'],route_canonical=self.m['raw'],route_id=lambda x:isinstance(x,str) and len(x)==64,hashlib=H())
+            exec(compile(ast.Module(body=fn,type_ignores=[]),'direct','exec'),n);n['lock_defer_source_guard']();backup[0]=b'foreign'
+            with self.assertRaises(RuntimeError):n['lock_defer_source_guard']()
+            backup[0]=b'fixture direct prior'
             for name in ('web-controller-source-committed.json','web-controller-source-intent.json','app-lock-defer-source-intent.json'):
                 p=root/name;p.symlink_to(root/'absent')
                 with self.assertRaises(RuntimeError):n['lock_defer_source_guard']()
@@ -256,4 +261,84 @@ class AppLockDeferSource(unittest.TestCase):
                         self.assertEqual(l.read(dst),new);self.assertTrue(l.exists(intent));self.assertEqual(self.m['strict'](l.read(intent))['schema'],'app-lock-defer-source-direct-intent-v1');self.assertFalse(l.exists(committed));l.crash=False
                     self.assertEqual(run(),'SOURCE_ADOPTED');self.assertEqual(run(),'SOURCE_ALREADY_CURRENT');v=self.m['strict'](l.read(committed));self.assertEqual(v['schema'],'app-lock-defer-source-direct-committed-v1');self.assertIsNone(v['old_marker_sha256']);self.assertEqual(v['old_sha256'],oldsha)
                     self.assertEqual(l.read(state),before);self.assertEqual(l.read(Path(dst).with_name(Path(dst).name+'.before-lock-defer-'+oldsha)),old);self.assertFalse(l.exists(marker));self.assertFalse(l.exists(prior_intent));self.assertFalse(l.exists(intent));self.assertEqual(l.changed,[str(dst)]);self.assertEqual(set(calls),{'blue','green','status'});self.assertEqual(locks,[])
+                    l.p(Path(dst).with_name(Path(dst).name+'.before-lock-defer-'+oldsha)).unlink()
+                    with self.assertRaises(FileNotFoundError):run()
+                    self.assertEqual(l.changed,[str(dst)])
+    def test_composed_main_family_selects_exact_direct_pin(self):
+        for app in ('jeanie','tino'):
+            for pin in (*self.m['DIRECT_FAMILY_OLD'],self.m['SOURCES'][app][0]):
+                with self.subTest(app=app,pin=pin),contextlib.redirect_stdout(io.StringIO()):
+                    direct=pin in self.m['DIRECT_FAMILY_OLD'];calls=[];argv=['fixture',app,'--debug'];oldmask=os.umask(0o077);os.umask(oldmask);oldbytes=b'fixture old source'
+                    class L:
+                        def read(self,p):return oldbytes if str(p)==self_outer.legacy['APP'][app][0] else b'edge'
+                    self_outer=self
+                    def load(p,h,name):
+                        if name=='historical_adopter':return b'',{'Local':L,'APP':self.legacy['APP']}
+                        selected=(pin,*self.m['DIRECT_FAMILY']) if direct else self.m['SOURCES'][app];self.assertEqual((p.name,h),(selected[2],selected[1]));self.assertEqual(sys.argv[1:],[app]);calls.append('candidate');return b'candidate',{}
+                    def commission(*a,**kw):self.assertIs(sys.argv,argv);self.assertEqual(kw,{'direct':True,'direct_old':pin} if direct else {});calls.append('commission');return 'SOURCE_ADOPTED'
+                    original_sha=self.m['sha']
+                    try:
+                        with patch.dict(os.environ,{},clear=True),patch.object(os,'geteuid',return_value=0),patch.object(sys,'argv',argv),patch.dict(self.m,load=load,commission=commission,sha=lambda b:pin if b==oldbytes else original_sha(b)):
+                            self.m['main']();self.assertEqual(calls,['candidate','commission'])
+                    finally:os.umask(oldmask)
+    def test_family_direct_exact_known_pins_and_role_guard(self):
+        pins=self.m['DIRECT_FAMILY_OLD'];self.assertEqual(len(pins),4)
+        for app in ('jeanie','tino'):self.assertEqual(tuple(self.legacy['APP'][app][5]),pins)
+        digest,name=self.m['DIRECT_FAMILY'];candidate=self.rows[name];self.assertEqual(hashlib.sha256(candidate).hexdigest(),digest)
+        def outside_guard(data):
+            a=data.index(b'def lock_defer_source_guard():');b=data.index(b"if __name__=='__main__':",a);return data[:a]+data[b:]
+        self.assertEqual(outside_guard(candidate),outside_guard(self.rows['roll.py']))
+        fn=[n for n in ast.parse(candidate).body if getattr(n,'name','')=='lock_defer_source_guard']
+        for app in ('jeanie','tino'):
+            with tempfile.TemporaryDirectory() as d:
+                root=Path(d);mark=root/'app-lock-defer-source-committed.json';data=dict(schema='app-lock-defer-source-direct-committed-v1',app=app,old_sha256=pins[0],new_sha256=digest,state_sha256='1'*64,edge_source_manifest_sha256=self.m['EDGE_SHA'],old_marker_sha256=None)
+                def require(ok,message):
+                    if not ok:raise RuntimeError(message)
+                class H:
+                    def sha256(self,b):return type('Digest',(),{'hexdigest':lambda _:b.decode().split(':')[1]})() if b.startswith(b'fixture:') else hashlib.sha256(b)
+                n=dict(Path=Path,D=root,route_fence=lambda:None,route_app=lambda:app,require=require,source_adoption_read=lambda p,mode:p.read_bytes() if p==mark else ('fixture:'+p.name.rsplit('-',1)[1]).encode() if '.before-lock-defer-' in p.name else candidate,route_json=self.m['strict'],route_canonical=self.m['raw'],route_id=lambda x:isinstance(x,str) and len(x)==64,hashlib=H())
+                exec(compile(ast.Module(body=fn,type_ignores=[]),'family-direct','exec'),n)
+                for pin in pins:mark.write_bytes(self.m['raw'](dict(data,old_sha256=pin)));n['lock_defer_source_guard']()
+                for altered in (dict(data,app='tino' if app=='jeanie' else 'jeanie'),dict(data,old_sha256='2'*64),dict(data,old_marker_sha256='3'*64)):
+                    mark.write_bytes(self.m['raw'](altered))
+                    with self.assertRaises(RuntimeError):n['lock_defer_source_guard']()
+                mark.write_bytes(self.m['raw'](data));(root/'family-controller-source-committed.json').symlink_to(root/'absent')
+                with self.assertRaises(RuntimeError):n['lock_defer_source_guard']()
+    def test_family_direct_resume_exact_prior_and_role(self):
+        for app in ('jeanie','tino'):
+            for mode in ('ordinary','crash','foreign-prior','foreign-role'):
+                with self.subTest(app=app,mode=mode),tempfile.TemporaryDirectory() as d,contextlib.redirect_stdout(io.StringIO()):
+                    l=Local(Path(d));new=self.rows['family-direct-roll.py'];old=b'fixture old exact family';oldsha=hashlib.sha256(old).hexdigest();newsha=hashlib.sha256(new).hexdigest();dst,state,unit,_,pin,olds=self.legacy['APP'][app];root=Path(state).parent
+                    legacy=dict(self.legacy);legacy['APP']=dict(self.legacy['APP']);legacy['APP'][app]=(dst,state,unit,'roll.py',pin,(*olds,oldsha,'2'*64));legacy['paused']=lambda *a:None
+                    before=b'{"active":"blue","previous":"green"}';l.backup(state,before);l.backup(dst,old);intent=root/'app-lock-defer-source-intent.json';marker=root/'app-lock-defer-source-committed.json'
+                    if mode=='foreign-prior':l.backup(root/'family-controller-source-committed.json',b'foreign')
+                    locks=[];calls=[]
+                    def acquire():locks.append(True)
+                    def release():locks.pop()
+                    def fence():self.assertEqual(locks,[True])
+                    def signed(s,slot):fence();calls.append(slot);return {'slot':slot},None
+                    def guard():fence();self.assertEqual(l.read(dst),new);self.assertFalse(l.exists(intent))
+                    mod={'AppWriterBusy':BlockingIOError,'route_acquire':acquire,'route_release_locks':release,'route_fence':fence,'source_adoption_read':lambda p,mode:l.read(p),'route_id':lambda x:isinstance(x,str) and len(x)==64,'route_signed':signed,'tick':lambda action:calls.append(action),'lock_defer_source_guard':guard}
+                    with patch.dict(self.m,DIRECT_FAMILY_OLD=(oldsha,'2'*64),DIRECT_FAMILY=(newsha,'family-direct-roll.py'),edge_source=lambda *_:None,acquire_source_locks=lambda m,*_:m['route_acquire']()):
+                        choose=lambda:self.m['family_direct_predecessor'](l,app,hashlib.sha256(l.read(dst)).hexdigest(),root)
+                        self.assertEqual(choose(),oldsha)
+                        run=lambda:self.m['commission'](app,new,l,legacy,mod,b'',direct=True,direct_old=choose())
+                        if mode=='foreign-prior':
+                            with self.assertRaises(RuntimeError):run()
+                            self.assertEqual(l.changed,[]);continue
+                        if mode=='crash' or mode=='foreign-role':
+                            l.crash=True
+                            with self.assertRaises(RuntimeError):run()
+                            self.assertTrue(l.exists(intent));l.crash=False
+                            if mode=='foreign-role':
+                                v=self.m['strict'](l.read(intent));v['app']='tino' if app=='jeanie' else 'jeanie';l.p(intent).write_bytes(self.m['raw'](v))
+                                with self.assertRaises(RuntimeError):choose()
+                                self.assertFalse(l.exists(marker));continue
+                            self.assertEqual(choose(),oldsha)
+                        self.assertEqual(run(),'SOURCE_ADOPTED');self.assertEqual(choose(),oldsha);self.assertEqual(run(),'SOURCE_ALREADY_CURRENT');v=self.m['strict'](l.read(marker));self.assertEqual(v['app'],app);self.assertEqual(v['old_sha256'],oldsha);self.assertIsNone(v['old_marker_sha256']);self.assertEqual(l.read(state),before);self.assertEqual(set(calls),{'blue','green','status'});self.assertEqual(l.changed,[str(dst)])
+                        saved=l.read(marker);v['old_sha256']='2'*64;l.p(marker).write_bytes(self.m['raw'](v))
+                        with self.assertRaises(FileNotFoundError):run()
+                        l.p(marker).write_bytes(saved);l.p(Path(dst).with_name(Path(dst).name+'.before-lock-defer-'+oldsha)).write_bytes(b'foreign backup')
+                        with self.assertRaises(RuntimeError):run()
+                        self.assertEqual(l.changed,[str(dst)])
 if __name__=='__main__':unittest.main()
