@@ -372,7 +372,7 @@ def wait(slot,v,front):
         fence=Mock()
         with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=BlockingIOError(errno.EAGAIN,'private')) as lock:
             with self.assertRaises(ns['LockBusyTimeout']):ns['lock_wait'](7,fence)
-        self.assertEqual(waits,[10,20,30,40,50,60,70,20]);self.assertEqual(sum(waits),300);self.assertEqual(lock.call_count,9)
+        self.assertEqual(waits,[10]*30);self.assertEqual(sum(waits),300);self.assertEqual(lock.call_count,30)
         self.assertIn('reason=LOCK_BUSY_TIMEOUT',ns['failure_summary'](ns['LockBusyTimeout']()))
         waits.clear();clock[0]=0
         with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=[BlockingIOError(errno.EAGAIN,'private'),None]) as lock:
@@ -387,6 +387,37 @@ def wait(slot,v,front):
         with patch.object(ns['fcntl'],'flock') as lock:
             with self.assertRaises(ValueError):ns['lock_wait'](7,Mock(side_effect=ValueError('drift')))
             lock.assert_not_called()
+    def test_strict_lock_deadline_without_or_after_contention(self):
+        import errno
+        from unittest.mock import Mock
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        for prior in (False,True):
+            for late in (300,301):
+                for phase in ('before','after'):
+                    with self.subTest(prior=prior,late=late,phase=phase):
+                        clock=[0];calls=[];fences=[]
+                        def fence():
+                            fences.append(1)
+                            trigger=(3 if prior else 1) if phase=='before' else (5 if prior else 2)
+                            if len(fences)==trigger:clock[0]=late
+                        def flock(*_):
+                            calls.append(1)
+                            if prior and len(calls)==1:raise BlockingIOError(errno.EAGAIN,'private')
+                        def sleep(x):clock[0]+=x
+                        with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=flock):
+                            with self.assertRaises(ns['LockBusyTimeout'] if prior else ValueError):
+                                ns['lock_wait'](7,fence)
+                        self.assertEqual(len(calls),int(prior)+int(phase=='after'))
+    def test_final_sleep_custody_drift_is_not_busy_timeout(self):
+        import errno
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        clock=[0];waits=[]
+        def fence():
+            if clock[0]>=300:raise ValueError('custody drift')
+        def sleep(x):waits.append(x);clock[0]+=x
+        with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=BlockingIOError(errno.EAGAIN,'private')) as lock:
+            with self.assertRaises(ValueError):ns['lock_wait'](7,fence)
+        self.assertEqual(waits,[10]*30);self.assertEqual(lock.call_count,30)
     def test_real_independent_lock_ownership_and_release(self):
         import fcntl
         _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
@@ -417,12 +448,12 @@ def wait(slot,v,front):
                 clock=[0];fences=[0]
                 def fence():
                     fences[0]+=1
-                    if fences[0]==4:clock[0]=301
+                    if fences[0]==5:clock[0]=301
                 def sleep(x):clock[0]+=x;fcntl.flock(incumbent,fcntl.LOCK_UN)
                 with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep):
                     with self.assertRaises(ns['LockBusyTimeout']):
                         with p.open('rb') as waiting:ns['lock_wait'](waiting,fence)
-                self.assertEqual(fences[0],4)
+                self.assertEqual(fences[0],5)
                 fcntl.flock(foreign,fcntl.LOCK_EX|fcntl.LOCK_NB)
         from unittest.mock import Mock
         with patch.object(ns['time'],'monotonic',side_effect=[10,9]),patch.object(ns['fcntl'],'flock') as lock:
