@@ -275,4 +275,17 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(pending['state'],'pending_review')
         self.assertNotIn('owner',detail)
 
+class SharedUpdaterFrameworkSourceTests(unittest.TestCase):
+    def test_exact_common_policy_and_role_fixture(self):
+        import pathlib, re, subprocess, sys
+        root=pathlib.Path(__file__).resolve().parent
+        env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','DAWN_TEST_FAMILY_WRAPPER':str(root/'install-app-source-fixed-retry.sh')}
+        for flags in (['-I','-B'],['-I','-OB']):
+            with self.subTest(flags=flags):
+                result=subprocess.run([sys.executable,*flags,'-m','unittest','discover','-s',str(root/'updater-framework-held'),'-p','test_*.py'],cwd=root,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=60,check=False)
+                self.assertEqual(result.returncode,0,result.stdout[-12000:])
+                self.assertRegex(result.stdout,r'(?m)^Ran 43 tests in [0-9.]+s$')
+                self.assertRegex(result.stdout,r'(?m)^OK$')
+                self.assertNotRegex(result.stdout,r'(?im)skipped|expected failures|unexpected successes')
+
 if __name__=='__main__':unittest.main()
