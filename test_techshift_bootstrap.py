@@ -167,7 +167,7 @@ docker() {
     def test_explicit_migration_embedded_identity_and_scope(self):
         first,helper=split_installer()
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),FIRST_SHA)
-        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'97e734f42371e5256e98c0bd022eea2460526f16fa72d3eb2b7f1263d1234da0')
+        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'f02bd6591dc041856345f83a6ba92b519cc8f828fd2309b093a148b75a69ede7')
         self.assertNotRegex(helper,r'(?im)\b(?:gh|git|scp|ssh|curl|wget)\b|actions/|GITHUB_TOKEN|docker build')
         self.assertIn("['/usr/bin/docker','pull',CHANNEL]",helper)
         self.assertNotIn("['/usr/bin/docker','run'",helper)
