@@ -3,12 +3,19 @@
 No production pointer write, no new credential, no role pull or runtime cutover.
 Exact signed immutable source-only commission; no runtime deployment claim.
 """
-import base64,contextlib,datetime,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,sys,tarfile,tempfile,time
+import base64,contextlib,datetime,errno,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,sys,tarfile,tempfile,time
 P=pathlib.Path
 READY=True
 COMMISSIONED_CARRIER='sha256:8a5ef8e0b3d25b9455c598596195a390d2b66c54247109f58107fcecb1ca7ecd'
 COMMISSIONED_CONFIG='sha256:529617e5c5511c687f8661fc5717a6de7d08c5c642feab08f4f506e741e55c8a'
 COMMISSIONED_ARCHIVE='329ac1dba15df9b516c587b086732433a4ab080c4bdb678b10fc5b57842307b6'
+# Explicit existing-source successor; no authority until independently signed exact pin.
+SUCCESSOR_READY=True
+SUCCESSOR_CARRIER='sha256:a94174a26603c599985beeeaf943c8625b0579792925fac7c3783307aa5af96a'
+SUCCESSOR_CONFIG='sha256:6a23ba9a6de7c81dfded31ff4dcbe1d0f39c0abf0272282a8db7d7fb05efc56b'
+SUCCESSOR_ARCHIVE='7f8e75c5314e3365be7edbf329829618ea3c2a5e0fa32a76eedc1eb4976603c6'
+SUCCESSOR_REVISION='5954bbb13a60ef5f7186858a8c2813fa449e216598250a7bf71684dd69c75718'
+SUCCESSOR_ORDER=(53248819310,1)
 KEY_PIN='f860bf9f6f34b414cbc72fd846b01d993233e9125cf14d210f4ea82f366c2e36'
 DER_PIN='c2887d24f24c4f56416b7a9ea09024af52f4bdc4ba4d029ecf986c054090c94e'
 RISK_MAX_EXPIRY=1799110882
@@ -26,7 +33,8 @@ ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8','DOC
 # One-time legacy direct-caller custody only. Preserve existing exact
 # app-before-Edge ordering. No app timer stop, creation, unlink or wait.
 APP_LOCKS=(P('/run/dawn-patch.lock'),P('/run/dawn-new.lock'),P('/run/dawn-api-bootstrap.lock'),P('/run/dawn-api-admin.lock'),P('/var/lib/techshift-web-production/update.lock'))
-SOURCE_COMMISSION_TIMEOUT=300
+SOURCE_COMMISSION_TIMEOUT=600
+SOURCE_SUCCESSOR_TIMEOUT=900
 class Hold(ValueError):pass
 def need(ok):
  if not ok:raise Hold('EXACT_SOURCE_BOOTSTRAP_HOLD')
@@ -95,13 +103,14 @@ def scratch_projection(row,requested,fallback):
  if type(root) is dict and root.get('Type')=='layers' and type(root.get('Layers')) is list and root['Layers']==[] and c.get('Env') in (None,[]) and c.get('WorkingDir') in (None,''):return labels
  need(callable(fallback));raw=fallback(row,requested);need(type(raw) is bytes and 0<len(raw)<=CLASSIC_CONFIG_CAP and 'sha256:'+sha(raw)==row['Id'])
  v=parse(raw);need(type(v) is dict and v.get('os')=='linux' and v.get('architecture')=='amd64')
- rf=v.get('rootfs');need(type(rf) is dict and set(rf)=={'type','diff_ids'} and rf['type']=='layers' and (type(rf['diff_ids']) is list and rf['diff_ids']==[] or (CLASSIC_NULL_DIFF_IDS_PROVEN is True or (requested==COMMISSIONED_CARRIER and row['Id']==COMMISSIONED_CONFIG)) and rf['diff_ids'] is None))
+ rf=v.get('rootfs');need(type(rf) is dict and set(rf)=={'type','diff_ids'} and rf['type']=='layers' and (type(rf['diff_ids']) is list and rf['diff_ids']==[] or (CLASSIC_NULL_DIFF_IDS_PROVEN is True or ((requested==COMMISSIONED_CARRIER and row['Id']==COMMISSIONED_CONFIG) or (SUCCESSOR_READY is True and requested==SUCCESSOR_CARRIER and row['Id']==SUCCESSOR_CONFIG))) and rf['diff_ids'] is None))
  need(canon(scratch_config(v.get('config')))==canon(labels));return labels
 def verify_carrier(obj,requested,pin,key,now,verify,*,fallback=None):
  # Verify the carrier signature before any rich source or archive decoding.
  need(digest(requested) and h(pin) and type(key) is bytes and sha(key)==KEY_PIN and pos(now) and type(obj) is list and len(obj)==1)
  row=obj[0];need(type(row) is dict and digest(row.get('Id')))
  if requested==COMMISSIONED_CARRIER:need(row['Id']==COMMISSIONED_CONFIG and pin==COMMISSIONED_ARCHIVE)
+ if SUCCESSOR_READY is True and requested==SUCCESSOR_CARRIER:need(row['Id']==SUCCESSOR_CONFIG and pin==SUCCESSOR_ARCHIVE)
  refs=row.get('RepoDigests');full=PREFIX+'@'+requested;need(type(refs) is list and all(type(x) is str for x in refs) and len(set(refs))==len(refs) and [x for x in refs if x.startswith(PREFIX+'@')]==[full])
  labels=scratch_projection(row,requested,fallback)
  raw=label(labels,'net.dawn.release',65536);sig=label(labels,'net.dawn.signature',64);need(len(sig)==64 and verify(raw,sig,key) is True)
@@ -122,6 +131,7 @@ def verify_carrier(obj,requested,pin,key,now,verify,*,fallback=None):
  expected={'schema':'edge-normal-source-native-proof-v1','revision':x['source_revision'],'order':x['source_order'],'archive_sha256':pin,'members_sha256':x['members_sha256'],'approved_at':x['approved_at'],'expires_at':x['expires_at'],**a}
  need(canon(x['source_proof'])==canon(expected))
  files=bundle(label(labels,'net.dawn.installer',4*1024*1024),pin);need(sha(canon({n:sha(b) for n,b in files.items()}))==x['members_sha256'])
+ if SUCCESSOR_READY is True and requested==SUCCESSOR_CARRIER:need(x['source_revision']==SUCCESSOR_REVISION and order(x['source_order'])==SUCCESSOR_ORDER)
  return files,x
 def private_read(path,cap):
  need(path.is_absolute() and path.resolve(strict=True)==path)
@@ -146,11 +156,11 @@ def classic_private_read(path,cap):
  ancestors();need(len(b)==a.st_size and ident(a)==ident(path.lstat()) and not sensitive&set(os.listxattr(path,follow_symlinks=False)));return b
 def lock_identity(st):return st.st_dev,st.st_ino,st.st_mode,st.st_uid,st.st_gid,st.st_nlink
 LOCK_ROLES=('WEB_PATCH','WEB_NEW','API_BOOTSTRAP','API_ADMIN','TECHSHIFT')
-LOCK_BUSY_DELAYS=(2,4,8)
+LOCK_BUSY_BUDGET=300
 CHILD_STARTED=False
 class LockHold(RuntimeError):
  def __init__(self,role,category):
-  need(role in LOCK_ROLES and category in ('MISSING','METADATA','ACL','BUSY','RACE','IO'))
+  need(role in (*LOCK_ROLES,'EDGE') and category in ('MISSING','METADATA','ACL','BUSY','RACE','IO'))
   self.role=role;self.category=category
   super().__init__('SOURCE_BOOTSTRAP_LOCK_'+role+'_'+category)
 def safe_lock(path,role,*,after_open=False):
@@ -179,32 +189,61 @@ def acquire_one(p,role,held):
    raise LockHold(role,'ACL')
  reprove()
  try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
- except BlockingIOError:
-  reprove();raise LockHold(role,'BUSY') from None
+ except BlockingIOError as e:
+  reprove()
+  if e.errno not in (errno.EAGAIN,errno.EWOULDBLOCK):raise LockHold(role,'IO') from None
+  error=LockHold(role,'BUSY');error.identity=lock_identity(before);raise error from None
  except OSError:raise LockHold(role,'IO') from None
  reprove();return fd,reprove
 @contextlib.contextmanager
-def app_custody():
- # Retry only proven flock contention; release all acquired OFDs before
- # waiting. Nothing creates/unlinks/chmods a lock or controls other timers.
- for attempt in range(len(LOCK_BUSY_DELAYS)+1):
+def bounded_custody(paths,roles):
+ # Total elapsed monotonic budget, release complete attempted set before
+ # sleeping, same exact observed inode on every attempt. No mutation retry.
+ need(type(paths) is tuple and type(roles) is tuple and len(paths)==len(roles) and len(paths)>0)
+ started=time.monotonic();waited=0;delay=10;identities={}
+ while True:
   held=contextlib.ExitStack();fds=[];checks=[]
   try:
-   need(len(APP_LOCKS)==len(LOCK_ROLES)==5)
-   for p,role in zip(APP_LOCKS,LOCK_ROLES):
-    fd,check=acquire_one(p,role,held);fds.append(fd);checks.append(check)
+   for p,role in zip(paths,roles):
+    if role in identities and lock_identity(safe_lock(p,role))!=identities[role]:raise LockHold(role,'RACE')
+    fd,check=acquire_one(p,role,held);check();identity=lock_identity(os.fstat(fd))
+    if role in identities and identities[role]!=identity:raise LockHold(role,'RACE')
+    identities[role]=identity;fds.append(fd);checks.append(check)
   except LockHold as error:
    held.close()
-   if error.category!='BUSY' or attempt==len(LOCK_BUSY_DELAYS):raise
-   print(str(error)+'; bounded retry',flush=True);time.sleep(LOCK_BUSY_DELAYS[attempt]);continue
+   if error.category!='BUSY':raise
+   identity=getattr(error,'identity',None)
+   if identity is not None:
+    if error.role in identities and identities[error.role]!=identity:raise LockHold(error.role,'RACE') from None
+    identities[error.role]=identity
+   remaining=min(LOCK_BUSY_BUDGET-waited,LOCK_BUSY_BUDGET-(time.monotonic()-started))
+   if remaining<=0:raise
+   pause=min(delay,remaining);print(str(error)+'; bounded retry in '+str(round(pause,3))+'s',flush=True);time.sleep(pause);waited+=pause;delay+=10
+   if waited>=LOCK_BUSY_BUDGET or time.monotonic()-started>=LOCK_BUSY_BUDGET:raise error from None
+   continue
   except BaseException:
    held.close();raise
   def fence():
-   need(len(fds)==len(APP_LOCKS)==5 and len(set(fds))==5)
+   need(len(fds)==len(paths) and len(set(fds))==len(fds))
    for check in checks:check()
   with held:
    fence();yield tuple(fds),fence;fence()
   return
+@contextlib.contextmanager
+def app_custody():
+ need(len(APP_LOCKS)==len(LOCK_ROLES)==5)
+ with bounded_custody(APP_LOCKS,LOCK_ROLES) as value:yield value
+
+def successor_probe():
+ # Read-only availability check. Release before signed child acquires the
+ # same canonical OFD itself. Race after release is the child's own HOLD,
+ # never grounds to retry a child that may already have mutated source.
+ with bounded_custody((ETC/'install.lock',),('EDGE',)) as (_,fence):fence()
+
+def source_options(argv):
+ need(type(argv) is list and argv.count('--successor')<=1)
+ successor='--successor' in argv;check,flags=options([x for x in argv if x!='--successor']);return successor,check,flags
+
 def run(args,timeout,*,out=True):
  p=subprocess.run(args,env=ENV,stdout=subprocess.PIPE if out else None,stderr=subprocess.DEVNULL if out else None,timeout=timeout,check=True)
  if out:need(type(p.stdout) is bytes and len(p.stdout)<=8*1024*1024)
@@ -214,13 +253,14 @@ def options(argv):
  return '--check' in argv,[x for x in argv if x!='--check']
 def main():
  global CHILD_STARTED
- check,flags=options(sys.argv[1:]);need(READY is True and digest(COMMISSIONED_CARRIER) and digest(COMMISSIONED_CONFIG) and h(COMMISSIONED_ARCHIVE));need(os.geteuid()==0)
+ successor,check,flags=source_options(sys.argv[1:]);carrier,config,pin=(SUCCESSOR_CARRIER,SUCCESSOR_CONFIG,SUCCESSOR_ARCHIVE) if successor else (COMMISSIONED_CARRIER,COMMISSIONED_CONFIG,COMMISSIONED_ARCHIVE)
+ need((SUCCESSOR_READY if successor else READY) is True and digest(carrier) and digest(config) and h(pin));need(os.geteuid()==0)
  os.umask(0o077);os.environ.clear();os.environ.update(ENV)
  print('SOURCE_BOOTSTRAP_VERIFY_EXISTING_CONFIG',flush=True)
  cfg=parse(private_read(ETC/'config.json',65536));need(type(cfg) is dict and set(cfg)=={'auths'} and set(cfg['auths'])=={'ghcr.io'} and type(cfg['auths']['ghcr.io']) is dict and set(cfg['auths']['ghcr.io'])=={'auth'} and type(cfg['auths']['ghcr.io']['auth']) is str and bool(cfg['auths']['ghcr.io']['auth']))
  key=private_read(ETC/'public.pem',4096);need(sha(key)==KEY_PIN)
  # Existing root-only Docker credential reused, never copied or printed.
- ref=PREFIX+'@'+COMMISSIONED_CARRIER
+ ref=PREFIX+'@'+carrier
  print('SOURCE_BOOTSTRAP_CACHE_EXACT_IMMUTABLE_CARRIER',flush=True);run(['/usr/bin/docker','pull',ref],300)
  obj=parse(run(['/usr/bin/docker','image','inspect',ref],60));need(type(obj) is list)
  with tempfile.TemporaryDirectory(prefix='dawn-edge-source.',dir='/run') as td:
@@ -233,7 +273,7 @@ def main():
   def fallback(row,requested):
    print('SOURCE_BOOTSTRAP_LOCAL_CLASSIC_CONFIG_PROOF',flush=True)
    return classic_config_bytes(row,requested,lambda ref:parse(run(['/usr/bin/docker','image','inspect',ref],60)),run,classic_private_read)
-  files,ctrl=verify_carrier(obj,COMMISSIONED_CARRIER,COMMISSIONED_ARCHIVE,key,int(time.time()),verify,fallback=fallback)
+  files,ctrl=verify_carrier(obj,carrier,pin,key,int(time.time()),verify,fallback=fallback)
   print('SOURCE_BOOTSTRAP_SIGNED_SOURCE_ONLY_VERIFIED',flush=True)
   if check:print('CHECK_ONLY: immutable carrier cached; no installed source or runtime mutation');return
   root=w/'source';root.mkdir(mode=0o700);(root/'edge').mkdir(mode=0o700)
@@ -241,23 +281,38 @@ def main():
    fd=os.open(root/n,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
    with os.fdopen(fd,'wb') as f:f.write(b);f.flush();os.fsync(f.fileno())
   need(int(time.time())<ctrl['expires_at'] and private_read(ETC/'public.pem',4096)==key)
-  print('SOURCE_BOOTSTRAP_LEGACY_APP_CUSTODY',flush=True)
-  with app_custody() as (fds,fence):
-   fence();need(int(time.time())<ctrl['expires_at'] and private_read(ETC/'public.pem',4096)==key)
-   print('SOURCE_BOOTSTRAP_INITIAL_SOURCE_COMMISSION',flush=True)
-   # Pass actual held app OFDs to the source-only child as inherited fds,
-   # so even launcher interruption cannot release them during child life.
-   # The authenticated child acquires canonical Edge afterwards; no double
-   # app acquisition and no other app timer control.
-   CHILD_STARTED=True
-   subprocess.run(['/usr/bin/python3','-I','-B',str(root/'install-edge.py'),ref,*flags],env=ENV,cwd=str(root),pass_fds=fds,timeout=SOURCE_COMMISSION_TIMEOUT,check=True)
-   fence()
-   # Child's runtime/journal/rollback/own-timer fences own installation.
-   installed=parse(private_read(P('/opt/dawn-edge-production/source-manifest.json'),262144),True)
-   need(installed=={'schema':'edge-installed-updater-v1','archive_sha256':COMMISSIONED_ARCHIVE,'source_carrier':COMMISSIONED_CARRIER,'files':{n:sha(b) for n,b in files.items()}})
-   fence()
+  if successor:
+   # Exact existing-source successor has its own canonical Edge lock,
+   # not historical bootstrap app custody. Never infer a clean install.
+   current=P('/opt/dawn-edge-production/source-manifest.json')
+   need(type(parse(private_read(current,262144),True)) is dict)
+   print('SOURCE_SUCCESSOR_EDGE_LOCK_AVAILABILITY',flush=True);successor_probe()
+   need(int(time.time())<ctrl['expires_at'] and private_read(ETC/'public.pem',4096)==key)
+   print('SOURCE_SUCCESSOR_OWN_EDGE_COMMISSION',flush=True);CHILD_STARTED=True
+   subprocess.run(['/usr/bin/python3','-I','-B',str(root/'install-edge.py'),ref,*flags],env=ENV,cwd=str(root),timeout=SOURCE_SUCCESSOR_TIMEOUT,check=True)
+   installed=parse(private_read(current,262144),True)
+   need(installed=={'schema':'edge-installed-updater-v1','archive_sha256':pin,'source_carrier':carrier,'files':{n:sha(b) for n,b in files.items()}})
+  else:
+   print('SOURCE_BOOTSTRAP_LEGACY_APP_CUSTODY',flush=True)
+   with app_custody() as (fds,fence):
+    fence();need(int(time.time())<ctrl['expires_at'] and private_read(ETC/'public.pem',4096)==key)
+    print('SOURCE_BOOTSTRAP_INITIAL_SOURCE_COMMISSION',flush=True)
+    # Pass actual held app OFDs to the source-only child as inherited fds,
+    # so even launcher interruption cannot release them during child life.
+    # The authenticated child acquires canonical Edge afterwards; no double
+    # app acquisition and no other app timer control.
+    CHILD_STARTED=True
+    subprocess.run(['/usr/bin/python3','-I','-B',str(root/'install-edge.py'),ref,*flags],env=ENV,cwd=str(root),pass_fds=fds,timeout=SOURCE_COMMISSION_TIMEOUT,check=True)
+    fence()
+    # Child's runtime/journal/rollback/own-timer fences own installation.
+    installed=parse(private_read(P('/opt/dawn-edge-production/source-manifest.json'),262144),True)
+    need(installed=={'schema':'edge-installed-updater-v1','archive_sha256':pin,'source_carrier':carrier,'files':{n:sha(b) for n,b in files.items()}})
+    fence()
   print('SOURCE_BOOTSTRAP_EXACT_INSTALLED_SOURCE_READBACK; no runtime deployment claim',flush=True)
 if __name__=='__main__':
  try:main()
- except LockHold as error:raise SystemExit(str(error)+('; installed source outcome unverified' if CHILD_STARTED else '; no source or runtime mutation')) from None
+ except LockHold as error:
+  if error.category=='BUSY' and not CHILD_STARTED:
+   print('EDGE_LOCK_DEFER_V1: verified writer contention; no source or runtime mutation',file=sys.stderr,flush=True);raise SystemExit(75) from None
+  raise SystemExit(str(error)+('; installed source outcome unverified' if CHILD_STARTED else '; no source or runtime mutation')) from None
  except Exception:raise SystemExit('HOLD source-only bootstrap; inspect fixed stage above; no automatic retry') from None
