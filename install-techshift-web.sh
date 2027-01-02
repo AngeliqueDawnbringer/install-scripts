@@ -19,12 +19,6 @@ import base64,errno,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,tem
 P=pathlib.Path
 BASE=P('/opt/techshift-web-production'); D=P('/var/lib/techshift-web-production'); ETC=P('/etc/techshift-web-production')
 UNIT=P('/etc/systemd/system')
-EDGE_SOURCE_BASE=P('/opt/dawn-edge-production')
-EDGE_CARRIER='sha256:8a5ef8e0b3d25b9455c598596195a390d2b66c54247109f58107fcecb1ca7ecd'
-EDGE_ARCHIVE='329ac1dba15df9b516c587b086732433a4ab080c4bdb678b10fc5b57842307b6'
-EDGE_MANIFEST='dd1091f5aa37da2d75746cba9d79e5fe659d8793dea293e5932f9bf2fdc164b3'
-EDGE_UPDATER='fe5db013eb5f3cf4e899449a38ad44b0ae67ebc18f2b9804e8517be59b2b4ee5'
-EDGE_SOURCE_FILES=frozenset(['api_adoption_gate.py', 'api_route_authority_v3.py', 'api_route_contract.py', 'dawn-edge-production.service', 'dawn-edge-production.timer', 'edge/controller.py', 'edge/decisions.json', 'edge/ownership.json', 'edge/release.py', 'edge/retired.json', 'edge/runtime.py', 'edge/sites.py', 'edge/transaction.py', 'fifth_scope.py', 'install-edge.py', 'install_integration.py', 'route-nginx.conf', 'route-scope.json', 'route_authority.py', 'route_core_v3.py', 'route_generation_v3.py', 'route_handoff.py', 'route_local.py', 'route_local_v3.py', 'route_mount_contract_v3.py', 'route_runtime.py', 'route_scope_migration.py', 'route_store.py', 'update.py', 'update_contract.py'])
 REPO='AngeliqueDawnbringer/techshiftab'; CHANNEL='ghcr.io/angeliquedawnbringer/techshift-web-release:production'
 CARRIER=CHANNEL.rsplit(':',1)[0]
 OLD='bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c'
@@ -51,7 +45,7 @@ PROFILE_INTENT='controller-source-upgrade-intent.json'
 ENV={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':'/root','LANG':'C.UTF-8','DOCKER_CONFIG':str(ETC),'DOCKER_HOST':'unix:///var/run/docker.sock'}
 DIAGNOSTIC_LEVEL='normal'
 CURRENT_STAGE='ENTRY'
-STAGE_WHY={'ENTRY':'Validate the explicit source-only upgrade invocation.','LOCKS':'Verify existing local source custody and exclusive application lock.','PAUSED':'Verify the owner-controlled timer and service are paused.','RECOVERY':'Restore only an exact interrupted source-profile transaction.','INCUMBENT':'Authenticate the current installed files, state and Edge source.','SIGNED_TARGET':'Pull only the signed release carrier and authenticate its exact source profile.','COMPATIBILITY':'Verify current and new controllers against the same active and retained runtime.','FINAL_PRECHECK':'Repeat current source, exact carrier, local state and runtime authority proofs.','SOURCE_PROFILE':'Install only the authenticated source and templates with a durable rollback intent.','FINAL_READBACK':'Reverify exact installed profile, runtime and source before committing.','COMPLETE':'Verify source migration completed without role, database or timer action.'}
+STAGE_WHY={'ENTRY':'Validate the explicit source-only upgrade invocation.','LOCKS':'Verify existing local source custody and exclusive application lock.','PAUSED':'Verify the owner-controlled timer and service are paused.','RECOVERY':'Restore only an exact interrupted source-profile transaction.','INCUMBENT':'Authenticate current installed files, local state and credential custody.','SIGNED_TARGET':'Pull only the signed release carrier and authenticate its exact source profile.','COMPATIBILITY':'Verify exact active and retained signed roles and current direct/front health with both controller sources.','FINAL_PRECHECK':'Repeat current source, exact carrier, local state and runtime authority proofs.','SOURCE_PROFILE':'Install only the authenticated source and templates with a durable rollback intent.','FINAL_READBACK':'Reverify exact installed profile, runtime and source before committing.','COMPLETE':'Verify source migration completed without role, database or timer action.'}
 def stage(name):
     global CURRENT_STAGE
     need(name in STAGE_WHY);CURRENT_STAGE=name
@@ -172,19 +166,6 @@ def installed():
     path=ETC/'config.json';ancestor(path.parent);st=path.lstat()
     need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=65536)
     return values,credential_identity(st)
-def edge_source():
-    # This one-time owner migration is pinned to the exact independently
-    # verified current source-only Edge #62 installation, not merely an old gateway.
-    # The permanent app controller remains compatible with later signed Edge
-    # source releases; the actual stable typed route proof remains mandatory.
-    raw=read(EDGE_SOURCE_BASE/'source-manifest.json',262144,0o600)
-    need(sha(raw)==EDGE_MANIFEST)
-    m=parse(raw)
-    need(type(m) is dict and set(m)=={'schema','archive_sha256','source_carrier','files'} and m['schema']=='edge-installed-updater-v1' and m['archive_sha256']==EDGE_ARCHIVE and m['source_carrier']==EDGE_CARRIER)
-    files=m['files'];need(type(files) is dict and set(files)==EDGE_SOURCE_FILES and files['update.py']==EDGE_UPDATER and all(digest(x) for x in files.values()))
-    need(all(sha(read(EDGE_SOURCE_BASE/name,1048576))==files[name] for name in sorted(EDGE_SOURCE_FILES)))
-    need(read(EDGE_SOURCE_BASE/'source-manifest.json',262144,0o600)==raw)
-    return raw
 def state_from(raw):
     s=parse(raw);need(type(s) is dict and 'pending' not in s and 'route_handoff' not in s and s.get('hold') is False)
     active=s.get('active');previous=s.get('previous');need(active in ('blue','green') and previous in (None,'blue','green') and previous!=active)
@@ -206,12 +187,16 @@ def validate_runtime(s,code,lock_fd,fence):
     # Use only already authenticated exact source, never reread another executable.
     mod=types.ModuleType('reviewed_techshift_controller');mod.__file__=str(BASE/'site.py')
     exec(compile(code,mod.__file__,'exec'),mod.__dict__)
-    # Use the caller's exact existing held OFD; never claim a path-only lock.
+    # This is source adoption only. The exact controller's existing lock
+    # context proves the caller's own app OFD, without executing an Edge
+    # child or writing a route handoff. Runtime route transitions retain
+    # their existing independent authenticated Edge checks.
     with mod.edge_app_lock(lock_fd,fence):
-        mod.unchanged(s['active'])
         proofs={slot:mod.route_slot_proof(slot,v,target=(slot==s['active'])) for slot,v in s['slots'].items()}
         mod.wait(s['active'],s['slots'][s['active']],False)
         mod.wait(s['active'],s['slots'][s['active']],True)
+        need({slot:mod.route_slot_proof(slot,v,target=(slot==s['active'])) for slot,v in s['slots'].items()}==proofs)
+        fence()
         return proofs
 def sync_dir(path):
     fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -310,7 +295,7 @@ def upgrade():
     need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600)
     with os.fdopen(os.open(lock,os.O_RDWR|os.O_NOFOLLOW),'rb') as held:
         def fence():need(oid(st)==oid(os.fstat(held.fileno()))==oid(lock.lstat()))
-        lock_wait(held,fence);stage('PAUSED');paused();stage('RECOVERY');recover_profile(fence);stage('INCUMBENT');before,credential=installed();s=state_from(before[D/'state.json']);edge_before=edge_source()
+        lock_wait(held,fence);stage('PAUSED');paused();stage('RECOVERY');recover_profile(fence);stage('INCUMBENT');before,credential=installed();s=state_from(before[D/'state.json'])
         # Only the existing normal channel carrier is pulled, never role images.
         stage('SIGNED_TARGET');run(['/usr/bin/docker','pull',CHANNEL],timeout=300)
         carrier,config,labels=carrier_read()
@@ -320,20 +305,20 @@ def upgrade():
         # unchanged runtime before replacing any local source/profile file.
         stage('COMPATIBILITY');proofs=validate_runtime(s,old['site.py'],held.fileno(),fence)
         need(validate_runtime(s,code,held.fileno(),fence)==proofs)
-        stage('FINAL_PRECHECK');fence();paused();need(installed()==(before,credential) and carrier_read()==(carrier,config,labels) and edge_source()==edge_before)
+        stage('FINAL_PRECHECK');fence();paused();need(installed()==(before,credential) and carrier_read()==(carrier,config,labels))
         need(signed_bundle(labels,before[ETC/'public.pem'],s['order'],int(time.time()),target=True)==(v,profile))
         need(validate_runtime(s,code,held.fileno(),fence)==proofs)
-        fence();paused();need(installed()==(before,credential) and carrier_read()==(carrier,config,labels) and edge_source()==edge_before)
+        fence();paused();need(installed()==(before,credential) and carrier_read()==(carrier,config,labels))
         expected=dict(before);expected.update({BASE/n:b for n,b in profile.items()})
         def final():
-            stage('FINAL_READBACK');fence();paused();need(installed()==(expected,credential) and edge_source()==edge_before and carrier_read()==(carrier,config,labels))
+            stage('FINAL_READBACK');fence();paused();need(installed()==(expected,credential) and carrier_read()==(carrier,config,labels))
             need(validate_runtime(s,code,held.fileno(),fence)==proofs)
-            fence();paused();need(installed()==(expected,credential) and edge_source()==edge_before)
+            fence();paused();need(installed()==(expected,credential))
         stage('SOURCE_PROFILE')
         if profile_class(profile_hashes(old)) in ('legacy','prior'):replace_profile(old,profile,fence,final)
         else:need(old==profile);final()
         sync_dir(BASE);need(read(BASE/'site.py',262144,0o644)==code)
-    stage('COMPLETE');print('TechShift signed controller verified and installed; running slots unchanged. Timer remains paused. Resume only after the owner-approved shared Edge routing handoff is verified.')
+    stage('COMPLETE');print('TechShift signed controller verified and installed; running slots unchanged. Timer remains paused. No Edge controller invocation or route change; direct and front health verified read-only. The normal controller retains authenticated Edge checks before any route transition.')
 if __name__=='__main__':
     try:
         DIAGNOSTIC_LEVEL=diagnostic_flags(sys.argv[1:]);stage('ENTRY');upgrade()

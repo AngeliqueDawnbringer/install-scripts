@@ -167,7 +167,7 @@ docker() {
     def test_explicit_migration_embedded_identity_and_scope(self):
         first,helper=split_installer()
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),FIRST_SHA)
-        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'3c80e30d0c5e6eae7351a8aadd72d3d4545a3b833c8028998aa1a21f32983fe4')
+        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'97e734f42371e5256e98c0bd022eea2460526f16fa72d3eb2b7f1263d1234da0')
         self.assertNotRegex(helper,r'(?im)\b(?:gh|git|scp|ssh|curl|wget)\b|actions/|GITHUB_TOKEN|docker build')
         self.assertIn("['/usr/bin/docker','pull',CHANNEL]",helper)
         self.assertNotIn("['/usr/bin/docker','run'",helper)
@@ -176,26 +176,45 @@ docker() {
         ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
         self.assertEqual(ns['NEW'],'b6b110d04807b7945848fcf0656747adbd0d6f4eb9e22ed296793812930ae6e4')
         self.assertEqual(len(ns['PINS']),10)
-        self.assertEqual(ns['EDGE_MANIFEST'],'dd1091f5aa37da2d75746cba9d79e5fe659d8793dea293e5932f9bf2fdc164b3')
-        self.assertEqual(ns['EDGE_UPDATER'],'fe5db013eb5f3cf4e899449a38ad44b0ae67ebc18f2b9804e8517be59b2b4ee5')
-        self.assertEqual(ns['EDGE_CARRIER'],'sha256:8a5ef8e0b3d25b9455c598596195a390d2b66c54247109f58107fcecb1ca7ecd')
-        self.assertEqual(ns['EDGE_ARCHIVE'],'329ac1dba15df9b516c587b086732433a4ab080c4bdb678b10fc5b57842307b6')
-        self.assertEqual(len(ns['EDGE_SOURCE_FILES']),30)
+        self.assertFalse(any(key.startswith('EDGE_') for key in ns))
+        self.assertNotIn('edge_source',ns)
+        self.assertNotIn('mod.unchanged',helper)
         self.assertEqual(ns['CHANNEL'],'ghcr.io/angeliquedawnbringer/techshift-web-release:production')
 
-    def test_edge_migration_manifest_synthetic_bytes_and_replacement(self):
+    def test_source_only_runtime_proof_does_not_execute_peer(self):
         _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
-        sha=ns['sha'];files={name:('synthetic-'+name).encode() for name in ns['EDGE_SOURCE_FILES']}
-        manifest=json.dumps({'schema':'edge-installed-updater-v1','archive_sha256':ns['EDGE_ARCHIVE'],'source_carrier':ns['EDGE_CARRIER'],'files':{name:sha(raw) for name,raw in files.items()}},sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False).encode()
-        # Synthetic pins test the real parser without copying private sources.
-        with patch.dict(ns,EDGE_MANIFEST=sha(manifest),EDGE_UPDATER=sha(files['update.py'])):
-            for bad in (None,'source-manifest.json','update.py','route_handoff.py','edge/controller.py'):
-                values=files|{'source-manifest.json':manifest}
-                if bad:values[bad]+=b'foreign'
-                with patch.dict(ns,read=lambda path,*a:values[str(path.relative_to(ns['EDGE_SOURCE_BASE']))]):
-                    if bad:
-                        with self.assertRaises(ValueError):ns['edge_source']()
-                    else:self.assertEqual(ns['edge_source'](),manifest)
+        from unittest.mock import Mock
+        source=b'''import contextlib
+@contextlib.contextmanager
+def edge_app_lock(fd,fence):
+    assert fd==7
+    fence();yield;fence()
+def unchanged(*args):
+    raise AssertionError("peer child must not execute for source adoption")
+def route_slot_proof(slot,v,target):
+    return {"slot":slot,"target":target,"identity":v["identity"]}
+def wait(slot,v,front):
+    if v.get("bad") and front:raise ValueError("front health")
+'''
+        active={'identity':'active'};retained={'identity':'retained'}
+        s={'active':'green','slots':{'green':active,'blue':retained}}
+        # Neither absent Edge source files nor an independent future Edge
+        # source can influence this exact source-only operation.
+        for peer in ('absent','future'):
+            def peer_read(*_):
+                if peer=='absent':raise FileNotFoundError('peer absent')
+                return b'future independent peer source manifest'
+            with self.subTest(peer=peer),patch.dict(ns,NEW=ns['sha'](source),read=Mock(side_effect=peer_read),run=Mock(side_effect=AssertionError('no peer child'))):
+                fence=Mock()
+                expected={'green':{'slot':'green','target':True,'identity':'active'},'blue':{'slot':'blue','target':False,'identity':'retained'}}
+                self.assertEqual(ns['validate_runtime'](s,source,7,fence),expected)
+                self.assertGreaterEqual(fence.call_count,3)
+                ns['read'].assert_not_called();ns['run'].assert_not_called()
+                with self.assertRaises(ValueError):ns['validate_runtime'](s,source+b'foreign',7,fence)
+                with self.assertRaises(ValueError):ns['validate_runtime'](dict(s,slots={'green':dict(active,bad=True),'blue':retained}),source,7,fence)
+        drift=source.replace(b'return {"slot":slot,"target":target,"identity":v["identity"]}',b'v["identity"]+="x"; return {"slot":slot,"target":target,"identity":v["identity"]}')
+        with patch.dict(ns,NEW=ns['sha'](drift)):
+            with self.assertRaises(ValueError):ns['validate_runtime']({'active':'green','slots':{'green':{'identity':'active'}}},drift,7,Mock())
 
     def test_migration_synthetic_scope_order_and_bundle_negatives(self):
         _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
