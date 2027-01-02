@@ -1,6 +1,7 @@
 """Held exact additive settled source successor and busy-defer native tests."""
 import hashlib,os,subprocess,tempfile,unittest
 from pathlib import Path
+from api_v5_historical_wrapper import prior_v5_wrapper
 ROOT=Path(__file__).resolve().parent
 OLD='c36404c39486651313bbbbba15b9fe845d6626c7bf6fa88e037c723182121c69'
 WRAPPER='9602b263492132d6181d4bf33ff4566a97bde4ef72ca007bbd2f8543f53a97e6'
@@ -18,7 +19,7 @@ def prior_settled_wrapper(b):
  need(b.count(branch)==1)
  old=(b[:a]+b[z:]).replace(branch,b'',1);need(sha(old)==OLD);return old
 def unpack(base):
- raw=(ROOT/'install-app-route.sh').read_bytes();prior_settled_wrapper(raw)
+ raw=prior_v5_wrapper((ROOT/'install-app-route.sh').read_bytes());prior_settled_wrapper(raw)
  fixture=base/'unpack.sh';fixture.write_bytes(raw.rsplit(b'main "$@"\n',1)[0]+b'unpack_api_normal_settled_successor "$1"\nunpack_api_normal_successor "$1"\n')
  result=subprocess.run(['/bin/bash',str(fixture),str(base)],env=ENV,capture_output=True,timeout=30);need(result.returncode==0 and not result.stdout and not result.stderr)
  package=base/'normal-settled-successor';p=package/'normal-controller-v3';manifest=(p/'SHA256SUMS').read_bytes()
