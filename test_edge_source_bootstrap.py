@@ -177,12 +177,12 @@ class EdgeSourceBootstrap(unittest.TestCase):
   with tempfile.TemporaryDirectory() as td:
    paths=tuple(pathlib.Path(td)/str(i) for i in range(5))
    for p in paths:p.write_bytes(b'');p.chmod(0o600)
-   with patch.object(B,'APP_LOCKS',paths),patch.object(B,'safe_lock',lambda p,*a,**kw:p.lstat()),patch.object(B.time,'sleep') as sleep:
+   with patch.object(B,'APP_LOCKS',paths),patch.object(B,'safe_lock',lambda p,*a,**kw:p.lstat()),patch.object(B.time,'sleep') as sleep,patch.object(B.time,'monotonic',return_value=0):
     with os.fdopen(os.open(paths[2],os.O_RDWR),'rb') as busy:
      fcntl.flock(busy.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
      with self.assertRaises(B.LockHold) as err:
       with B.app_custody():self.fail('busy source custody admitted')
-     self.assertEqual(err.exception.category,'BUSY');self.assertEqual([x.args[0] for x in sleep.call_args_list],[2,4,8])
+     self.assertEqual(err.exception.category,'BUSY');self.assertEqual([x.args[0] for x in sleep.call_args_list],[10,20,30,40,50,60,70,20])
      with os.fdopen(os.open(paths[0],os.O_RDWR),'rb') as free:fcntl.flock(free.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     with B.app_custody() as (fds,fence):
      fence();self.assertEqual(len(fds),5)
@@ -225,13 +225,50 @@ class EdgeSourceBootstrap(unittest.TestCase):
    finally:os.close(busy)
  def test_no_retry_nonbusy(self):
   for category in ('MISSING','METADATA','ACL','RACE','IO'):
-   with patch.object(B,'acquire_one',side_effect=B.LockHold('WEB_PATCH',category)),patch.object(B.time,'sleep') as sleep:
+   with patch.object(B,'acquire_one',side_effect=B.LockHold('WEB_PATCH',category)),patch.object(B.time,'sleep') as sleep,patch.object(B.time,'monotonic',return_value=0):
     with self.assertRaises(B.LockHold):
      with B.app_custody():self.fail()
     sleep.assert_not_called()
  def test_bounded_busy(self):
-  with patch.object(B,'acquire_one',side_effect=B.LockHold('API_ADMIN','BUSY')),patch.object(B.time,'sleep') as sleep:
+  with patch.object(B,'acquire_one',side_effect=B.LockHold('API_ADMIN','BUSY')),patch.object(B.time,'sleep') as sleep,patch.object(B.time,'monotonic',return_value=0):
    with self.assertRaises(B.LockHold):
     with B.app_custody():self.fail()
-   self.assertEqual([x.args[0] for x in sleep.call_args_list],[2,4,8])
+   self.assertEqual([x.args[0] for x in sleep.call_args_list],[10,20,30,40,50,60,70,20])
+ def test_successor_explicit_held_and_legacy_options_unchanged(self):
+  self.assertTrue(B.SUCCESSOR_READY);self.assertEqual(B.source_options(['--successor','--check','--debug']),(True,True,['--debug']))
+  self.assertEqual(B.source_options(['--check']),(False,True,[]))
+  with self.assertRaises(B.Hold):B.source_options(['--successor','--successor'])
+  with patch.object(B,'SUCCESSOR_READY',False),patch.object(sys,'argv',['install-edge-source.py','--successor']),patch.object(B,'private_read',side_effect=AssertionError),patch.object(B,'run',side_effect=AssertionError):
+   with self.assertRaises(B.Hold):B.main()
+ def test_exact_successor_pin_order_and_config(self):
+  obj,verify=self.object()
+  with patch.multiple(B,SUCCESSOR_READY=True,SUCCESSOR_CARRIER=self.digest,SUCCESSOR_CONFIG=obj[0]['Id'],SUCCESSOR_ARCHIVE=self.pin,SUCCESSOR_REVISION=self.control,SUCCESSOR_ORDER=(self.run,1)):
+   self.assertEqual(B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify)[0],self.files)
+   with patch.object(B,'SUCCESSOR_ORDER',(self.run+1,1)),self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify)
+   with patch.object(B,'SUCCESSOR_CONFIG','sha256:'+'f'*64),self.assertRaises(B.Hold):B.verify_carrier(obj,self.digest,self.pin,self.key,self.now,verify)
+ def test_successor_probe_only_contends_own_lock_and_releases(self):
+  with tempfile.TemporaryDirectory() as td:
+   etc=pathlib.Path(td);p=etc/'install.lock';p.touch(mode=0o600);fd=os.open(p,os.O_RDWR);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);calls=[]
+   def release(delay):calls.append(delay);fcntl.flock(fd,fcntl.LOCK_UN)
+   try:
+    with patch.object(B,'ETC',etc),patch.object(B,'safe_lock',lambda p,*a,**kw:p.lstat()),patch.object(B,'app_custody',side_effect=AssertionError('peer custody forbidden')),patch.object(B.time,'sleep',side_effect=release):
+     B.successor_probe()
+    self.assertEqual(calls,[10]);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   finally:os.close(fd)
+ def test_successor_lock_inode_replaced_while_waiting_holds(self):
+  with tempfile.TemporaryDirectory() as td:
+   etc=pathlib.Path(td);p=etc/'install.lock';p.touch(mode=0o600);fd=os.open(p,os.O_RDWR);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+   def replace(_):p.rename(etc/'retained');p.touch(mode=0o600)
+   try:
+    with patch.object(B,'ETC',etc),patch.object(B,'safe_lock',lambda p,*a,**kw:p.lstat()),patch.object(B.time,'sleep',side_effect=replace) as sleep:
+     with self.assertRaises(B.LockHold) as err:B.successor_probe()
+     self.assertEqual(err.exception.category,'RACE');sleep.assert_called_once()
+   finally:os.close(fd)
+ def test_eacces_not_retryable(self):
+  import errno
+  with tempfile.TemporaryDirectory() as td:
+   etc=pathlib.Path(td);p=etc/'install.lock';p.touch(mode=0o600)
+   with patch.object(B,'ETC',etc),patch.object(B,'safe_lock',lambda p,*a,**kw:p.lstat()),patch.object(B.fcntl,'flock',side_effect=BlockingIOError(errno.EACCES,'permission')),patch.object(B.time,'sleep') as sleep:
+    with self.assertRaises(B.LockHold) as err:B.successor_probe()
+    self.assertEqual(err.exception.category,'IO');sleep.assert_not_called()
 if __name__=='__main__':unittest.main()
