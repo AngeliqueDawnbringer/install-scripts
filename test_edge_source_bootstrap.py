@@ -182,7 +182,7 @@ class EdgeSourceBootstrap(unittest.TestCase):
      fcntl.flock(busy.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
      with self.assertRaises(B.LockHold) as err:
       with B.app_custody():self.fail('busy source custody admitted')
-     self.assertEqual(err.exception.category,'BUSY');self.assertEqual([x.args[0] for x in sleep.call_args_list],[10,20,30,40,50,60,70,20])
+     self.assertEqual(err.exception.category,'BUSY');self.assertEqual([x.args[0] for x in sleep.call_args_list],[10]*30)
      with os.fdopen(os.open(paths[0],os.O_RDWR),'rb') as free:fcntl.flock(free.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
     with B.app_custody() as (fds,fence):
      fence();self.assertEqual(len(fds),5)
@@ -233,7 +233,57 @@ class EdgeSourceBootstrap(unittest.TestCase):
   with patch.object(B,'acquire_one',side_effect=B.LockHold('API_ADMIN','BUSY')),patch.object(B.time,'sleep') as sleep,patch.object(B.time,'monotonic',return_value=0):
    with self.assertRaises(B.LockHold):
     with B.app_custody():self.fail()
-   self.assertEqual([x.args[0] for x in sleep.call_args_list],[10,20,30,40,50,60,70,20])
+   self.assertEqual([x.args[0] for x in sleep.call_args_list],[10]*30)
+ def test_strict_acquisition_deadline_and_prior_busy(self):
+  from unittest.mock import Mock
+  for prior in (False,True):
+   for late in (300,301):
+    for phase in ('before','after','final'):
+     with self.subTest(prior=prior,late=late,phase=phase):
+      clock=[0];closed=[];calls=[];checks=[]
+      identity=Mock()
+      def acquire(p,role,held):
+       calls.append(role);held.callback(closed.append,role)
+       if prior and len(calls)==1:raise B.LockHold(role,'BUSY')
+       def check():
+        checks.append(role)
+        if phase=='after' or phase=='final' and len(checks)==2:clock[0]=late
+       return 7,check
+      def sleep(x):clock[0]+=x
+      def now():
+       if phase=='before' and (not prior or len(calls)==1 and clock[0]>0) and clock[0]!=late:
+        if not prior:clock[0]=late
+        else:clock[0]=late
+       return clock[0]
+      # For no-prior pre-attempt deadline, initial reading must establish zero.
+      first=[True]
+      def monotonic():
+       if first[0]:first[0]=False;return 0
+       return now()
+      with patch.object(B,'acquire_one',side_effect=acquire),patch.object(B,'lock_identity',return_value=identity),patch.object(B,'safe_lock',return_value=identity),patch.object(B.os,'fstat',return_value=identity),patch.object(B.time,'monotonic',side_effect=monotonic),patch.object(B.time,'sleep',side_effect=sleep):
+       with self.assertRaises(B.LockHold) as err:
+        with B.bounded_custody((pathlib.Path('/fixture'),),('EDGE',)):self.fail('late custody admitted')
+      self.assertEqual(err.exception.category,'BUSY' if prior else 'IO')
+      self.assertEqual(closed,calls)
+      if phase=='before':self.assertEqual(len(calls),int(prior))
+ def test_final_sleep_custody_drift_is_not_busy_timeout(self):
+  clock=[0];closed=[];waits=[];old=object();new=object()
+  def acquire(p,role,held):
+   held.callback(closed.append,role)
+   error=B.LockHold(role,'BUSY');error.identity=old;raise error
+  def sleep(x):waits.append(x);clock[0]+=x
+  for drift in ('RACE','ACL'):
+   clock[0]=0;closed.clear();waits.clear()
+   def safe(p,role,**kw):
+    if clock[0]>=300:
+     if drift=='ACL':raise B.LockHold(role,'ACL')
+     return new
+    return old
+   with patch.object(B,'acquire_one',side_effect=acquire) as attempt,patch.object(B,'safe_lock',side_effect=safe),patch.object(B,'lock_identity',side_effect=lambda x:x),patch.object(B.time,'monotonic',side_effect=lambda:clock[0]),patch.object(B.time,'sleep',side_effect=sleep):
+    with self.assertRaises(B.LockHold) as err:
+     with B.bounded_custody((pathlib.Path('/fixture'),),('EDGE',)):self.fail('late custody admitted')
+   self.assertEqual(err.exception.category,drift)
+   self.assertEqual(waits,[10]*30);self.assertEqual(attempt.call_count,30);self.assertEqual(closed,['EDGE']*30)
  def test_successor_explicit_held_and_legacy_options_unchanged(self):
   self.assertTrue(B.SUCCESSOR_READY);self.assertEqual(B.source_options(['--successor','--check','--debug']),(True,True,['--debug']))
   self.assertEqual(B.source_options(['--check']),(False,True,[]))
