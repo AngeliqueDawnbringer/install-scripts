@@ -1,6 +1,7 @@
 """Exact additive #132 successor; ordinary disposable source tests only."""
 import hashlib,os,re,subprocess,tempfile,types,unittest,sys,ast,contextlib,io
 from pathlib import Path
+from api_v5_historical_wrapper import prior_v5_wrapper
 from test_api_normal_settled_successor import prior_settled_wrapper
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parent
@@ -12,6 +13,7 @@ def sha(b):return hashlib.sha256(b).hexdigest()
 def need(x):
  if not x:raise RuntimeError('SUCCESSOR_NATIVE_PACKAGE_HOLD')
 def prior_wrapper(b):
+ b=prior_v5_wrapper(b)
  need(sha(b)==WRAPPER);b=prior_settled_wrapper(b)
  a=b.index(b'unpack_api_normal_successor() {\n');z=b.index(b'main() {\n',a)
  branch=b'    if [[ ${1-} = api && ${2-} = --commission-normal-successor ]]; then\n        shift 2\n        api_normal_successor "$@"\n        return\n    fi\n'
@@ -19,7 +21,7 @@ def prior_wrapper(b):
  old=(b[:a]+b[z:]).replace(branch,b'',1);need(sha(old)==OLD);return old
 ENV={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONDONTWRITEBYTECODE':'1'}
 def unpack(base):
- raw=(ROOT/'install-app-route.sh').read_bytes();prior_wrapper(raw)
+ raw=prior_v5_wrapper((ROOT/'install-app-route.sh').read_bytes());prior_wrapper(raw)
  fixture=base/'unpack.sh';fixture.write_bytes(raw.rsplit(b'main "$@"\n',1)[0]+b'unpack_api_normal_successor "$1"\nunpack_api_normal_commission_held "$1"\n')
  result=subprocess.run(['/bin/bash',str(fixture),str(base)],env=ENV,capture_output=True,timeout=30);need(result.returncode==0 and not result.stdout and not result.stderr)
  package=base/'normal-successor';p=package/'normal-controller-v2';manifest=(p/'SHA256SUMS').read_bytes()

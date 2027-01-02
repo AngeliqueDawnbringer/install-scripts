@@ -1,6 +1,7 @@
 """Exact v4 source-only successor and dynamic authenticated runtime adapter."""
 import hashlib,os,subprocess,tempfile,unittest
 from pathlib import Path
+from api_v5_historical_wrapper import prior_v5_wrapper
 ROOT=Path(__file__).resolve().parent
 OLD='9602b263492132d6181d4bf33ff4566a97bde4ef72ca007bbd2f8543f53a97e6'
 WRAPPER='6ce24ca957455b678700c117e274c7b98a0afbe9ad721ae0e35520c35184e57a'
@@ -12,6 +13,7 @@ def sha(b):return hashlib.sha256(b).hexdigest()
 def need(x):
  if not x:raise RuntimeError('INDEPENDENT_SUCCESSOR_NATIVE_HOLD')
 def prior_independent_wrapper(b):
+ b=prior_v5_wrapper(b)
  need(type(b) is bytes and len(b)==WRAPPER_SIZE and sha(b)==WRAPPER)
  a=b.index(b'\nunpack_api_normal_independent_successor() {\n')
  z=b.index(b'\nmain() {\n',a)
@@ -20,7 +22,7 @@ def prior_independent_wrapper(b):
  old=(b[:a]+b[z:]).replace(branch,b'',1)
  need(sha(old)==OLD);return old
 def unpack(base):
- raw=(ROOT/'install-app-route.sh').read_bytes();old=prior_independent_wrapper(raw)
+ raw=prior_v5_wrapper((ROOT/'install-app-route.sh').read_bytes());old=prior_independent_wrapper(raw)
  fixture=base/'unpack.sh';fixture.write_bytes(raw.rsplit(b'main "$@"\n',1)[0]+b'unpack_api_normal_independent_successor "$1"\nunpack_api_normal_settled_successor "$1"\n')
  q=subprocess.run(['/bin/bash',str(fixture),str(base)],env=ENV,capture_output=True,timeout=30);need((q.returncode,q.stdout,q.stderr)==(0,b'',b''))
  p=base/'normal-independent-successor';pins=dict(PINS)
