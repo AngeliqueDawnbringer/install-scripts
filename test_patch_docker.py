@@ -316,7 +316,18 @@ ENTRYPOINT ["python","-B","-u","client.py"]"""
     if k in ('website','api'):
         source_release(k,root,p.docker('image','inspect','-f','{{.Id}}','dawn-patch-'+k+':tested'))
     if k in ('website','publisher'):return web_switch(root,cfg,old,k)
-    if k=='api':return api_switch(root,cfg,old)
+    if k=='api':
+        api_switch(root,cfg,old)
+        from test_api_normal_held import native_entrypoint
+        native_entrypoint()
+        from test_api_normal_controller import native
+        native()
+        from test_api_normal_commission_held import native as commission_native
+        commission_native()
+        from test_api_normal_recovery_native import native as recovery_native
+        recovery_native()
+        from test_api_normal_dynamic_native import native as dynamic_native
+        return dynamic_native()
     if k!='mail':return
     p.ROOT=root
     cfg.write_text('services:\n  mail:\n    network_mode: none\n    image: dawn-mail-worker-mail\n    read_only: true\n    tmpfs: ["/tmp"]\n')
@@ -343,6 +354,9 @@ if __name__=='__main__':
     if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted':
         raise SystemExit('Use only on a disposable GitHub-hosted runner')
     with tempfile.TemporaryDirectory() as folder:exercise(sys.argv[1],Path(folder))
+    if sys.argv[1]=='website':
+        from test_systemd_profile import native
+        native()
     if sys.argv[1]=='cache':
         import subprocess
         checks=Path('mx-recovery.sh').read_text().split('[[ $EUID = 0 ]]')[0]

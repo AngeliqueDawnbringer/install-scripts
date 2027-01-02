@@ -98,4 +98,181 @@ class EditorialTest(unittest.TestCase):
             self.row['live']=flag
             with self.assertRaises(ValueError):propose(self.row)
 
+from proposal import prepare_summary, prepare, validate, retry_decision, digest
+
+
+class DraftTests(unittest.TestCase):
+    def setUp(self):
+        self.cover = dict(asset='a'*32,sha256='b'*64,alt='A mail gateway',licence='Original')
+        self.args = dict(article_id=1114,edition=2,media_revision=3,
+                         fields=dict(summary='Mail policy guide',cover=self.cover),
+                         rationale='Clarify scope',provenance='Editorial fixture',key='c'*32)
+        self.source = (2,3)
+        self.asset = dict(sha256='b'*64,validated=True,mime='image/webp')
+
+    def check(self, proposal):
+        return validate(proposal,current=lambda article:self.source,
+                        private_cover=lambda article,asset:self.asset)
+
+    def test_digest_and_retry(self):
+        proposal = prepare(**self.args)
+        checked = self.check(proposal)
+        self.assertEqual(checked['body']['kind'],'combined')
+        self.assertEqual(retry_decision(None,checked),'insert')
+        self.assertEqual(retry_decision(proposal['digest'],checked),'return-existing')
+        with self.assertRaises(ValueError):
+            retry_decision('d'*64,checked)
+
+    def test_does_not_accept_control_fields(self):
+        for k in ('publish','approved','reviewer','rollback','delete','body','path'):
+            with self.assertRaises(ValueError):
+                prepare(**dict(self.args,fields={k:'yes'}))
+        with self.assertRaises(ValueError):
+            self.check(dict(prepare(**self.args),publish=True))
+
+    def test_stale(self):
+        for source in (None,(3,3),(2,4)):
+            self.source=source
+            with self.assertRaises(ValueError):
+                self.check(prepare(**self.args))
+
+    def test_invalid_asset(self):
+        for bad in (None,dict(self.asset,mime='text/html'),dict(self.asset,validated=False),
+                    dict(self.asset,sha256='a'*64)):
+            self.asset=bad
+            with self.assertRaises(ValueError):
+                self.check(prepare(**self.args))
+
+    def test_untrusted_markup(self):
+        for text in ('<script>','x\x00',' ','x'*501):
+            with self.assertRaises(ValueError):
+                prepare(**dict(self.args,fields={'summary':text}))
+
+    def test_tampering(self):
+        proposal=prepare(**self.args)
+        proposal['body']['fields']['cover']['alt']='Another image'
+        with self.assertRaises(ValueError):
+            self.check(proposal)
+        proposal['body']['kind']='publish'
+        proposal['digest']=digest(proposal['body'])
+        with self.assertRaises(ValueError):
+            self.check(proposal)
+
+    def test_missing_provenance_and_external_asset(self):
+        with self.assertRaises(ValueError):
+            prepare(**dict(self.args,provenance=''))
+        self.cover['asset']='https://example.test/image'
+        with self.assertRaises(ValueError):
+            prepare(**self.args)
+
+    def test_copy_only(self):
+        self.asset=None
+        checked=self.check(prepare(**dict(self.args,fields={'title':'New title'})))
+        self.assertEqual(checked['body']['kind'],'copy')
+
+
+    def test_summary_adapter(self):
+        row=dict(id=1114,live=True,version=2,data=dict(summary='',body='<p>This is a sufficiently detailed opening sentence for review.</p>'))
+        proposal=prepare_summary(row,media_revision=3,rationale='Summary missing',
+                                 provenance='Existing introduction',key='c'*32)
+        checked=self.check(proposal)
+        self.assertEqual(set(checked['body']['fields']),{'summary'})
+        row['data']['summary']='Existing summary'
+        with self.assertRaises(ValueError):
+            prepare_summary(row,media_revision=3,rationale='Summary missing',
+                            provenance='Existing introduction',key='c'*32)
+
+    def test_comparison(self):
+        from proposal import comparison
+        row=dict(id=1114,live=True,version=2,data=dict(summary='<old & text>',
+                 cover='hidden-name.webp',cover_version=3))
+        html=comparison(prepare(**self.args),source=row,private_cover=lambda *_:self.asset)
+        self.assertIn('&lt;old &amp; text&gt;',html)
+        for expected in ('Mail policy guide','A mail gateway','Original','Cover revision 3'):
+            self.assertIn(expected,html)
+        for hidden in ('hidden-name','<form','<img',self.cover['asset'],self.args['key']):
+            self.assertNotIn(hidden,html)
+        self.assertEqual(row['data']['summary'],'<old & text>')
+
+    def test_comparison_refuses_invalid_source(self):
+        from proposal import comparison
+        row=dict(id=1114,live=True,version=2,data=dict(cover_version=3,title='Unchanged'))
+        for changes in (dict(id=1115),dict(live=False),dict(version=3),dict(data={}),dict(version=True)):
+            with self.assertRaises(ValueError):
+                comparison(prepare(**self.args),source=dict(row,**changes),private_cover=lambda *_:self.asset)
+        with self.assertRaises(ValueError):
+            comparison(prepare(**dict(self.args,fields={'title':'Unchanged'})),
+                       source=row,private_cover=lambda *_:None)
+
+    def test_reserved_and_out_of_range_ids(self):
+        for article_id in (0,1,9,10,True,'1114',1000000000):
+            with self.assertRaises(ValueError):
+                prepare(**dict(self.args,article_id=article_id))
+        for article_id in (11,999999999):
+            self.assertEqual(prepare(**dict(self.args,article_id=article_id))['body']['article_id'],article_id)
+
+    def test_decision_is_metadata_only(self):
+        from datetime import datetime, timezone
+        from proposal import decision
+        envelope=prepare(**self.args)
+        pending=dict(draft='f'*32,version=4,state='pending_review',envelope=envelope)
+        request=dict(draft='f'*32,version=4,digest=envelope['digest'],action='approve')
+        args=dict(session=object(),reviewer_identity=lambda session:'human_1',
+                  article_owner=lambda article:'human_1',pending=pending,
+                  current=lambda _:self.source,private_cover=lambda *_:self.asset,
+                  now=datetime(2026,12,23,tzinfo=timezone.utc))
+        for action,state in [('approve','approved'),('reject','rejected')]:
+            detail=decision(dict(request,action=action),**args)
+            self.assertEqual(detail['state'],state)
+            self.assertEqual(detail['reviewer'],'human_1')
+            self.assertEqual((detail['edition'],detail['media_revision']),(2,3))
+            self.assertNotIn('fields',detail)
+            self.assertNotIn('rationale',detail)
+            self.assertNotIn(self.cover['asset'],str(detail))
+        self.assertEqual(pending['state'],'pending_review')
+        for change in (dict(version=3),dict(draft='0'*32),dict(digest='0'*64),
+                       dict(action='publish'),dict(reviewer='forged'),dict(version=True)):
+            with self.assertRaises(ValueError):
+                decision(dict(request,**change),**args)
+        for state in ('rejected','approved','stale','published','prepared','failed'):
+            with self.assertRaises(ValueError):
+                decision(request,**dict(args,pending=dict(pending,state=state)))
+        with self.assertRaises(PermissionError):
+            decision(request,**dict(args,reviewer_identity=lambda session:None))
+        with self.assertRaises(ValueError):
+            decision(request,**dict(args,private_cover=lambda *_:None))
+        self.source=(2,4)
+        with self.assertRaises(ValueError):
+            decision(request,**args)
+
+    def test_decision_requires_current_article_owner_before_private_lookups(self):
+        from datetime import datetime, timezone
+        from proposal import decision
+        envelope = prepare(**self.args)
+        pending = dict(draft='f'*32,version=4,state='pending_review',envelope=envelope)
+        request = dict(draft='f'*32,version=4,digest=envelope['digest'],action='approve')
+        lookups=[]
+        def unavailable(*_):
+            self.fail('Unauthorized human must not reach source or private media')
+        def owner_lookup(article):
+            lookups.append(article)
+            return owner
+        base=dict(session=object(),reviewer_identity=lambda session:'human_1',
+                  article_owner=owner_lookup,pending=pending,current=unavailable,
+                  private_cover=unavailable,now=datetime(2026,12,23,tzinfo=timezone.utc))
+        for owner in (None,'','human_2',True,'Human_1','x'*65):
+            # Reject is an owner decision too. A changed assignment cannot reuse
+            # a comparison from before the ownership transfer.
+            for action in ('approve','reject'):
+                with self.subTest(owner=owner,action=action):
+                    with self.assertRaises(PermissionError):
+                        decision(dict(request,action=action),**base)
+        self.assertEqual(lookups,[self.args['article_id']]*12)
+        owner='human_1'
+        detail=decision(request,**dict(base,current=lambda _:self.source,
+                        private_cover=lambda *_:self.asset))
+        self.assertEqual(detail['reviewer'],'human_1')
+        self.assertEqual(pending['state'],'pending_review')
+        self.assertNotIn('owner',detail)
+
 if __name__=='__main__':unittest.main()
