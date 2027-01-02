@@ -43,7 +43,7 @@ class Transaction(unittest.TestCase):
   self.marker=dict(schema='api-normal-controller-source-committed-v3',mode='normal-existing-v1',source_sha256=M.OLD_SOURCE_SHA,source_identity=list(M.identity(self.source.lstat())),package_sha256=M.OLD_PACKAGE_SHA,receipt_sha256=M.RECEIPT_SHA,initial_state_sha256=F.sha(before),initial_packet_sha256='b'*64,boot_id='fixture-boot',lock_identities=[list(M.identity(p.lstat())[:6]) for p in self.paths],edge_source={'fixture':'old exact source'})
   self.commit.write_bytes(M.raw(self.marker));self.commit.chmod(0o600)
   self.witness.write_bytes(M.raw({'schema':'api-normal-controller-source-completion-witness-v1','completion_sha256':M.sha(self.commit.read_bytes()),'completion_identity':list(M.identity(self.commit.lstat()))}));self.witness.chmod(0o600)
-  self.data=data;self.trace=[];self.opened=[];self.closed=[]
+  self.trace=[];self.opened=[];self.closed=[]
   outer=self
   class Local(original.Local):
    # Root UID projection only for disposable nonroot fixture. Retain
@@ -56,6 +56,15 @@ class Transaction(unittest.TestCase):
      a=os.fstat(f.fileno());outer.assertTrue(stat.S_ISREG(a.st_mode) and a.st_nlink==1 and not a.st_mode&0o022 and 0<a.st_size<=262144);b=f.read(262145);z=os.fstat(f.fileno())
     outer.assertTrue(M.identity(a)==M.identity(z)==M.identity(Path(p).lstat()) and len(b)==a.st_size);return b
   self.local=Local()
+  # Actual old signed #132 normal_runtime read_package function, not a
+  # fabricated inclusive fixture. Exact module bytes come from old wrapper.
+  old_runtime=types.ModuleType('fixture_actual_old_normal_runtime');old_runtime.__file__='normal_runtime.py'
+  self.assertEqual(M.sha(data['normal_runtime.py']),'6a91d7e35b2ffa8ecb9eeba27fb74195ca3ae4c191ab3b2fc0481785061f6fa9')
+  exec(compile(data['normal_runtime.py'],old_runtime.__file__,'exec'),old_runtime.__dict__)
+  old_runtime.NORMAL_ROOT=self.oldpkg
+  read_roll=types.SimpleNamespace(NORMAL_PACKAGE_SHA=M.OLD_PACKAGE_SHA,NORMAL_RECEIPT_SHA=M.RECEIPT_SHA,NORMAL_SELF_SHA=M.OLD_SOURCE_SHA,trusted_read=self.local.read)
+  self.data=old_runtime.read_package(read_roll)
+  self.assertEqual(set(self.data),M.OLD_MEMBERS);self.assertNotIn('SHA256SUMS',self.data)
   def snap(local,p,mode=None):
    a=p.lstat();outer.assertTrue(stat.S_ISREG(a.st_mode) and a.st_nlink==1 and not a.st_mode&0o022 and (mode is None or stat.S_IMODE(a.st_mode)==mode));b=local.read(p);i=M.identity(a);outer.assertEqual(M.identity(p.lstat()),i);return b,i
   self.snap=patch.object(M,'snapshot',side_effect=snap);self.snap.start();self.addCleanup(self.snap.stop)
@@ -88,6 +97,15 @@ class Transaction(unittest.TestCase):
   return dict(slot=slot,revision=c*64,carrier_ref=F.R.G+'api-release@sha256:'+c*64,carrier_config='sha256:'+c*64,payload_sha256=c*64,roles={r:dict(manifest='sha256:'+c*64,config='sha256:'+c*64,container_id='%064x'%(int(c)*10+i+1)) for i,r in enumerate(F.B.ROLES)})
  def run_successor(self):
   return M.commission(self.local,self.adopter,self.roll,self.adapter,lambda *_:self.old_ops,self.new_source,self.newdata,F,T,lambda:None)
+ def test_actual_old_manifest_exclusive_contract_and_wrong_metadata(self):
+  self.assertEqual(set(self.data),M.OLD_MEMBERS);self.assertNotIn('SHA256SUMS',self.data)
+  original=self.source.read_bytes();m=self.commit.read_bytes()
+  # A fabricated inclusive return or a changed member must not admit.
+  self.data['SHA256SUMS']=(self.oldpkg/'SHA256SUMS').read_bytes()
+  with self.assertRaisesRegex(RuntimeError,'OLD_PACKAGE'):self.run_successor()
+  self.data.pop('SHA256SUMS');self.data['normal_runtime.py']+=b'x'
+  with self.assertRaisesRegex(RuntimeError,'OLD_PACKAGE'):self.run_successor()
+  self.assertEqual(self.source.read_bytes(),original);self.assertEqual(self.commit.read_bytes(),m);self.assertEqual(self.state.read_bytes(),self.state_raw);self.assertFalse(self.intent.exists())
  def test_successor_preserves_exact_partial_state(self):
   result=self.run_successor();self.assertTrue(result['source_applied']);self.assertFalse(result['activation_authorized']);self.assertFalse(self.intent.exists())
   self.assertEqual(self.state.read_bytes(),self.state_raw);self.assertEqual(self.source.read_bytes(),self.new_source);self.assertTrue(self.oldpkg.exists() and self.newpkg.exists());self.assertEqual(sorted(self.opened),sorted(self.closed))
