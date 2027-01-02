@@ -15,7 +15,7 @@ if [[ ${1-} == --upgrade ]]; then
 """Owner-invoked exact signed TechShift controller-only migration.
 No container create/start/stop/tag; no NGINX/systemd mutation or new credentials.
 """
-import base64,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,tempfile,time,types,sys
+import base64,errno,fcntl,gzip,hashlib,io,json,os,pathlib,re,stat,subprocess,tempfile,time,types,sys
 P=pathlib.Path
 BASE=P('/opt/techshift-web-production'); D=P('/var/lib/techshift-web-production'); ETC=P('/etc/techshift-web-production')
 UNIT=P('/etc/systemd/system')
@@ -62,7 +62,40 @@ def stage(name):
 def diagnostic_flags(argv):
     need(argv in ([],['--verbose'],['--debug']))
     return argv[0][2:] if argv else 'normal'
+class LockBusyTimeout(Exception):pass
+def lock_wait(held,fence):
+    started=time.monotonic()
+    deadline=started+300
+    last=started
+    def clock():
+        nonlocal last
+        now=time.monotonic()
+        need(now>=last)
+        last=now
+        return now
+    delay=10
+    while True:
+        fence()
+        if clock()>deadline:raise LockBusyTimeout()
+        try:
+            fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN,errno.EWOULDBLOCK):raise
+            fence()
+            remaining=deadline-clock()
+            if remaining<=0:raise LockBusyTimeout() from None
+            wait=min(delay,remaining)
+            try:print('TECHSHIFT_SOURCE_WAIT LOCK_BUSY; retry_seconds='+str(int(wait))+'; no role or timer action',file=sys.stderr,flush=True)
+            except OSError:pass
+            time.sleep(wait)
+            delay+=10
+        else:
+            fence()
+            if clock()>deadline:raise LockBusyTimeout()
+            return
 def failure_summary(exc):
+    if type(exc) is LockBusyTimeout:
+        return 'DEFER_TECHSHIFT_SOURCE; stage=LOCKS reason=LOCK_BUSY_TIMEOUT; no role or timer action'
     kind=type(exc).__name__ if type(exc) in (ValueError,RuntimeError,FileNotFoundError,PermissionError,BlockingIOError,OSError,subprocess.TimeoutExpired) else 'Exception'
     return 'HOLD_TECHSHIFT_SOURCE; stage='+CURRENT_STAGE+(' class='+kind if DIAGNOSTIC_LEVEL=='debug' else '')+'; no role or timer action'
 def need(ok):
@@ -276,9 +309,8 @@ def upgrade():
     lock=D/'update.lock';st=lock.lstat()
     need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600)
     with os.fdopen(os.open(lock,os.O_RDWR|os.O_NOFOLLOW),'rb') as held:
-        fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
         def fence():need(oid(st)==oid(os.fstat(held.fileno()))==oid(lock.lstat()))
-        fence();stage('PAUSED');paused();stage('RECOVERY');recover_profile(fence);stage('INCUMBENT');before,credential=installed();s=state_from(before[D/'state.json']);edge_before=edge_source()
+        lock_wait(held,fence);stage('PAUSED');paused();stage('RECOVERY');recover_profile(fence);stage('INCUMBENT');before,credential=installed();s=state_from(before[D/'state.json']);edge_before=edge_source()
         # Only the existing normal channel carrier is pulled, never role images.
         stage('SIGNED_TARGET');run(['/usr/bin/docker','pull',CHANNEL],timeout=300)
         carrier,config,labels=carrier_read()

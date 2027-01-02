@@ -167,7 +167,7 @@ docker() {
     def test_explicit_migration_embedded_identity_and_scope(self):
         first,helper=split_installer()
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),FIRST_SHA)
-        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'cfbb41b413a5ab93b34a9d19595c4c29c6071ed949b786f73e0d128a7aa0c72f')
+        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'3c80e30d0c5e6eae7351a8aadd72d3d4545a3b833c8028998aa1a21f32983fe4')
         self.assertNotRegex(helper,r'(?im)\b(?:gh|git|scp|ssh|curl|wget)\b|actions/|GITHUB_TOKEN|docker build')
         self.assertIn("['/usr/bin/docker','pull',CHANNEL]",helper)
         self.assertNotIn("['/usr/bin/docker','run'",helper)
@@ -344,5 +344,70 @@ docker() {
             msg=ns['failure_summary'](FileNotFoundError('PRIVATE_SECRET'));self.assertIn('stage=SIGNED_TARGET class=FileNotFoundError',msg);self.assertNotIn('PRIVATE_SECRET',msg)
         with patch.dict(ns,DIAGNOSTIC_LEVEL='normal',CURRENT_STAGE='RECOVERY'):
             self.assertNotIn('class=',ns['failure_summary'](ValueError('PRIVATE_SECRET')))
+    def test_exact_lock_busy_wait_bound_and_integrity(self):
+        import errno
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        from unittest.mock import Mock
+        clock=[0]; waits=[]
+        def sleep(x):waits.append(x);clock[0]+=x
+        fence=Mock()
+        with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=BlockingIOError(errno.EAGAIN,'private')) as lock:
+            with self.assertRaises(ns['LockBusyTimeout']):ns['lock_wait'](7,fence)
+        self.assertEqual(waits,[10,20,30,40,50,60,70,20]);self.assertEqual(sum(waits),300);self.assertEqual(lock.call_count,9)
+        self.assertIn('reason=LOCK_BUSY_TIMEOUT',ns['failure_summary'](ns['LockBusyTimeout']()))
+        waits.clear();clock[0]=0
+        with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=[BlockingIOError(errno.EAGAIN,'private'),None]) as lock:
+            ns['lock_wait'](7,fence)
+        self.assertEqual(waits,[10]);self.assertEqual(lock.call_count,2)
+        with patch.object(ns['time'],'sleep') as delay,patch.object(ns['fcntl'],'flock',side_effect=PermissionError(errno.EACCES,'private')):
+            with self.assertRaises(PermissionError):ns['lock_wait'](7,fence)
+            delay.assert_not_called()
+        with patch.object(ns['time'],'sleep') as delay,patch.object(ns['fcntl'],'flock',side_effect=BlockingIOError(errno.EAGAIN,'private')):
+            with self.assertRaises(ValueError):ns['lock_wait'](7,Mock(side_effect=[None,ValueError('drift')]))
+            delay.assert_not_called()
+        with patch.object(ns['fcntl'],'flock') as lock:
+            with self.assertRaises(ValueError):ns['lock_wait'](7,Mock(side_effect=ValueError('drift')))
+            lock.assert_not_called()
+    def test_real_independent_lock_ownership_and_release(self):
+        import fcntl
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'update.lock';p.touch()
+            with p.open('rb') as incumbent,p.open('rb') as waiting,p.open('rb') as foreign:
+                fcntl.flock(incumbent,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                clock=[0]; waits=[]
+                identity=ns['oid'](p.lstat())
+                def fence():self.assertEqual(identity,ns['oid'](os.fstat(waiting.fileno())));self.assertEqual(identity,ns['oid'](p.lstat()))
+                def sleep(seconds):
+                    waits.append(seconds);clock[0]+=seconds
+                    # Real independent incumbent is released on first bounded wait.
+                    fcntl.flock(incumbent,fcntl.LOCK_UN)
+                with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep):
+                    ns['lock_wait'](waiting,fence)
+                self.assertEqual(waits,[10])
+                with self.assertRaises(BlockingIOError):fcntl.flock(foreign,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                fcntl.flock(waiting,fcntl.LOCK_UN)
+                fcntl.flock(foreign,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    def test_acquired_after_final_fence_deadline_and_clock_regression(self):
+        import fcntl
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'update.lock';p.touch()
+            with p.open('rb') as incumbent,p.open('rb') as foreign:
+                fcntl.flock(incumbent,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                clock=[0];fences=[0]
+                def fence():
+                    fences[0]+=1
+                    if fences[0]==4:clock[0]=301
+                def sleep(x):clock[0]+=x;fcntl.flock(incumbent,fcntl.LOCK_UN)
+                with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep):
+                    with self.assertRaises(ns['LockBusyTimeout']):
+                        with p.open('rb') as waiting:ns['lock_wait'](waiting,fence)
+                self.assertEqual(fences[0],4)
+                fcntl.flock(foreign,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        from unittest.mock import Mock
+        with patch.object(ns['time'],'monotonic',side_effect=[10,9]),patch.object(ns['fcntl'],'flock') as lock:
+            with self.assertRaises(ValueError):ns['lock_wait'](7,Mock())
+            lock.assert_not_called()
 if __name__=='__main__':
     unittest.main()
