@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parent
 OLD='be09d4018d4d24d6b7b2a15c231d1e8c4639a5410b15ae2d1662877b38ce7523'
-WRAPPER='cb07de6fd3a88b399eeb8ee16be3512786e6b1e34ff8806e8a0d52bb52405383'
-PIN={'normal-roll.py':'7147cc21a78e8578779442c8d5b890be72c24ab08635f940c8f62072a524670c','normal-controller-v2/SHA256SUMS':'250048301473c7accf8544336d6c491c0490602e23da6bff2585568052f45de8','normal-controller-v2/normal_stage_recovery.py':'a52abecff5da78fad75eb0277e61f2492c1a9c9b6ef3ce5e5210d8e44f7e3ede','normal-successor.py':'5f1b2e1467575dfcb9c0ac5923dac48419e559d537f7e3a0f61eacf65e90c8fb','normal-successor-entry.py':'dd23844619e9715d791f4ef9bb441957803ad279f55d0cd026b545a3d2767a07'}
-TEST={'test_successor.py':'7a32cb7f36cb0f4336316fdf4510a185c662040703215b8dd63b5658d604c9e9','test_successor_physical.py':'11b8c115dd1e0f11e8b594ac158816a85eab5805e43cfad2520a9f884873461d','test_normal_lifecycle.py':'3ebbb80474b4b3da303c704cf56204d539efa3c09c7f4c4f113602b87c87c3c4','test_normal_plan.py':'28caaeda23ff66c604ab15dbe1bd56fb37815af8789476636b70b3062978bd35','test_partial_recovery.py':'ab7c590b921cf3ff3f0d170488f889b89fa66dd2fb5aeb47101e0f59f6f9b999','test_runtime_progress.py':'9b7e86affc1c848d4807609e1272f494b0dcc30eff489f96814825e08c043758'}
+WRAPPER='c36404c39486651313bbbbba15b9fe845d6626c7bf6fa88e037c723182121c69'
+PIN={'normal-roll.py':'7147cc21a78e8578779442c8d5b890be72c24ab08635f940c8f62072a524670c','normal-controller-v2/SHA256SUMS':'250048301473c7accf8544336d6c491c0490602e23da6bff2585568052f45de8','normal-controller-v2/normal_stage_recovery.py':'a52abecff5da78fad75eb0277e61f2492c1a9c9b6ef3ce5e5210d8e44f7e3ede','normal-successor.py':'5f1b2e1467575dfcb9c0ac5923dac48419e559d537f7e3a0f61eacf65e90c8fb','normal-successor-entry.py':'b1457c4cf469804bb1676eb18c9d142831e1db6239d6db593e5652829cbe4937'}
+TEST={'actual_installed_loader_replay.py':'212937ec9a7b1805a583fff27ac99b3c8a7bd634a22dfcf4f92895ebecaba418','test_successor.py':'7a32cb7f36cb0f4336316fdf4510a185c662040703215b8dd63b5658d604c9e9','test_successor_physical.py':'ba115a725fcbf5e0ff824314d2771fe7aece67be7185527dc8775d02679dc52d','test_normal_lifecycle.py':'3ebbb80474b4b3da303c704cf56204d539efa3c09c7f4c4f113602b87c87c3c4','test_normal_plan.py':'28caaeda23ff66c604ab15dbe1bd56fb37815af8789476636b70b3062978bd35','test_partial_recovery.py':'ab7c590b921cf3ff3f0d170488f889b89fa66dd2fb5aeb47101e0f59f6f9b999','test_runtime_progress.py':'9b7e86affc1c848d4807609e1272f494b0dcc30eff489f96814825e08c043758'}
 def sha(b):return hashlib.sha256(b).hexdigest()
 def need(x):
  if not x:raise RuntimeError('SUCCESSOR_NATIVE_PACKAGE_HOLD')
@@ -52,7 +52,19 @@ class NormalSuccessor(unittest.TestCase):
    self.assertIn('stage=INSTALLED_PACKAGE reason=API_NORMAL_SUCCESSOR_OLD_PACKAGE',m.failure(RuntimeError('API_NORMAL_SUCCESSOR_OLD_PACKAGE')))
    for exc in (RuntimeError('PRIVATE-VALUE'),ValueError('PRIVATE-VALUE'),subprocess.CalledProcessError(1,['PRIVATE-VALUE'],output=b'PRIVATE-VALUE',stderr=b'PRIVATE-VALUE')):
     result=m.failure(exc);self.assertNotIn('PRIVATE-VALUE',result);self.assertIn('no role or timer action',result)
+   try:exec(compile("raise KeyError('PRIVATE-VALUE')",'canonical-roll.py','exec'),{})
+   except KeyError as exc:
+    result=m.failure(exc);self.assertIn('where=canonical-roll.py:1',result);self.assertNotIn('PRIVATE-VALUE',result)
    with self.assertRaises(RuntimeError):m.stage('PRIVATE-VALUE')
+ def test_actual_installed_loader_argv_scope(self):
+  with tempfile.TemporaryDirectory() as td:
+   base=Path(td);raw,p=unpack(base);data=test_sources()
+   old=base/'old-wrapper.sh';old.write_bytes(prior_wrapper(raw))
+   replay=base/'actual_installed_loader_replay.py';replay.write_bytes(data[replay.name])
+   for opt in ([],['-O']):
+    for mode in ('none','--debug','--verbose','--unfixed','--error'):
+     q=subprocess.run(['/usr/bin/python3','-BI',*opt,str(replay),str(old),str(p/'normal-successor-entry.py'),mode],env=ENV,capture_output=True,timeout=30)
+     self.assertEqual((q.returncode,q.stdout,q.stderr),(0,b'ACTUAL_SIGNED_OLD_LOADER_PASS\n',b''))
  def test_actual_enabled_source_and_recovery(self):
   from test_api_normal_commission_held import prepare
   data=test_sources()
@@ -63,13 +75,13 @@ class NormalSuccessor(unittest.TestCase):
    env=dict(ENV,PYTHONPATH=str(base/'normal-commission/normal-controller-v1')+':'+str(work/'baseline'),DAWN_TEST_OLD_INSTALLER_PATH=str(base/'old-wrapper.sh'))
    for opt in ([],['-O']):
     result=subprocess.run(['/usr/bin/python3','-B',*opt,'-m','unittest','discover','-s',str(p),'-p','test_successor*.py'],cwd=p,env=env,capture_output=True,timeout=90)
-    self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:]);self.assertIn(b'Ran 12 tests',result.stderr)
+    self.assertEqual(result.returncode,0,result.stderr.decode(errors='replace')[-6000:]);self.assertIn(b'Ran 13 tests',result.stderr)
    tests=base/'tests';tests.mkdir();candidate=base/'candidate';candidate.mkdir()
    (candidate/'normal-roll.py').write_bytes((p/'normal-roll.py').read_bytes())
    (candidate/'normal-controller-v1').mkdir()
    (candidate/'normal-controller-v1/normal-target-receipt.json').write_bytes((p/'normal-controller-v2/normal-target-receipt.json').read_bytes())
    for n in TEST:
-    if not n.startswith('test_successor'):(tests/n).write_bytes(data[n])
+    if n.startswith('test_') and not n.startswith('test_successor'):(tests/n).write_bytes(data[n])
    env=dict(ENV,PYTHONPATH=str(p/'normal-controller-v2')+':'+str(work/'baseline'))
    for opt in ([],['-O']):
     result=subprocess.run(['/usr/bin/python3','-B',*opt,'-m','unittest','discover','-s',str(tests),'-p','test_*.py'],cwd=tests,env=env,capture_output=True,timeout=90)

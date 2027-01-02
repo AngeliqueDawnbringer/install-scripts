@@ -61,7 +61,7 @@ class Transaction(unittest.TestCase):
   old_runtime=types.ModuleType('fixture_actual_old_normal_runtime');old_runtime.__file__='normal_runtime.py'
   self.assertEqual(M.sha(data['normal_runtime.py']),'6a91d7e35b2ffa8ecb9eeba27fb74195ca3ae4c191ab3b2fc0481785061f6fa9')
   exec(compile(data['normal_runtime.py'],old_runtime.__file__,'exec'),old_runtime.__dict__)
-  old_runtime.NORMAL_ROOT=self.oldpkg
+  self.actual_runtime=old_runtime;old_runtime.NORMAL_ROOT=self.oldpkg
   read_roll=types.SimpleNamespace(NORMAL_PACKAGE_SHA=M.OLD_PACKAGE_SHA,NORMAL_RECEIPT_SHA=M.RECEIPT_SHA,NORMAL_SELF_SHA=M.OLD_SOURCE_SHA,trusted_read=self.local.read)
   self.data=old_runtime.read_package(read_roll)
   self.assertEqual(set(self.data),M.OLD_MEMBERS);self.assertNotIn('SHA256SUMS',self.data)
@@ -106,6 +106,28 @@ class Transaction(unittest.TestCase):
   self.data.pop('SHA256SUMS');self.data['normal_runtime.py']+=b'x'
   with self.assertRaisesRegex(RuntimeError,'OLD_PACKAGE'):self.run_successor()
   self.assertEqual(self.source.read_bytes(),original);self.assertEqual(self.commit.read_bytes(),m);self.assertEqual(self.state.read_bytes(),self.state_raw);self.assertFalse(self.intent.exists())
+ def test_actual_old_normalops_committed_to_source_receipt(self):
+  # Actual old NormalOps class/committed/read_package/marker/witness/identity
+  # and source verification. Only synthetic local root, boot/Edge read-only
+  # boundaries and actual partial-role probe seam are projected; no Docker.
+  U=self.actual_runtime;L=U.L
+  edge={'manifest_sha256':F.EDGE_MANIFEST,'marker_sha256':'c'*64,'water_sha256':'d'*64,'pair_sha256':'e'*64,'package_sha256':'f'*64}
+  self.marker['edge_source']=edge;self.commit.write_bytes(M.raw(self.marker))
+  self.witness.write_bytes(M.raw({'schema':'api-normal-controller-source-completion-witness-v1','completion_sha256':M.sha(self.commit.read_bytes()),'completion_identity':list(M.identity(self.commit.lstat()))}))
+  self.roll.NORMAL_PACKAGE_SHA=M.OLD_PACKAGE_SHA;self.roll.NORMAL_RECEIPT_SHA=M.RECEIPT_SHA;self.roll.NORMAL_SELF_SHA=M.OLD_SOURCE_SHA;self.roll.trusted_read=self.local.read
+  proof=('fixture-manifest','fixture-marker','fixture-water')
+  base=types.SimpleNamespace(source_proof=lambda value:edge if value==proof else None)
+  fresh=types.SimpleNamespace(fresh_edge_identity=lambda adapter:proof)
+  def factory(fds,fence):
+   ops=U.NormalOps(fds,fence,None,self.roll,base,fresh,None,lambda *_:self.fail('host action'))
+   self.old_ops=ops
+   self.assertEqual(ops.committed(),(self.marker,self.data));self.assertTrue(ops.verify_normal_committed_source())
+   self.assertEqual(ops.bound_source,(self.marker,self.data,proof))
+   return ops
+  with patch.multiple(U,SOURCE=self.source,SOURCE_INTENT=self.intent,SOURCE_COMMITTED=self.commit,SOURCE_WITNESS=self.witness,OPTIONAL_INTENT=self.optional[0],OPTIONAL_COMMITTED=self.optional[1]),patch.multiple(L,LOCKS=self.adapter.LOCKS,STATE=self.state,REQUEST=self.request,read=lambda path,*a:self.local.read(path)):
+   result=M.commission(self.local,self.adopter,self.roll,self.adapter,factory,self.new_source,self.newdata,F,T,lambda:None)
+  self.assertEqual(result['schema'],'api-normal-source-successor-readback-v1');self.assertTrue(result['source_applied']);self.assertFalse(result['activation_authorized']);self.assertFalse(result['publication_authorized']);self.assertFalse(result['timer_started'])
+  self.assertEqual(self.state.read_bytes(),self.state_raw);self.assertEqual(self.source.read_bytes(),self.new_source);self.assertFalse(self.intent.exists())
  def test_successor_preserves_exact_partial_state(self):
   result=self.run_successor();self.assertTrue(result['source_applied']);self.assertFalse(result['activation_authorized']);self.assertFalse(self.intent.exists())
   self.assertEqual(self.state.read_bytes(),self.state_raw);self.assertEqual(self.source.read_bytes(),self.new_source);self.assertTrue(self.oldpkg.exists() and self.newpkg.exists());self.assertEqual(sorted(self.opened),sorted(self.closed))
