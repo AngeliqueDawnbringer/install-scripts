@@ -470,10 +470,16 @@ class TechShiftAdoptionDiagnostic(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/'ts.sh';p.write_bytes((Path(__file__).with_name('install-techshift-web.sh')).read_bytes())
             with patch.object(ns['Path'],'cwd',return_value=Path(td)):
-                b=ns['local_shell']();m=ns['module']('fixture_adopter',b,ns['SOURCE'])
-                self.assertEqual(m.NEW,ns['SITE_SHA']);self.assertEqual(m.EDGE_UPDATER,ns['EDGE_SHA'])
-                p.write_bytes(p.read_bytes()+b'\n')
+                # The historical #83 diagnostic must not execute a different installer.
                 with self.assertRaises(ValueError):ns['local_shell']()
+                fixture=(f"NEW={ns['SITE_SHA']!r}\nEDGE_UPDATER={ns['EDGE_SHA']!r}\n").encode()
+                shell=b"#!/bin/bash\npython3 - <<'PYUPGRADE'\n"+fixture+b"PYUPGRADE\n"
+                p.write_bytes(shell)
+                with patch.dict(ns,{'SHELL_SHA':ns['sha'](shell)}):
+                    b=ns['local_shell']();m=ns['module']('fixture_adopter',b,ns['SOURCE'])
+                    self.assertEqual(m.NEW,ns['SITE_SHA']);self.assertEqual(m.EDGE_UPDATER,ns['EDGE_SHA'])
+                    p.write_bytes(shell+b'\n')
+                    with self.assertRaises(ValueError):ns['local_shell']()
         tree=ast.parse(src.split("<<'PYTHON'\n",1)[1].rsplit('\nPYTHON',1)[0])
         self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr in {'upgrade','replace_code','atomic','validate_runtime','unchanged','write_bytes','write_text','mkdir','unlink','rename','replace'} for n in ast.walk(tree)))
     def test_native_child_and_receipt(self):

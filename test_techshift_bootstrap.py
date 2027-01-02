@@ -5,10 +5,11 @@ from unittest.mock import patch
 
 root=Path(__file__).resolve().parent
 installer=root/'install-techshift-web.sh'
-FIRST_SHA='c1e97d40c42292e3c946c3fb58ba495889df9f140ba3690978b229158defe3b0'
+LEGACY_FIRST_SHA='c1e97d40c42292e3c946c3fb58ba495889df9f140ba3690978b229158defe3b0'
+FIRST_SHA='42bfc73dbaf66b9dfefc6ae21b55fe901181b17868f2547fad6b637932268401'
 def split_installer():
     src=installer.read_text()
-    start=src.index('if [[ $# == 1 && $1 == --upgrade ]]')
+    start=src.index('if [[ ${1-} == --upgrade ]]')
     end=src.index('PYUPGRADE\nfi\n',start)+len('PYUPGRADE\nfi\n')
     helper=src[start:end].split("<<'PYUPGRADE'\n",1)[1].split('PYUPGRADE\nfi\n',1)[0]
     return src[:start]+src[end:],helper
@@ -21,14 +22,15 @@ class Console(unittest.TestCase):
         for term in ('read:packages','--password-stdin','ghcr.io/angeliquedawnbringer/techshift-web-release:production',
                      'openssl','-verify','sha256sum --strict','eu.techshift.updater'):
             self.assertIn(term,src)
-        self.assertEqual(len(re.findall(r'(?m)^[0-9a-f]{64}  (?:stack|deploy)/',src)),10)
+        self.assertEqual(len(re.findall(r'(?m)^[0-9a-f]{64}  (?:stack|deploy)/',src)),8)
     def test_two_exact_updater_hashes_and_common_pins(self):
         src=installer.read_text()
-        block=src[src.index('# Select one of two separately reviewed'):src.index("python3 -I - <<'PYCONFIG'")]
+        block=src[src.index('# Select only a complete separately reviewed'):src.index("python3 -I - <<'PYCONFIG'")]
         old='bec0e8eb987f183a29cd8cfa3b489bfc25b1b74a6556c7abcaf279d66726467c'
         new='a2a36a34d1a811c9d7e62def536ee244b4b048d64d791b9ba35ac934c8b6844d'
         fake="""set -euo pipefail
 die() { echo "$*" >&2; exit 1; }
+stage() { :; }
 sha256sum() {
     if [[ $# == 2 && $1 == -- && $2 == deploy/site.py ]]; then
         printf '%s  deploy/site.py\n' "$SITE_HASH"
@@ -54,12 +56,25 @@ sha256sum() {
             self.assertNotEqual(run(unknown).returncode,0)
         self.assertNotEqual(run(old,'no').returncode,0)
         self.assertNotEqual(run(new,'no').returncode,0)
+        current='686170b0faf7ac7eb70da82b67673eeb42b2f03a4282b6c4aae89f52632679f5'
+        c=run(current);self.assertEqual(c.returncode,0);rows=c.stdout.splitlines()
+        self.assertEqual(len(rows),11);self.assertEqual(rows[:-3],ap[:-3])
+        self.assertEqual(rows[-3:],[ '81043595bc63f96a0042d0a43a98601f6b419d1d2ded5e87c34d2e55b3891a60  deploy/data.yaml','ce375feb7d0654d3e1910fac5e21e79a16830f77f267f78d70e4b66ef3222cb5  deploy/slot.yaml',current+'  deploy/site.py'])
+        self.assertNotEqual(run(current,'no').returncode,0)
+        successor='fa61fb09e7910bb2e8a60dfe475071ca23675a1793a04de96abdf5db035464f1'
+        x=run(successor);self.assertEqual(x.returncode,0);self.assertEqual(x.stdout.splitlines()[:-1],rows[:-1]);self.assertEqual(x.stdout.splitlines()[-1],successor+'  deploy/site.py')
+        self.assertNotEqual(run(successor,'no').returncode,0)
+
+    def test_clean_stage_output_failure_is_nonfatal(self):
+        src=installer.read_text();block=src[src.index('stage() {'):src.index("stage CLEAN_PREFLIGHT")]
+        result=subprocess.run(['/bin/bash','-ec',"level=debug\n"+block+"exec 2>&-\nstage PROFILE safe\nprintf 'ok\\n'"],capture_output=True,timeout=5)
+        self.assertEqual((result.returncode,result.stdout),(0,b'ok\n'))
 
     def test_existing_installation_refuses_before_work(self):
         # Exercise the exact first-install guard only against disposable paths.
         # No installer, sudo, host service, Docker or credential is invoked.
         src=installer.read_text()
-        block=src[src.index('etc=/etc/techshift-web-production'):src.index('for tool in docker curl nginx')]
+        block=src[src.index('etc=/etc/techshift-web-production'):src.index('stage TOOLS')]
         paths=('etc/techshift-web-production','opt/techshift-web-production',
                'var/lib/techshift-web-production','etc/systemd/system/techshift-web-production.service',
                'etc/systemd/system/techshift-web-production.timer')
@@ -144,7 +159,7 @@ docker() {
             # first-install commit. The new explicit existing-controller migration
             # is not an implicit first-install replacement.
             self.assertEqual(hashlib.sha256(split_installer()[0].encode()).hexdigest(),FIRST_SHA)
-            self.assertIn(FIRST_SHA,lines[-1])
+            self.assertIn(LEGACY_FIRST_SHA,lines[-1]) # console repin only after protected current installer
             self.assertIn('531f86ae429abda996d3018e835ce0f16585b15462d9fca5c1f83c24aa7e2767',lines[1])
             self.assertEqual(base64.b64decode(lines[-2][2:]),subprocess.check_output(
                 ['openssl','pkey','-pubin','-outform','DER'],input=pub))
@@ -152,7 +167,7 @@ docker() {
     def test_explicit_migration_embedded_identity_and_scope(self):
         first,helper=split_installer()
         self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),FIRST_SHA)
-        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'a9173a1ac1f158ab5fc995f029af17db85384b356f90335ece9acb5342bd1b2c')
+        self.assertEqual(hashlib.sha256(helper.encode()).hexdigest(),'3c80e30d0c5e6eae7351a8aadd72d3d4545a3b833c8028998aa1a21f32983fe4')
         self.assertNotRegex(helper,r'(?im)\b(?:gh|git|scp|ssh|curl|wget)\b|actions/|GITHUB_TOKEN|docker build')
         self.assertIn("['/usr/bin/docker','pull',CHANNEL]",helper)
         self.assertNotIn("['/usr/bin/docker','run'",helper)
@@ -161,11 +176,11 @@ docker() {
         ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
         self.assertEqual(ns['NEW'],'b6b110d04807b7945848fcf0656747adbd0d6f4eb9e22ed296793812930ae6e4')
         self.assertEqual(len(ns['PINS']),10)
-        self.assertEqual(ns['EDGE_MANIFEST'],'a6750d4c4fcf2da385105e28101520bca948a3718e7df0e96640b4f5d4384632')
-        self.assertEqual(ns['EDGE_UPDATER'],'2e7f99e54d6019fa24e0656a2bb47384d2c9ac538950b8666e3ed8656e819505')
-        self.assertEqual(ns['EDGE_CARRIER'],'sha256:4ae4ebd633b6eba146673062d48fd8cb763d891684f1d7884c90c47a2c33a58c')
-        self.assertEqual(ns['EDGE_ARCHIVE'],'519aadf6944b0e5494393e9b865cad824caeed758df05aef034310d7a314c854')
-        self.assertEqual(len(ns['EDGE_SOURCE_FILES']),20)
+        self.assertEqual(ns['EDGE_MANIFEST'],'dd1091f5aa37da2d75746cba9d79e5fe659d8793dea293e5932f9bf2fdc164b3')
+        self.assertEqual(ns['EDGE_UPDATER'],'fe5db013eb5f3cf4e899449a38ad44b0ae67ebc18f2b9804e8517be59b2b4ee5')
+        self.assertEqual(ns['EDGE_CARRIER'],'sha256:8a5ef8e0b3d25b9455c598596195a390d2b66c54247109f58107fcecb1ca7ecd')
+        self.assertEqual(ns['EDGE_ARCHIVE'],'329ac1dba15df9b516c587b086732433a4ab080c4bdb678b10fc5b57842307b6')
+        self.assertEqual(len(ns['EDGE_SOURCE_FILES']),30)
         self.assertEqual(ns['CHANNEL'],'ghcr.io/angeliquedawnbringer/techshift-web-release:production')
 
     def test_edge_migration_manifest_synthetic_bytes_and_replacement(self):
@@ -207,5 +222,192 @@ docker() {
                 with self.assertRaises(ValueError):ns['signed_bundle'](l,b'key',prior,at,verify=lambda *_:None)
             with self.assertRaises(ValueError):ns['signed_bundle'](l,b'key',[7,1],now,verify=lambda *_:(_ for _ in ()).throw(ValueError('signature invalid')))
 
+    def test_exact_profile_atomic_recovery(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        sha=ns['sha'];names=ns['PROFILE_NAMES'];old={n:('old:'+n).encode() for n in names};new={n:('new:'+n).encode() for n in names}
+        oldpins=dict(ns['PINS'],**{'deploy/'+n:sha(old[n]) for n in names if n!='site.py'});newpins=dict(ns['TARGET_PINS'],**{'deploy/'+n:sha(new[n]) for n in names if n!='site.py'})
+        for scenario in ('pass','failure','foreign','final-failure'):
+            with self.subTest(scenario=scenario),tempfile.TemporaryDirectory() as td:
+                import stat
+                b=Path(td)/'source';d=Path(td)/'state';b.mkdir(mode=0o700);d.mkdir(mode=0o700)
+                def read(path,cap,mode=None):
+                    v=path.lstat();self.assertTrue(stat.S_ISREG(v.st_mode));self.assertEqual(v.st_nlink,1);self.assertEqual(v.st_uid,os.geteuid())
+                    if mode is not None:self.assertEqual(stat.S_IMODE(v.st_mode),mode)
+                    data=path.read_bytes();self.assertLessEqual(len(data),cap);return data
+                for n,raw in old.items():(b/n).write_bytes(raw);(b/n).chmod(0o644)
+                with patch.dict(ns,BASE=b,D=d,PINS=oldpins,TARGET_PINS=newpins,NEW=sha(old['site.py']),TARGET_SITE=sha(new['site.py']),read=read,paused=lambda:None):
+                    original=ns['write_exact'];calls=[]
+                    def write(path,a,z):
+                        calls.append(path.name)
+                        if scenario=='failure' and len(calls)==2:raise OSError('injected')
+                        if scenario=='foreign' and len(calls)==2:
+                            (b/'data.yaml').write_bytes(b'foreign');raise OSError('foreign')
+                        return original(path,a,z)
+                    def final():
+                        self.assertTrue((d/ns['PROFILE_INTENT']).exists());self.assertEqual(ns['profile_bytes'](),new)
+                        if scenario=='final-failure':raise ValueError('final route drift')
+                    with patch.dict(ns,write_exact=write):
+                        if scenario=='pass':ns['replace_profile'](old,new,lambda:None,final)
+                        else:
+                            with self.assertRaises((OSError,ValueError)):ns['replace_profile'](old,new,lambda:None,final)
+                    if scenario=='pass':self.assertEqual(ns['profile_bytes'](),new);self.assertFalse((d/ns['PROFILE_INTENT']).exists())
+                    elif scenario in ('failure','final-failure'):self.assertEqual(ns['profile_bytes'](),old);self.assertFalse((d/ns['PROFILE_INTENT']).exists())
+                    else:
+                        self.assertEqual((b/'data.yaml').read_bytes(),b'foreign');self.assertTrue((d/ns['PROFILE_INTENT']).exists())
+                        with self.assertRaises(ValueError):ns['recover_profile'](lambda:None)
+                    self.assertTrue(all(ns['profile_backup'](n,sha(old[n])).read_bytes()==old[n] for n in names))
+    def test_profile_cleanup_uncertainty_restores_original_intent(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        import stat
+        names=ns['PROFILE_NAMES'];old={n:('old:'+n).encode() for n in names};new={n:('new:'+n).encode() for n in names};sha=ns['sha']
+        op=dict(ns['PINS'],**{'deploy/'+n:sha(old[n]) for n in names if n!='site.py'});np=dict(ns['TARGET_PINS'],**{'deploy/'+n:sha(new[n]) for n in names if n!='site.py'})
+        for operation in ('replace','recover'):
+            for fault in ('unlink','fsync','fence','readback'):
+                with self.subTest(operation=operation,fault=fault),tempfile.TemporaryDirectory() as td:
+                    b=Path(td)/'source';d=Path(td)/'state';b.mkdir(mode=0o700);d.mkdir(mode=0o700);intent=d/ns['PROFILE_INTENT']
+                    def read(path,cap,mode=None):
+                        st=path.lstat();self.assertTrue(stat.S_ISREG(st.st_mode));self.assertEqual(st.st_nlink,1)
+                        if mode is not None:self.assertEqual(stat.S_IMODE(st.st_mode),mode)
+                        return path.read_bytes()
+                    with patch.dict(ns,BASE=b,D=d,PINS=op,TARGET_PINS=np,NEW=sha(old['site.py']),TARGET_SITE=sha(new['site.py']),read=read,paused=lambda:None):
+                        raw=json.dumps({'schema':'techshift-source-profile-v1','old':ns['profile_hashes'](old),'new':ns['profile_hashes'](new)},sort_keys=True,separators=(',',':')).encode()
+                        for n,data in (old if operation=='replace' else new).items():(b/n).write_bytes(data);(b/n).chmod(0o644)
+                        if operation=='recover':
+                            for n,data in old.items():ns['write_new'](ns['profile_backup'](n,sha(data)),data)
+                            ns['write_new'](intent,raw)
+                        real_sync=ns['sync_dir'];seen=False;armed=operation=='recover';failed=False
+                        def inject(phase):
+                            nonlocal seen,failed
+                            if intent.exists():seen=True
+                            if seen and not intent.exists() and not failed and phase==fault:
+                                failed=True
+                                if phase=='readback':raise OSError('injected readback')
+                                raise OSError('injected cleanup')
+                        def sync(path):
+                            inject('fsync');real_sync(path)
+                        def fence():inject('fence')
+                        original=ns['profile_bytes']
+                        def profile():
+                            inject('readback');return original()
+                        unlink=Path.unlink
+                        def remove(path,*a,**kw):
+                            nonlocal seen
+                            if path==intent:seen=True
+                            unlink(path,*a,**kw)
+                            if path==intent:inject('unlink')
+                        with patch.dict(ns,sync_dir=sync,profile_bytes=profile),patch.object(Path,'unlink',remove):
+                            with self.assertRaises(OSError):
+                                if operation=='replace':ns['replace_profile'](old,new,fence)
+                                else:ns['recover_profile'](fence)
+                        self.assertTrue(failed);self.assertEqual(intent.read_bytes(),raw)
+                        self.assertEqual(original(),new if operation=='replace' else old)
+                        ns['recover_profile'](lambda:None)
+                        self.assertEqual(original(),old);self.assertFalse(intent.exists())
+    def test_current_profile_exact_file_set_and_clean_unchanged(self):
+        first,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        self.assertEqual(hashlib.sha256(first.encode()).hexdigest(),FIRST_SHA)
+        self.assertEqual(ns['TARGET_SITE'],'fa61fb09e7910bb2e8a60dfe475071ca23675a1793a04de96abdf5db035464f1');self.assertEqual(ns['PRIOR_SITE'],'686170b0faf7ac7eb70da82b67673eeb42b2f03a4282b6c4aae89f52632679f5')
+        self.assertEqual(ns['TARGET_PINS']['deploy/data.yaml'],'81043595bc63f96a0042d0a43a98601f6b419d1d2ded5e87c34d2e55b3891a60')
+        self.assertEqual(ns['TARGET_PINS']['deploy/slot.yaml'],'ce375feb7d0654d3e1910fac5e21e79a16830f77f267f78d70e4b66ef3222cb5')
+        self.assertEqual({k for k in ns['PINS'] if ns['PINS'][k]!=ns['TARGET_PINS'][k]},{'deploy/data.yaml','deploy/slot.yaml'})
+        legacy={'site.py':ns['NEW'],**{n:ns['PINS']['deploy/'+n] for n in ('data.yaml','slot.yaml')}}
+        current={'site.py':ns['TARGET_SITE'],**{n:ns['TARGET_PINS']['deploy/'+n] for n in ('data.yaml','slot.yaml')}}
+        self.assertEqual(ns['profile_class'](legacy),'legacy');self.assertEqual(ns['profile_class'](current),'current');self.assertEqual(ns['profile_class'](dict(current,**{'site.py':ns['PRIOR_SITE']})),'prior')
+        for n in legacy:
+            with self.subTest(n=n),self.assertRaises(ValueError):ns['profile_class'](dict(legacy,**{n:current[n]}))
+    def test_exact_prior_profile_only_replaces_site(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        from pathlib import Path
+        import stat
+        names=ns['PROFILE_NAMES'];old={n:('same:'+n).encode() for n in names};new=dict(old,**{'site.py':b'new-source'});sha=ns['sha']
+        with tempfile.TemporaryDirectory() as td:
+            b=Path(td)/'source';d=Path(td)/'state';b.mkdir(mode=0o700);d.mkdir(mode=0o700)
+            for n,v in old.items():(b/n).write_bytes(v);(b/n).chmod(0o644)
+            def read(path,cap,mode=None):
+                st=path.lstat();self.assertTrue(stat.S_ISREG(st.st_mode))
+                if mode is not None:self.assertEqual(stat.S_IMODE(st.st_mode),mode)
+                return path.read_bytes()
+            newpins=dict(ns['TARGET_PINS'],**{'deploy/'+n:sha(new[n]) for n in names if n!='site.py'})
+            with patch.dict(ns,BASE=b,D=d,TARGET_PINS=newpins,PRIOR_SITE=sha(old['site.py']),TARGET_SITE=sha(new['site.py']),read=read,paused=lambda:None):
+                original=ns['write_exact'];calls=[]
+                def write(path,a,z):
+                    calls.append(path.name);return original(path,a,z)
+                with patch.dict(ns,write_exact=write):ns['replace_profile'](old,new,lambda:None)
+                self.assertEqual(calls,['site.py']);self.assertEqual(ns['profile_bytes'](),new)
+                self.assertFalse((d/ns['PROFILE_INTENT']).exists())
+    def test_source_upgrade_diagnostic_flags_and_no_raw_failure(self):
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        self.assertEqual([ns['diagnostic_flags'](x) for x in ([],['--verbose'],['--debug'])],['normal','verbose','debug'])
+        for bad in (['--debug','--verbose'],['--foreign']):
+            with self.assertRaises(ValueError):ns['diagnostic_flags'](bad)
+        with patch.dict(ns,DIAGNOSTIC_LEVEL='debug',CURRENT_STAGE='SIGNED_TARGET'):
+            msg=ns['failure_summary'](FileNotFoundError('PRIVATE_SECRET'));self.assertIn('stage=SIGNED_TARGET class=FileNotFoundError',msg);self.assertNotIn('PRIVATE_SECRET',msg)
+        with patch.dict(ns,DIAGNOSTIC_LEVEL='normal',CURRENT_STAGE='RECOVERY'):
+            self.assertNotIn('class=',ns['failure_summary'](ValueError('PRIVATE_SECRET')))
+    def test_exact_lock_busy_wait_bound_and_integrity(self):
+        import errno
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        from unittest.mock import Mock
+        clock=[0]; waits=[]
+        def sleep(x):waits.append(x);clock[0]+=x
+        fence=Mock()
+        with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=BlockingIOError(errno.EAGAIN,'private')) as lock:
+            with self.assertRaises(ns['LockBusyTimeout']):ns['lock_wait'](7,fence)
+        self.assertEqual(waits,[10,20,30,40,50,60,70,20]);self.assertEqual(sum(waits),300);self.assertEqual(lock.call_count,9)
+        self.assertIn('reason=LOCK_BUSY_TIMEOUT',ns['failure_summary'](ns['LockBusyTimeout']()))
+        waits.clear();clock[0]=0
+        with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep),patch.object(ns['fcntl'],'flock',side_effect=[BlockingIOError(errno.EAGAIN,'private'),None]) as lock:
+            ns['lock_wait'](7,fence)
+        self.assertEqual(waits,[10]);self.assertEqual(lock.call_count,2)
+        with patch.object(ns['time'],'sleep') as delay,patch.object(ns['fcntl'],'flock',side_effect=PermissionError(errno.EACCES,'private')):
+            with self.assertRaises(PermissionError):ns['lock_wait'](7,fence)
+            delay.assert_not_called()
+        with patch.object(ns['time'],'sleep') as delay,patch.object(ns['fcntl'],'flock',side_effect=BlockingIOError(errno.EAGAIN,'private')):
+            with self.assertRaises(ValueError):ns['lock_wait'](7,Mock(side_effect=[None,ValueError('drift')]))
+            delay.assert_not_called()
+        with patch.object(ns['fcntl'],'flock') as lock:
+            with self.assertRaises(ValueError):ns['lock_wait'](7,Mock(side_effect=ValueError('drift')))
+            lock.assert_not_called()
+    def test_real_independent_lock_ownership_and_release(self):
+        import fcntl
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'update.lock';p.touch()
+            with p.open('rb') as incumbent,p.open('rb') as waiting,p.open('rb') as foreign:
+                fcntl.flock(incumbent,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                clock=[0]; waits=[]
+                identity=ns['oid'](p.lstat())
+                def fence():self.assertEqual(identity,ns['oid'](os.fstat(waiting.fileno())));self.assertEqual(identity,ns['oid'](p.lstat()))
+                def sleep(seconds):
+                    waits.append(seconds);clock[0]+=seconds
+                    # Real independent incumbent is released on first bounded wait.
+                    fcntl.flock(incumbent,fcntl.LOCK_UN)
+                with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep):
+                    ns['lock_wait'](waiting,fence)
+                self.assertEqual(waits,[10])
+                with self.assertRaises(BlockingIOError):fcntl.flock(foreign,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                fcntl.flock(waiting,fcntl.LOCK_UN)
+                fcntl.flock(foreign,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    def test_acquired_after_final_fence_deadline_and_clock_regression(self):
+        import fcntl
+        _,helper=split_installer();ns={'__name__':'fixture'};exec(compile(helper,'embedded-upgrade','exec'),ns)
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'update.lock';p.touch()
+            with p.open('rb') as incumbent,p.open('rb') as foreign:
+                fcntl.flock(incumbent,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                clock=[0];fences=[0]
+                def fence():
+                    fences[0]+=1
+                    if fences[0]==4:clock[0]=301
+                def sleep(x):clock[0]+=x;fcntl.flock(incumbent,fcntl.LOCK_UN)
+                with patch.object(ns['time'],'monotonic',side_effect=lambda:clock[0]),patch.object(ns['time'],'sleep',side_effect=sleep):
+                    with self.assertRaises(ns['LockBusyTimeout']):
+                        with p.open('rb') as waiting:ns['lock_wait'](waiting,fence)
+                self.assertEqual(fences[0],4)
+                fcntl.flock(foreign,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        from unittest.mock import Mock
+        with patch.object(ns['time'],'monotonic',side_effect=[10,9]),patch.object(ns['fcntl'],'flock') as lock:
+            with self.assertRaises(ValueError):ns['lock_wait'](7,Mock())
+            lock.assert_not_called()
 if __name__=='__main__':
     unittest.main()
