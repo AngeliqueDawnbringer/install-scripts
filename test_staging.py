@@ -6,6 +6,15 @@ import runpy
 poll=runpy.run_path(str(Path(__file__).with_name('site.py')))['poll']
 g=poll.__globals__
 
+# Historical protected receiver fixtures must use the exact workflow bytes
+# admitted by the old (expired) release protocol, not today's CI configuration.
+# This is test-only evidence: it does not change or extend the receiver's trust.
+def historical_workflow_bytes():
+    data=Path(__file__).with_name('fixtures').joinpath('installer-dawn-v6.yaml').read_bytes()
+    if g['hashlib'].sha256(data).hexdigest()!=g['WORKFLOW_HASH']:
+        raise AssertionError('Historical installer workflow fixture changed')
+    return data
+
 from test_permanent_activation import AutoPermanent
 from test_github_prepare_auto import AutoGitHubPrepare
 from test_github_admin_auto import AutoGitHubAdmin
@@ -1352,7 +1361,7 @@ class TemporaryAgent(unittest.TestCase):
             path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),
             head_repository=dict(id=1505700211),head_branch='main',head_sha='a'*64,run_number=166)
         self.files={'agent-release.json':json.dumps({'from':sha(self.old),'to':sha(self.new),'until':int(self.end)}).encode(),
-            'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),
+            'dawn.yml':historical_workflow_bytes(),
             'site.py':self.new,'SHA256SUMS':(sha(self.new)+'  site.py\n').encode()}
         def fetch(url):
             if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
@@ -1373,6 +1382,16 @@ class TemporaryAgent(unittest.TestCase):
         self.assertEqual((self.d/'until').read_text(),self.end)
         self.assertEqual((self.d/'release-number').read_text(),'166')
         self.run.assert_called_once()
+
+    def test_current_checkout_workflow_does_not_authorize_historical_update(self):
+        current=Path('.github/workflows/dawn.yml').read_bytes()
+        self.assertNotEqual(current,historical_workflow_bytes())
+        self.files['dawn.yml']=current
+        with self.assertRaisesRegex(RuntimeError,'Workflow changed'):
+            g['window_update']()
+        self.assertEqual((self.d/'dev.py').read_bytes(),self.old)
+        self.assertFalse((self.d/'release-number').exists())
+        self.run.assert_not_called()
 
     def test_no_extension(self):
         with patch('time.time',return_value=int(self.end)):g['window_update']()
@@ -1525,7 +1544,7 @@ class InertCoreReceiver(unittest.TestCase):
             path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),
             head_repository=dict(id=1505700211),head_branch='main',head_sha='a'*64,run_number=212)
         h=g['core_hash'];self.files={'agent-release.json':g['core_encode'](dict(from_dummy=0)),
-              'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),'site.py':self.new,
+              'dawn.yml':historical_workflow_bytes(),'site.py':self.new,
               'SHA256SUMS':(h(self.new)+'  site.py\n').encode()}
         self.files['agent-release.json']=g['core_encode']({'from':h(self.old),'to':h(self.new),'until':self.deadline})
         self.calls=[]
@@ -1549,6 +1568,14 @@ class InertCoreReceiver(unittest.TestCase):
             old=self.files[path];self.files[path]=b'changed'
             with self.assertRaises(RuntimeError):f(self.new,self.old,self.deadline,self.fetch,211)
             self.files[path]=old
+    def test_current_checkout_workflow_does_not_authorize_historical_core(self):
+        current=Path('.github/workflows/dawn.yml').read_bytes()
+        self.assertNotEqual(current,historical_workflow_bytes())
+        self.files['dawn.yml']=current
+        with self.assertRaisesRegex(RuntimeError,'Trusted installer workflow changed'):
+            g['core_bootstrap_feed'](self.new,self.old,self.deadline,self.fetch,211)
+        self.assertEqual(list(self.d.iterdir()),[])
+
     def test_website_only_bootstrap_no_api_or_timer_or_expiry_write(self):
         import contextlib
         d=self.d;candidate=d/'candidate.py';candidate.write_bytes(self.new)
@@ -1777,7 +1804,7 @@ class DiagnosticReceiverTransition(unittest.TestCase):
         self.origin=dict(revision='a'*64,run_number=218,predecessor_sha256=h(self.old),receiver_sha256=h(self.previous),deadline=self.deadline)
         (self.root/'bootstrap.json').write_bytes(enc(self.origin)+b'\n');(self.root/'bootstrap.previous').write_bytes(self.old)
         (self.d/'dev.py').write_bytes(self.previous);(self.d/'until').write_text(str(self.deadline));(self.d/'release-window').write_text(str(self.deadline));(self.d/'release-number').write_text('218');(self.d/'api').write_text('enabled')
-        self.files={'agent-release.json':enc({'from':h(self.previous),'to':h(self.candidate),'until':self.deadline}), 'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),'site.py':self.candidate,'SHA256SUMS':(h(self.candidate)+'  site.py\n').encode()}
+        self.files={'agent-release.json':enc({'from':h(self.previous),'to':h(self.candidate),'until':self.deadline}), 'dawn.yml':historical_workflow_bytes(),'site.py':self.candidate,'SHA256SUMS':(h(self.candidate)+'  site.py\n').encode()}
         self.runinfo=dict(status='completed',conclusion='success',event='push',workflow_id=462593177,path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),head_repository=dict(id=1505700211),head_branch='main',head_sha='b'*64,run_number=219)
         self.calls=[]
         def fetch(url):
@@ -1920,7 +1947,7 @@ class WebsiteSourceReceiverTransition(unittest.TestCase):
             p.write_bytes(v)
         for name,value in [('until',str(self.deadline)),('release-window',str(self.deadline)),('release-number','220'),('site','enabled')]: (self.d/name).write_text(value)
         self.runinfo=dict(status='completed',conclusion='success',event='push',workflow_id=462593177,path='.github/workflows/dawn.yml',actor=dict(id=7858578),repository=dict(id=1505700211),head_repository=dict(id=1505700211),head_branch='main',head_sha='c'*64,run_number=221)
-        self.files={'agent-release.json':enc({'from':h(self.third),'to':h(self.next),'until':self.deadline}), 'dawn.yml':Path('.github/workflows/dawn.yml').read_bytes(),'site.py':self.next,'SHA256SUMS':(h(self.next)+'  site.py\n').encode()}
+        self.files={'agent-release.json':enc({'from':h(self.third),'to':h(self.next),'until':self.deadline}), 'dawn.yml':historical_workflow_bytes(),'site.py':self.next,'SHA256SUMS':(h(self.next)+'  site.py\n').encode()}
         def fetch(url):
             if 'api.github.com' in url:return json.dumps({'workflow_runs':[self.runinfo]}).encode()
             return self.files[url.split('/')[-1]]
