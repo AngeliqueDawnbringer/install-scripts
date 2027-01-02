@@ -10,7 +10,7 @@ import unittest
 
 ROOT=Path(__file__).resolve().parent
 HELD=ROOT/'api-normal-dynamic-runtime-held'
-MANIFEST='6ab0ecf5f449d0ed8f258e0c06ddec7e90127c6d82dc529447bacf4718827e1b'
+MANIFEST='5acf6c4d052d457fd24e1656326a3979ecb4ddeb5f5645f25a5b1c4730d9c839'
 PACKAGE='1aaa4910feef4c1fd35e6ee23dc8b8eac7c537fe6310411b6699b27fdcc27f2a'
 V4='2aa064a40df1182853944b17489fa785969b6cd768c1ac34b33560b52a5dec01'
 ENV={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','PYTHONDONTWRITEBYTECODE':'1'}
@@ -54,6 +54,31 @@ class NormalDynamicHeld(unittest.TestCase):
             self.assertIn("api-normal-controller-source-committed-v5",(pkg/'normal_runtime.py').read_text())
             for n in ('normal_candidate_v5.py','normal_candidate_context.py','normal_candidate_ingress.py'):
                 self.assertIn('READY=False\n',(pkg/n).read_text().replace('READY = False','READY=False'))
+
+    def test_exact_own_source_successor_physical_held(self):
+        from test_api_normal_commission_held import prepare
+        from test_api_normal_independent_successor import unpack
+        with tempfile.TemporaryDirectory() as td,prepare() as (r,_,m),m.prepare(r) as (work,_):
+            base=Path(td);raw,_,p=unpack(base)
+            current=base/'current-wrapper.sh';current.write_bytes(raw)
+            oldpackage=p/'normal-controller-v4'
+            candidate=base/'v5-source-fixture';candidate.mkdir()
+            for item in HELD.iterdir():
+                if item.suffix=='.py' or item.name=='PACKAGE-SHA256SUMS':
+                    (candidate/item.name).write_bytes(item.read_bytes())
+            (candidate/'normal_successor.py').write_bytes((candidate/'normal-successor.py').read_bytes())
+            plan=(ROOT/'api-normal-successor-tests/test_normal_plan.py').read_bytes()
+            need(sha(plan)=='28caaeda23ff66c604ab15dbe1bd56fb37815af8789476636b70b3062978bd35')
+            (candidate/'test_normal_plan.py').write_bytes(plan)
+            for name in ('normal-successor.py','normal-successor-entry.py','normal-roll.py'):
+                self.assertIn(b'READY=False\n',(candidate/name).read_bytes())
+            env=dict(ENV,PYTHONPATH=str(oldpackage)+':'+str(work/'baseline'),DAWN_TEST_OLD_INSTALLER_PATH=str(current))
+            for opt in ([],['-O']):
+                for name,count in (('test_own_settled.py',2),('test_v5_physical.py',8)):
+                    runner='import sys,os,runpy;sys.path[:0]=os.environ["PYTHONPATH"].split(":");p=sys.argv.pop(1);runpy.run_path(p,run_name="__main__")'
+                    result=subprocess.run(['/usr/bin/python3','-B',*opt,'-c',runner,str(candidate/name)],cwd=candidate,env=env,capture_output=True,timeout=90)
+                    self.assertEqual(result.returncode,0,result.stderr.decode('utf-8','replace')[-6000:])
+                    self.assertIn(('Ran '+str(count)+' tests').encode(),result.stderr)
 
     def test_exact_offline_protocol_controls(self):
         with tempfile.TemporaryDirectory() as td:
