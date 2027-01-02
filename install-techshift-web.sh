@@ -8,8 +8,13 @@ die() { echo "$*" >&2; exit 1; }
 if (( EUID != 0 )); then exec sudo -- /bin/bash "$0" "$@"; fi
 if [[ ${1-} == --upgrade ]]; then
     shift
-    [[ $# -le 1 ]] || die 'Invalid upgrade diagnostic flags.'
-    if [[ $# = 1 ]]; then case "$1" in --verbose|--debug) ;; *) die 'Invalid upgrade diagnostic flag.' ;; esac; fi
+    if [[ ${1-} == --preserve-hold ]]; then
+        [[ $# -le 2 ]] || die 'Invalid held-source upgrade flags.'
+        if [[ $# = 2 ]]; then case "$2" in --verbose|--debug) ;; *) die 'Invalid upgrade diagnostic flag.' ;; esac; fi
+    else
+        [[ $# -le 1 ]] || die 'Invalid upgrade diagnostic flags.'
+    fi
+    if [[ $# = 1 ]]; then case "$1" in --verbose|--debug|--preserve-hold) ;; *) die 'Invalid upgrade diagnostic flag.' ;; esac; fi
     exec /usr/bin/python3 -I - "$@" <<'PYUPGRADE'
 
 """Owner-invoked exact signed TechShift controller-only migration.
@@ -56,7 +61,23 @@ def stage(name):
 def diagnostic_flags(argv):
     need(argv in ([],['--verbose'],['--debug']))
     return argv[0][2:] if argv else 'normal'
+def upgrade_options(argv):
+    preserve=bool(argv and argv[0]=='--preserve-hold')
+    return diagnostic_flags(argv[1:] if preserve else argv),preserve
 class LockBusyTimeout(Exception):pass
+class IncumbentHold(ValueError):
+    def __init__(self,reason):
+        self.reason=reason
+        super().__init__('installed source or state proof unavailable')
+def incumbent_need(ok,reason):
+    if not ok:raise IncumbentHold(reason)
+def incumbent_custody(name,action):
+    # The name is selected only from the fixed installed member set below.
+    try:return action()
+    except FileNotFoundError:raise IncumbentHold(name+':MISSING') from None
+    except PermissionError:raise IncumbentHold(name+':ACCESS') from None
+    except ValueError:raise IncumbentHold(name+':CUSTODY_OR_MODE') from None
+    except OSError:raise IncumbentHold(name+':IO') from None
 def lock_wait(held,fence):
     started=time.monotonic()
     deadline=started+300
@@ -96,6 +117,8 @@ def lock_wait(held,fence):
 def failure_summary(exc):
     if type(exc) is LockBusyTimeout:
         return 'DEFER_TECHSHIFT_SOURCE; stage=LOCKS reason=LOCK_BUSY_TIMEOUT; no role or timer action'
+    if type(exc) is IncumbentHold:
+        return 'HOLD_TECHSHIFT_SOURCE; stage='+CURRENT_STAGE+' reason='+exc.reason+'; no role or timer action'
     kind=type(exc).__name__ if type(exc) in (ValueError,RuntimeError,FileNotFoundError,PermissionError,BlockingIOError,OSError,subprocess.TimeoutExpired) else 'Exception'
     return 'HOLD_TECHSHIFT_SOURCE; stage='+CURRENT_STAGE+(' class='+kind if DIAGNOSTIC_LEVEL=='debug' else '')+'; no role or timer action'
 def need(ok):
@@ -162,24 +185,44 @@ def installed():
         name=P(name).name
         if name=='install-updater.sh':continue
         path=(UNIT if name.endswith(('.service','.timer')) else BASE)/name
-        data=read(path,262144,0o755 if name=='init.sh' else 0o644)
-        need(sha(data) in (pin,TARGET_PINS.get('deploy/'+name,pin)));values[path]=data
-    site=BASE/'site.py';values[site]=read(site,262144,0o644);need(sha(values[site]) in (OLD,NAMING,NEW,PRIOR_SITE,TARGET_SITE))
-    profile_class({name:sha(values[BASE/name]) for name in PROFILE_NAMES})
+        data=incumbent_custody(name,lambda:read(path,262144,0o755 if name=='init.sh' else 0o644))
+        incumbent_need(sha(data) in (pin,TARGET_PINS.get('deploy/'+name,pin)),name+':HASH_MISMATCH');values[path]=data
+    site=BASE/'site.py';values[site]=incumbent_custody('site.py',lambda:read(site,262144,0o644))
+    incumbent_need(sha(values[site]) in (OLD,NAMING,NEW,PRIOR_SITE,TARGET_SITE),'site.py:HASH_MISMATCH')
+    try:profile_class({name:sha(values[BASE/name]) for name in PROFILE_NAMES})
+    except ValueError:raise IncumbentHold('CONTROLLER_PROFILE_UNSUPPORTED_OR_MIXED') from None
     for path,cap,mode in ((D/'state.json',262144,0o600),(ETC/'route.conf',32768,0o644),(ETC/'public.pem',1024,None)):
-        values[path]=read(path,cap,mode)
+        values[path]=incumbent_custody(path.name,lambda:read(path,cap,mode))
     # Check existing credential metadata only; never read or export its value.
-    path=ETC/'config.json';ancestor(path.parent);st=path.lstat()
-    need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=65536)
-    return values,credential_identity(st)
-def state_from(raw):
-    s=parse(raw);need(type(s) is dict and 'pending' not in s and 'route_handoff' not in s and s.get('hold') is False)
-    active=s.get('active');previous=s.get('previous');need(active in ('blue','green') and previous in (None,'blue','green') and previous!=active)
-    slots=s.get('slots');need(type(slots) is dict and set(slots)==({active} if previous is None else {active,previous}))
-    o=order(s.get('order'))
+    def credential_metadata():
+        path=ETC/'config.json';ancestor(path.parent);st=path.lstat()
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=65536)
+        return credential_identity(st)
+    return values,incumbent_custody('config.json',credential_metadata)
+def state_from(raw,*,preserve_hold=False,allow_inactive=False):
+    need(type(preserve_hold) is bool and type(allow_inactive) is bool)
+    try:s=parse(raw)
+    except ValueError:raise IncumbentHold('STATE_ENCODING') from None
+    incumbent_need(type(s) is dict,'STATE_SCHEMA')
+    incumbent_need('pending' not in s,'STATE_PENDING')
+    incumbent_need('route_handoff' not in s,'STATE_ROUTE_HANDOFF')
+    incumbent_need(s.get('hold') is preserve_hold,'STATE_EXPECTED_HELD_BOOL' if preserve_hold else 'STATE_HOLD_ACTIVE_OR_UNKNOWN')
+    active=s.get('active');previous=s.get('previous');incumbent_need(active in ('blue','green') and previous in (None,'blue','green') and previous!=active,'STATE_ACTIVE_PREVIOUS')
+    slots=s.get('slots')
+    inactive=allow_inactive and 'previous' in s and previous is None and type(slots) is dict and set(slots)=={'blue','green'}
+    incumbent_need(type(slots) is dict and (inactive or set(slots)==({active} if previous is None else {active,previous})),'STATE_SLOT_SET')
+    try:o=order(s.get('order'))
+    except ValueError:raise IncumbentHold('STATE_ORDER') from None
     for v in slots.values():
-        need(type(v) is dict and type(v.get('sha')) is str and bool(re.fullmatch(r'(?!0+$)[0-9a-f]{40}(?:[0-9a-f]{24})?',v['sha'])) and order([v.get('run'),v.get('attempt')])<=o and [v.get(k) for k in ('repo','site','branch','environment','names')]==[REPO,'techshift.eu','staging','production',['techshift-web','techshift-web-publisher']])
-        imgs=v.get('images');need(type(imgs) is list and len(imgs)==2 and all(image(x) for x in imgs+[v.get('cache')]) and len(set(imgs+[v['cache']]))==3)
+        incumbent_need(type(v) is dict and type(v.get('sha')) is str and bool(re.fullmatch(r'(?!0+$)[0-9a-f]{40}(?:[0-9a-f]{24})?',v['sha'])),'STATE_SLOT_REVISION')
+        try:slot_order=order([v.get('run'),v.get('attempt')])
+        except ValueError:raise IncumbentHold('STATE_SLOT_ORDER') from None
+        incumbent_need(slot_order<=o,'STATE_SLOT_ORDER')
+        incumbent_need([v.get(k) for k in ('repo','site','branch','environment','names')]==[REPO,'techshift.eu','staging','production',['techshift-web','techshift-web-publisher']],'STATE_SLOT_SCOPE')
+        imgs=v.get('images');incumbent_need(type(imgs) is list and len(imgs)==2 and all(image(x) for x in imgs+[v.get('cache')]) and len(set(imgs+[v['cache']]))==3,'STATE_SLOT_IMAGES')
+    if inactive:
+        other='green' if active=='blue' else 'blue'
+        incumbent_need([slots[other]['run'],slots[other]['attempt']]==o and [slots[active]['run'],slots[active]['attempt']]<o,'STATE_INACTIVE_ORDER')
     return s
 def carrier_read():
     obj=parse(run(['/usr/bin/docker','image','inspect',CHANNEL]));need(type(obj) is list and len(obj)==1)
@@ -198,10 +241,21 @@ def validate_runtime(s,code,lock_fd,fence):
     # child or writing a route handoff. Runtime route transitions retain
     # their existing independent authenticated Edge checks.
     with mod.edge_app_lock(lock_fd,fence):
-        proofs={slot:mod.route_slot_proof(slot,v,target=(slot==s['active'])) for slot,v in s['slots'].items()}
+        def observe():
+            proofs={slot:mod.route_slot_proof(slot,v,target=(slot==s['active'])) for slot,v in s['slots'].items()}
+            # A settled legacy record may retain a failed/rolled-back inactive
+            # candidate without granting it rollback authority. Prove all
+            # three exact signed roles and an exclusive project membership.
+            if 'previous' in s and s['previous'] is None and set(s['slots'])=={'blue','green'}:
+                other='green' if s['active']=='blue' else 'blue'
+                roles=proofs[other]['roles'];need(type(roles) is dict and set(roles)=={'website','publisher','cache'})
+                expected={r['container_id'] for r in roles.values()};ids=mod.command(other,s['slots'][other],'ps','--all','--quiet').splitlines()
+                need(len(expected)==len(ids)==3 and set(ids)==expected)
+            return proofs
+        proofs=observe()
         mod.wait(s['active'],s['slots'][s['active']],False)
         mod.wait(s['active'],s['slots'][s['active']],True)
-        need({slot:mod.route_slot_proof(slot,v,target=(slot==s['active'])) for slot,v in s['slots'].items()}==proofs)
+        need(observe()==proofs)
         fence()
         return proofs
 def sync_dir(path):
@@ -294,14 +348,20 @@ def paused():
         value=run(['/usr/bin/systemctl','show','--property=ActiveState','--value',unit],timeout=15,cap=1024)
         need(value.strip()==b'inactive')
 
-def upgrade():
+def upgrade(preserve_hold=False):
+    need(type(preserve_hold) is bool)
     stage('LOCKS');need(os.geteuid()==0);os.umask(0o077)
     for p in (BASE,D,ETC,UNIT):ancestor(p)
     lock=D/'update.lock';st=lock.lstat()
     need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600)
     with os.fdopen(os.open(lock,os.O_RDWR|os.O_NOFOLLOW),'rb') as held:
         def fence():need(oid(st)==oid(os.fstat(held.fileno()))==oid(lock.lstat()))
-        lock_wait(held,fence);stage('PAUSED');paused();stage('RECOVERY');recover_profile(fence);stage('INCUMBENT');before,credential=installed();s=state_from(before[D/'state.json'])
+        lock_wait(held,fence);stage('PAUSED');paused()
+        original_held_state=None
+        if preserve_hold:
+            stage('INCUMBENT');original_held_state=incumbent_custody('state.json',lambda:read(D/'state.json',262144,0o600));state_from(original_held_state,preserve_hold=True,allow_inactive=True);fence()
+        stage('RECOVERY');recover_profile(fence);stage('INCUMBENT');before,credential=installed();s=state_from(before[D/'state.json'],preserve_hold=preserve_hold,allow_inactive=True)
+        if preserve_hold:need(before[D/'state.json']==original_held_state)
         # Only the existing normal channel carrier is pulled, never role images.
         stage('SIGNED_TARGET');run(['/usr/bin/docker','pull',CHANNEL],timeout=300)
         carrier,config,labels=carrier_read()
@@ -324,10 +384,10 @@ def upgrade():
         if profile_class(profile_hashes(old)) in ('legacy','prior'):replace_profile(old,profile,fence,final)
         else:need(old==profile);final()
         sync_dir(BASE);need(read(BASE/'site.py',262144,0o644)==code)
-    stage('COMPLETE');print('TechShift signed controller verified and installed; running slots unchanged. Timer remains paused. No Edge controller invocation or route change; direct and front health verified read-only. The normal controller retains authenticated Edge checks before any route transition.')
+    stage('COMPLETE');print(('Existing deployment HOLD preserved; ' if preserve_hold else '')+'TechShift signed controller verified and installed; running slots unchanged. Timer remains paused. No Edge controller invocation or route change; direct and front health verified read-only. The normal controller retains authenticated Edge checks before any route transition.')
 if __name__=='__main__':
     try:
-        DIAGNOSTIC_LEVEL=diagnostic_flags(sys.argv[1:]);stage('ENTRY');upgrade()
+        DIAGNOSTIC_LEVEL,preserve_hold=upgrade_options(sys.argv[1:]);stage('ENTRY');upgrade(preserve_hold)
     except Exception as exc:raise SystemExit(failure_summary(exc)) from None
 PYUPGRADE
 fi
