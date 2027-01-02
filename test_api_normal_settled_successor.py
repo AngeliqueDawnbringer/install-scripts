@@ -11,7 +11,8 @@ def sha(b):return hashlib.sha256(b).hexdigest()
 def need(x):
  if not x:raise RuntimeError('SETTLED_SUCCESSOR_NATIVE_HOLD')
 def prior_settled_wrapper(b):
- need(sha(b)==WRAPPER)
+ from test_api_normal_independent_successor import prior_independent_wrapper
+ b=prior_independent_wrapper(b);need(sha(b)==WRAPPER)
  a=b.index(b'unpack_api_normal_settled_successor() {\n');z=b.index(b'main() {\n',a)
  branch=b'    if [[ ${1-} = api && ${2-} = --commission-normal-settled-successor ]]; then\n        shift 2\n        api_normal_settled_successor "$@"\n        return\n    fi\n'
  need(b.count(branch)==1)

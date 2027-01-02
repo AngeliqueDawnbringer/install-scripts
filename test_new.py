@@ -759,5 +759,6 @@ from test_api_normal_controller import NormalControllerHeld
 from test_api_normal_commission_held import NormalCommissionHeld
 from test_api_normal_successor import NormalSuccessor
 from test_api_normal_settled_successor import NormalSettledSuccessor
+from test_api_normal_independent_successor import NormalIndependentSuccessor
 from test_app_lock_defer_source import AppLockDeferSource
 if __name__=='__main__': unittest.main()

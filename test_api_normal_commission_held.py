@@ -28,7 +28,7 @@ def closure(root):
 @contextlib.contextmanager
 def prepare():
     data=closure(ROOT/'api-normal-commission-held')
-    wrapper=prior_wrapper(read(ROOT/'install-app-route.sh',SUCCESSOR_WRAPPER,2097152))
+    wrapper=prior_wrapper(read(ROOT/'install-app-route.sh',SUCCESSOR_WRAPPER,2275621))
     with tempfile.TemporaryDirectory() as td:
         r=Path(td);p=r/'api-normal-commission-held';p.mkdir(mode=0o700)
         for n,b in data.items():

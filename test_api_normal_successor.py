@@ -5,7 +5,7 @@ from test_api_normal_settled_successor import prior_settled_wrapper
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parent
 OLD='be09d4018d4d24d6b7b2a15c231d1e8c4639a5410b15ae2d1662877b38ce7523'
-WRAPPER='9602b263492132d6181d4bf33ff4566a97bde4ef72ca007bbd2f8543f53a97e6'
+WRAPPER='6ce24ca957455b678700c117e274c7b98a0afbe9ad721ae0e35520c35184e57a'
 PIN={'normal-roll.py':'7147cc21a78e8578779442c8d5b890be72c24ab08635f940c8f62072a524670c','normal-controller-v2/SHA256SUMS':'250048301473c7accf8544336d6c491c0490602e23da6bff2585568052f45de8','normal-controller-v2/normal_stage_recovery.py':'a52abecff5da78fad75eb0277e61f2492c1a9c9b6ef3ce5e5210d8e44f7e3ede','normal-successor.py':'5f1b2e1467575dfcb9c0ac5923dac48419e559d537f7e3a0f61eacf65e90c8fb','normal-successor-entry.py':'b1457c4cf469804bb1676eb18c9d142831e1db6239d6db593e5652829cbe4937'}
 TEST={'actual_installed_loader_replay.py':'212937ec9a7b1805a583fff27ac99b3c8a7bd634a22dfcf4f92895ebecaba418','test_successor.py':'7a32cb7f36cb0f4336316fdf4510a185c662040703215b8dd63b5658d604c9e9','test_successor_physical.py':'ba115a725fcbf5e0ff824314d2771fe7aece67be7185527dc8775d02679dc52d','test_normal_lifecycle.py':'3ebbb80474b4b3da303c704cf56204d539efa3c09c7f4c4f113602b87c87c3c4','test_normal_plan.py':'28caaeda23ff66c604ab15dbe1bd56fb37815af8789476636b70b3062978bd35','test_partial_recovery.py':'ab7c590b921cf3ff3f0d170488f889b89fa66dd2fb5aeb47101e0f59f6f9b999','test_runtime_progress.py':'9b7e86affc1c848d4807609e1272f494b0dcc30eff489f96814825e08c043758'}
 def sha(b):return hashlib.sha256(b).hexdigest()
